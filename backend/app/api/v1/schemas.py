@@ -1,0 +1,331 @@
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+type AuthMode = Literal["local", "password"]
+type AccountStatus = Literal[
+    "active", "unconfigured", "session_expired", "verification_required", "paused_manual", "error"
+]
+type Source = Literal["like", "bookmark", "manual_url"]
+type WorkType = Literal["video", "image_album", "live_album", "unknown"]
+type Availability = Literal[
+    "active",
+    "missing_from_source",
+    "deleted_upstream",
+    "private_upstream",
+    "story_25_filtered",
+    "restricted_upstream",
+    "unknown",
+]
+type ArchiveStatus = Literal[
+    "archived", "pending", "downloading", "partial", "metadata_only", "failed"
+]
+type RelationState = Literal["present", "removed_from_source"]
+type AssetRole = Literal[
+    "video_primary",
+    "image_slide",
+    "live_photo_video",
+    "audio_bgm",
+    "cover_origin",
+    "cover_thumb",
+    "author_avatar",
+]
+type AssetStatus = Literal["pending", "downloading", "ready", "failed", "unavailable"]
+type JobScope = Literal[
+    "all", "like", "bookmark", "collections", "single_collection", "manual_url", "retry_downloads"
+]
+type JobStatus = Literal[
+    "queued",
+    "running",
+    "paused_auth",
+    "paused_verification",
+    "succeeded",
+    "partial_succeeded",
+    "failed",
+    "canceled",
+]
+type DownloadStatus = Literal["queued", "running", "succeeded", "failed", "url_expired", "canceled"]
+type EventLevel = Literal["info", "warning", "error"]
+type EventCategory = Literal["auth", "verification", "sync", "download", "availability", "system"]
+type RecordId = Annotated[int, Field(ge=1, lt=2**63)]
+
+
+class RowModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+
+class InputModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+
+class RetryInput(InputModel):
+    account_id: RecordId | None = None
+
+
+class Page[T](BaseModel):
+    items: list[T]
+    total: int
+    page: int
+    page_size: int
+
+
+class CursorSummary(RowModel):
+    scope_key: str
+    backfill_completed: bool
+    backfill_cursor: str | None
+    last_incremental_at: str | None
+    last_deep_sync_at: str | None
+
+
+class CredentialsMeta(BaseModel):
+    present_keys: list[str] = Field(default_factory=list)
+    missing_recommended_keys: list[str] = Field(default_factory=list)
+    cookie_count: int | None = None
+    fingerprint_sha256_8: str | None = None
+    detected_format: str | None = None
+
+
+class AccountView(RowModel):
+    id: int
+    platform: str
+    label: str
+    adapter_name: str
+    sec_uid: str | None
+    uid: str | None
+    nickname: str | None
+    credentials_meta: CredentialsMeta = Field(default_factory=CredentialsMeta)
+    credentials_updated_at: str | None
+    auth_status: AccountStatus
+    auth_status_reason: str | None
+    last_health_check_at: str | None
+    cooldown_until: str | None
+    sync_enabled: bool
+    sync_scopes: list[Literal["like", "bookmark", "collections"]] = Field(default_factory=list)
+    poll_interval_minutes: int
+    deep_sync_interval_days: int
+    sync_cursors: list[CursorSummary] = Field(default_factory=list)
+    created_at: str
+    updated_at: str
+
+
+class JobView(RowModel):
+    id: int
+    account_id: int
+    scope: JobScope
+    target_ref: str | None
+    mode: Literal["incremental", "deep", "single"]
+    trigger: Literal["scheduled", "manual", "startup_recovery"]
+    status: JobStatus
+    pages_fetched: int
+    works_seen: int
+    works_created: int
+    works_updated: int
+    works_disappeared: int
+    assets_downloaded: int
+    assets_failed: int
+    current_stage: str | None
+    error_code: str | None
+    error_message: str | None
+    started_at: str | None
+    finished_at: str | None
+    created_at: str
+
+
+class DownloadView(RowModel):
+    id: int
+    job_id: int | None
+    work_id: int
+    asset_id: int
+    status: DownloadStatus
+    attempt_count: int
+    max_attempts: int
+    bytes_downloaded: int
+    bytes_total: int | None
+    next_retry_at: str | None
+    last_error: str | None
+    started_at: str | None
+    finished_at: str | None
+    created_at: str
+    updated_at: str
+    aweme_id: str = ""
+    work_desc: str = ""
+    asset_role: AssetRole | None = None
+    asset_sort_order: int = 0
+
+
+class EventView(RowModel):
+    id: int
+    account_id: int | None
+    job_id: int | None
+    work_id: int | None
+    level: EventLevel
+    category: EventCategory
+    code: str
+    message: str
+    detail: dict[str, Any] | None
+    acknowledged_at: str | None
+    created_at: str
+
+
+class WorkSummary(RowModel):
+    id: int
+    platform: str
+    aweme_id: str
+    work_type: WorkType
+    availability: Availability
+    archive_status: ArchiveStatus
+    is_stub: bool
+    desc_text: str
+    hashtags: list[str] = Field(default_factory=list)
+    author_sec_uid: str | None
+    author_uid: str | None
+    author_unique_id: str | None
+    author_nickname: str
+    music_title: str | None
+    published_at: str | None
+    published_at_unix: int | None
+    first_seen_at: str
+    last_seen_at: str
+    archived_at: str | None
+    disappeared_at: str | None
+    upstream_reason: str | None
+    has_raw_initial: bool
+    has_raw_latest: bool
+    has_raw_tombstone: bool = False
+    cover_thumb_url: str | None = None
+    cover_origin_url: str | None = None
+    author_avatar_url: str | None = None
+    image_count: int
+    live_photo_count: int
+    duration_ms: int | None
+    primary_codec: str | None
+    primary_width: int | None
+    primary_height: int | None
+    primary_fps: float | None
+    primary_bitrate: int | None
+    total_size_bytes: int
+    is_h265: bool
+    share_url: str | None
+
+
+class RelatedWork(RowModel):
+    id: int
+    state: RelationState
+    sort_position: int | None
+    first_seen_at: str
+    last_seen_at: str
+    removed_at: str | None
+
+
+class WorkRelationView(RelatedWork):
+    account_id: int
+    source_type: Source
+    source_input_url: str | None
+
+
+class MembershipView(RelatedWork):
+    collection_id: int
+    account_id: int
+    remote_id: str
+    name: str
+    collection_state: RelationState
+
+
+class AssetView(RowModel):
+    id: int
+    role: AssetRole
+    sort_order: int
+    status: AssetStatus
+    rel_path: str | None
+    mime_type: str | None
+    file_size_bytes: int | None
+    sha256: str | None
+    width: int | None
+    height: int | None
+    duration_ms: int | None
+    video_codec: str | None
+    audio_codec: str | None
+    bitrate: int | None
+    fps: float | None
+    gear_name: str | None
+    is_h265: bool
+    last_error: str | None
+    stream_url: str | None = None
+    download_url: str | None = None
+
+
+class Counts(BaseModel):
+    digg: int | None = None
+    comment: int | None = None
+    collect: int | None = None
+    share: int | None = None
+
+
+class SnapshotView(RowModel):
+    id: int
+    reason: Literal["initial", "metadata_changed", "availability_changed", "tombstone"]
+    availability: Availability
+    desc_text: str | None
+    author_nickname: str | None
+    statistics: Counts = Field(default_factory=Counts)
+    raw_sha256: str | None
+    captured_at: str
+
+
+class AuthorView(BaseModel):
+    sec_uid: str | None
+    uid: str | None
+    unique_id: str | None
+    nickname: str
+    signature: str | None = None
+
+
+class MusicView(BaseModel):
+    id: str | None
+    title: str | None
+    author: str | None
+
+
+class WorkDetail(WorkSummary):
+    storage_rel_dir: str
+    author: AuthorView
+    music: MusicView
+    statistics: Counts
+    author_signature: str | None
+    music_id: str | None
+    music_author: str | None
+    ip_label: str | None
+    relations: list[WorkRelationView]
+    collections: list[MembershipView]
+    media_assets: list[AssetView]
+    snapshots: list[SnapshotView]
+
+
+class WorksPage(BaseModel):
+    items: list[WorkSummary]
+    total: int
+    page: int | None
+    page_size: int
+    next_cursor: str | None
+
+
+class CollectionView(RowModel):
+    id: int
+    account_id: int
+    remote_id: str
+    name: str
+    description: str | None
+    state: RelationState
+    reported_item_count: int | None
+    first_seen_at: str
+    last_seen_at: str
+    removed_at: str | None
+    updated_at: str
+    archived_works: int = 0
+    unavailable_works: int = 0
+    last_sync_at: str | None = None
+    cover_thumb_urls: list[str] = Field(default_factory=list)
+
+
+def media_url(asset_id: int) -> str:
+    return f"/api/v1/media/{asset_id}"

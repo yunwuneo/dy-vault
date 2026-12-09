@@ -1,0 +1,899 @@
+import asyncio
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import TypeVar
+from weakref import WeakValueDictionary
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import aliased
+
+from app.api.errors import AppError
+from app.collectors.base import (
+    AccountCredentials,
+    CollectedCollection,
+    CollectedWork,
+    CollectorAdapter,
+)
+from app.collectors.errors import (
+    CollectorError,
+    ContentUnavailableError,
+    RateLimitedError,
+    SessionExpiredError,
+    VerificationRequiredError,
+)
+from app.db.models import (
+    LIST_SCOPES,
+    Account,
+    Collection,
+    CollectionItem,
+    DownloadTask,
+    MediaAsset,
+    SyncCursor,
+    SyncJob,
+    Work,
+    WorkRelation,
+    format_utc,
+    utc_now,
+)
+from app.repositories.jobs_repo import JobsRepository
+from app.repositories.works_repo import WorksRepository
+from app.services.account_service import AUTH_FAILURES, AccountService
+from app.services.downloader import DiskSpaceLowError, MediaDownloader
+from app.services.event_bus import EventBus
+from app.services.notifier import Notifier
+from app.services.runtime_settings import SettingsStore
+
+logger = logging.getLogger(__name__)
+ACTIVE_JOB_STATUSES = ("queued", "running")
+CURSOR_LOOP_CODE = "CURSOR_LOOP_DETECTED"
+T = TypeVar("T")
+
+
+class CursorLoop(Exception):
+    pass
+
+
+class JobCanceled(Exception):
+    pass
+
+
+def job_payload(job: SyncJob) -> dict:
+    return {column.name: getattr(job, column.name) for column in SyncJob.__table__.columns}
+
+
+@dataclass
+class Run:
+    job: SyncJob
+    account: Account
+    adapter: CollectorAdapter
+    credentials: AccountCredentials
+    cancellation: asyncio.Event
+    refreshed: set[str] = field(default_factory=set)
+    refresh_failures: int = 0
+    anomalous: bool = False
+    completed_dimensions: list[str] = field(default_factory=list)
+
+    def check_canceled(self) -> None:
+        if self.cancellation.is_set():
+            raise JobCanceled
+
+
+@dataclass(frozen=True)
+class Dimension:
+    key: str
+    collection: Collection | None = None
+
+    def present(self, account_id: int):
+        if self.key == "collections":
+            return Collection, (Collection.account_id == account_id, Collection.state == "present")
+        if self.collection:
+            return CollectionItem, (
+                CollectionItem.collection_id == self.collection.id,
+                CollectionItem.state == "present",
+            )
+        return WorkRelation, (
+            WorkRelation.account_id == account_id,
+            WorkRelation.source_type == self.key,
+            WorkRelation.state == "present",
+        )
+
+
+class SyncCoordinator:
+    def __init__(
+        self,
+        jobs: JobsRepository,
+        works: WorksRepository,
+        accounts: AccountService,
+        downloader: MediaDownloader,
+        settings: SettingsStore,
+        bus: EventBus,
+        notifier: Notifier,
+    ):
+        self.jobs = jobs
+        self.works = works
+        self.accounts = accounts
+        self.downloader = downloader
+        self.settings = settings
+        self.bus = bus
+        self.notifier = notifier
+        self._workers: dict[int, asyncio.Task] = {}
+        self._cancel: dict[int, asyncio.Event] = {}
+        self._finish_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
+        self.enqueue_lock = asyncio.Lock()
+        self._stopping = False
+
+    async def start(self) -> None:
+        queued_retry = aliased(SyncJob)
+        async with self.jobs.db.read_session() as session:
+            queued = list(
+                await session.scalars(
+                    select(SyncJob.account_id)
+                    .where(
+                        SyncJob.status == "queued",
+                    )
+                    .distinct()
+                )
+            )
+            recovered = list(
+                await session.scalars(
+                    select(SyncJob.account_id)
+                    .join(DownloadTask, DownloadTask.job_id == SyncJob.id)
+                    .join(Account, Account.id == SyncJob.account_id)
+                    .where(
+                        SyncJob.error_code == "STARTUP_RECOVERY",
+                        DownloadTask.status == "queued",
+                        Account.auth_status == "active",
+                        ~select(queued_retry.id)
+                        .where(
+                            queued_retry.account_id == SyncJob.account_id,
+                            queued_retry.scope == "retry_downloads",
+                            queued_retry.status == "queued",
+                        )
+                        .exists(),
+                    )
+                    .distinct()
+                )
+            )
+        for account_id in queued:
+            self.wake(account_id)
+        for account_id in recovered:
+            try:
+                await self.enqueue(
+                    account_id, "retry_downloads", "single", trigger="startup_recovery"
+                )
+            except AppError as error:
+                if error.code != "UPSTREAM_RATE_LIMITED":
+                    raise
+
+    async def close(self) -> None:
+        self._stopping = True
+        for event in self._cancel.values():
+            event.set()
+        workers = list(self._workers.values())
+        if workers:
+            _, pending = await asyncio.wait(workers, timeout=5)
+            for worker in pending:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+
+    async def enqueue(
+        self,
+        account_id: int,
+        scope: str,
+        mode: str,
+        *,
+        collection_id: int | None = None,
+        trigger: str = "manual",
+        work_id: int | None = None,
+        failed_only: bool = False,
+    ) -> SyncJob:
+        async with self.enqueue_lock:
+            self.accounts.require_sync_ready(await self.accounts.get(account_id))
+            async with self.jobs.db.write_transaction() as session:
+                if collection_id is not None:
+                    collection = await session.get(Collection, collection_id)
+                    if collection is None or collection.account_id != account_id:
+                        raise AppError(404, "NOT_FOUND", "Collection not found for this account")
+                    if collection.state != "present":
+                        raise AppError(422, "VALIDATION_ERROR", "Collection was removed upstream")
+                if scope in LIST_SCOPES and await session.scalar(
+                    select(SyncJob.id)
+                    .where(
+                        SyncJob.account_id == account_id,
+                        SyncJob.scope.in_(LIST_SCOPES),
+                        SyncJob.status.in_(ACTIVE_JOB_STATUSES),
+                    )
+                    .limit(1)
+                ):
+                    raise AppError(
+                        409, "CONFLICT_JOB_RUNNING", "A list sync is already queued or running"
+                    )
+                job = SyncJob(
+                    account_id=account_id,
+                    scope=scope,
+                    mode=mode,
+                    trigger=trigger,
+                    target_ref=str(collection_id) if collection_id else None,
+                    current_stage=(
+                        f"retry_work:{work_id}"
+                        if work_id is not None
+                        else "retry_failed"
+                        if failed_only
+                        else None
+                    ),
+                )
+                session.add(job)
+                await session.flush()
+            self.submitted(job)
+            return job
+
+    def submitted(self, job: SyncJob) -> None:
+        self.bus.publish("job.updated", job_payload(job))
+        self.wake(job.account_id)
+
+    def wake(self, account_id: int) -> None:
+        if not self._stopping and account_id not in self._workers:
+            self._workers[account_id] = asyncio.create_task(self._worker(account_id))
+
+    async def _change(self, job: SyncJob, **values) -> None:
+        updated = await self.jobs.update(SyncJob, job.id, **values)
+        for key, value in values.items():
+            setattr(job, key, value)
+        self.bus.publish("job.updated", job_payload(updated))
+
+    async def cancel_job(self, job_id: int) -> SyncJob:
+        async with self._finish_locks.setdefault(job_id, asyncio.Lock()):
+            job = await self.jobs.get(SyncJob, job_id)
+            if job is None:
+                raise AppError(404, "NOT_FOUND", "Sync job not found")
+            if job.status == "queued":
+                await self._terminal(job, "canceled", "USER_CANCELED", "Canceled by the user")
+            elif job.status == "running":
+                self._cancel.setdefault(job.id, asyncio.Event()).set()
+                await self._change(job, current_stage="canceling")
+            return job
+
+    async def _terminal(
+        self,
+        job: SyncJob,
+        status: str,
+        code: str | None = None,
+        message: str | None = None,
+        **fields,
+    ) -> None:
+        await self.downloader.close_queued(job.id, recover=code == "STARTUP_RECOVERY")
+        if status in {"paused_auth", "paused_verification", "failed", "canceled"}:
+            async with self.jobs.db.read_session() as session:
+                latest = (
+                    select(func.max(DownloadTask.id))
+                    .where(
+                        DownloadTask.job_id == job.id,
+                    )
+                    .group_by(DownloadTask.asset_id)
+                )
+                counts = dict(
+                    (
+                        await session.execute(
+                            select(DownloadTask.status, func.count())
+                            .where(
+                                DownloadTask.id.in_(latest),
+                            )
+                            .group_by(DownloadTask.status)
+                        )
+                    ).all()
+                )
+            fields.update(
+                assets_downloaded=counts.get("succeeded", 0),
+                assets_failed=counts.get("failed", 0) + counts.get("url_expired", 0),
+            )
+        await self._change(
+            job,
+            status=status,
+            error_code=code,
+            error_message=message,
+            current_stage=None,
+            finished_at=utc_now(),
+            **fields,
+        )
+
+    async def _worker(self, account_id: int) -> None:
+        try:
+            # Jobs are durable; read each next ID rather than keeping a second in-memory queue.
+            while not self._stopping:
+                async with self.jobs.db.read_session() as session:
+                    job = await session.scalar(
+                        select(SyncJob)
+                        .where(
+                            SyncJob.account_id == account_id,
+                            SyncJob.status == "queued",
+                        )
+                        .order_by(SyncJob.id)
+                        .limit(1)
+                    )
+                if job is None:
+                    return
+                await self._run(job)
+        finally:
+            self._workers.pop(account_id, None)
+            # A submission can race the last SELECT and the worker's exit.
+            if not self._stopping:
+                async with self.jobs.db.read_session() as session:
+                    queued = await session.scalar(
+                        select(SyncJob.id)
+                        .where(
+                            SyncJob.account_id == account_id,
+                            SyncJob.status == "queued",
+                        )
+                        .limit(1)
+                    )
+                if queued is not None:
+                    self.wake(account_id)
+
+    async def _run(self, job: SyncJob) -> None:
+        stage = job.current_stage
+        finish_lock = self._finish_locks.setdefault(job.id, asyncio.Lock())
+        async with finish_lock:
+            current = await self.jobs.get(SyncJob, job.id)
+            if current.status != "queued" or self._stopping:
+                return
+            cancellation = self._cancel.setdefault(job.id, asyncio.Event())
+            await self._change(
+                job, status="running", started_at=utc_now(), current_stage="starting"
+            )
+        try:
+            async with self.accounts.lock(job.account_id):
+                account = await self.accounts.get(job.account_id)
+                self.accounts.require_sync_ready(account)
+                run = Run(
+                    job,
+                    account,
+                    self.accounts.adapter(account),
+                    await self.accounts.credentials(account),
+                    cancellation,
+                )
+            if job.scope == "manual_url":
+                await self._manual(run)
+            elif job.scope == "retry_downloads":
+                await self._retry(run, stage)
+            else:
+                await self._sync(run)
+                return
+            async with finish_lock:
+                run.check_canceled()
+                await self._terminal(job, "partial_succeeded" if job.assets_failed else "succeeded")
+        except (Exception, asyncio.CancelledError) as error:
+            async with finish_lock:
+                match error:
+                    case SessionExpiredError() | VerificationRequiredError():
+                        verification = isinstance(error, VerificationRequiredError)
+                        status = "verification_required" if verification else "session_expired"
+                        await self.accounts.trip(
+                            account.id,
+                            job.id,
+                            expected_credentials_updated_at=account.credentials_updated_at,
+                            status=status,
+                        )
+                        await self._terminal(
+                            job,
+                            "paused_verification" if verification else "paused_auth",
+                            *AUTH_FAILURES[status],
+                        )
+                    case RateLimitedError():
+                        seconds = min(3600.0, max(60.0, error.retry_after_seconds or 0.0))
+                        async with self.accounts.lock(account.id):
+                            current = await self.accounts.get(account.id)
+                            if current.credentials_updated_at == account.credentials_updated_at:
+                                until = format_utc(datetime.now(UTC) + timedelta(seconds=seconds))
+                                await self.accounts.update(current, cooldown_until=until)
+                        await self._problem(job, "UPSTREAM_RATE_LIMITED", "Douyin request rate limited")
+                    case JobCanceled() if not self._stopping:
+                        await self._terminal(job, "canceled", "USER_CANCELED", "Canceled by the user")
+                    case JobCanceled() | asyncio.CancelledError():
+                        await self._terminal(
+                            job, "failed", "STARTUP_RECOVERY", "Interrupted by shutdown"
+                        )
+                        if isinstance(error, asyncio.CancelledError):
+                            raise
+                    case CursorLoop() | CollectorError(code="CURSOR_LOOP_DETECTED"):
+                        await self._problem(
+                            job, CURSOR_LOOP_CODE, "Upstream pagination did not terminate"
+                        )
+                    case DiskSpaceLowError():
+                        await self._problem(
+                            job, "DISK_SPACE_LOW", "Insufficient free space for archiving"
+                        )
+                    case AppError():
+                        paused = {
+                            "ACCOUNT_SESSION_EXPIRED": "paused_auth",
+                            "ACCOUNT_VERIFICATION_REQUIRED": "paused_verification",
+                        }
+                        await self._terminal(
+                            job, paused.get(error.code, "failed"), error.code, error.message
+                        )
+                    case CollectorError():
+                        await self._record_upstream_failure(job, account)
+                    case _:
+                        logger.error("Sync job %s failed (%s)", job.id, type(error).__name__)
+                        await self._problem(job, "INTERNAL_ERROR", "Sync failed")
+        finally:
+            self._cancel.pop(job.id, None)
+
+    async def _record_upstream_failure(self, job: SyncJob, account: Account) -> None:
+        code = "UPSTREAM_ERROR"
+        async with self.jobs.db.read_session() as session:
+            recent = (
+                select(SyncJob.error_code)
+                .where(
+                    SyncJob.account_id == account.id,
+                    SyncJob.finished_at.is_not(None),
+                )
+                .order_by(SyncJob.id.desc())
+                .limit(4)
+            )
+            if account.last_health_check_at:
+                recent = recent.where(SyncJob.started_at >= account.last_health_check_at)
+            failures = list(await session.scalars(recent))
+        if failures == [code] * 4:
+            await self.accounts.trip(
+                account.id,
+                job.id,
+                expected_credentials_updated_at=account.credentials_updated_at,
+                status="error",
+                reason="Consecutive Douyin requests failed. Check the session and retry",
+            )
+        await self._problem(job, code, "Douyin could not complete the request")
+
+    async def _problem(self, job: SyncJob, code: str, message: str) -> None:
+        await self._terminal(job, "failed", code, message)
+        await self.notifier.notify(
+            "warning", "sync", code, message, account_id=job.account_id, job_id=job.id
+        )
+
+    async def _page_request(self, run: Run, call: Callable[[], Awaitable[T]]) -> T:
+        for attempt in range(3):
+            run.check_canceled()
+            try:
+                return await call()
+            except RateLimitedError as error:
+                if attempt == 2:
+                    raise
+                delay = max(2.0**attempt, error.retry_after_seconds or 0.0)
+                if delay > 60.0:
+                    raise
+                try:
+                    await asyncio.wait_for(run.cancellation.wait(), delay)
+                except TimeoutError:
+                    pass
+            except CollectorError as error:
+                if error.code == CURSOR_LOOP_CODE:
+                    raise CursorLoop from error
+                raise
+        raise AssertionError("Page request exhausted")
+
+    async def _lookup(self, aweme_id: str) -> Work | None:
+        async with self.jobs.db.read_session() as session:
+            return await session.scalar(
+                select(Work).where(
+                    Work.platform == "douyin",
+                    Work.aweme_id == aweme_id,
+                )
+            )
+
+    async def _persist(self, collected: CollectedWork) -> Work:
+        config = self.settings.current
+        fields = collected.as_upsert_kwargs(config.download_video_audio_track)
+        if not config.download_author_avatar:
+            fields["assets"] = [
+                asset for asset in fields["assets"] if asset.role != "author_avatar"
+            ]
+        return await self.works.upsert_work(**fields)
+
+    async def _unavailable(self, aweme_id: str, error: ContentUnavailableError) -> Work:
+        return await self.works.upsert_work(
+            aweme_id,
+            error.raw_payload or {"aweme_id": aweme_id},
+            availability=error.availability,
+            upstream_reason=error.upstream_reason,
+        )
+
+    async def _refresh(self, run: Run, work: Work, expired: set[int]) -> bool:
+        if work.aweme_id in run.refreshed or run.refresh_failures >= 5:
+            return False
+        run.check_canceled()
+        run.refreshed.add(work.aweme_id)
+        try:
+            detail = await run.adapter.fetch_work_detail(run.credentials, work.aweme_id)
+            if detail.aweme_id != work.aweme_id:
+                raise CollectorError("Work identity does not match")
+        except (SessionExpiredError, VerificationRequiredError, RateLimitedError):
+            raise
+        except ContentUnavailableError as error:
+            await self._unavailable(work.aweme_id, error)
+            run.refresh_failures += 1
+            return False
+        except CollectorError as error:
+            if error.code == CURSOR_LOOP_CODE:
+                raise CursorLoop from error
+            run.refresh_failures += 1
+            return False
+        current = await self._persist(detail)
+        if current.availability == "active":
+            async with self.jobs.db.read_session() as session:
+                usable = await session.scalar(
+                    select(MediaAsset.id)
+                    .where(
+                        MediaAsset.id.in_(expired),
+                        MediaAsset.status == "pending",
+                        MediaAsset.candidate_urls_json != "[]",
+                    )
+                    .limit(1)
+                )
+            if usable is not None:
+                run.refresh_failures = 0
+                return True
+        run.refresh_failures += 1
+        return False
+
+    async def _download(self, run: Run, work: Work, *, failed_only: bool = False) -> None:
+        run.check_canceled()
+        if work.availability != "active" and run.job.scope != "retry_downloads":
+            return
+
+        def canceled() -> bool:
+            if not run.cancellation.is_set():
+                return False
+            if self._stopping:
+                # Preserve interrupted downloads for startup recovery.
+                raise asyncio.CancelledError
+            return True
+
+        succeeded, failed = await self.downloader.download_work(
+            run.job.id,
+            work,
+            lambda work, expired: self._refresh(run, work, expired),
+            canceled,
+            failed_only=failed_only,
+        )
+        if succeeded or failed:
+            await self._change(
+                run.job,
+                assets_downloaded=run.job.assets_downloaded + succeeded,
+                assets_failed=run.job.assets_failed + failed,
+            )
+
+    async def _manual(self, run: Run) -> None:
+        aweme_id = run.job.target_ref
+        run.check_canceled()
+        existing = await self._lookup(aweme_id)
+        if existing and existing.archive_status == "archived":
+            return
+        try:
+            detail = await run.adapter.fetch_work_detail(run.credentials, aweme_id)
+            if detail.aweme_id != aweme_id:
+                raise CollectorError("Work identity does not match")
+        except ContentUnavailableError as error:
+            work = await self._unavailable(aweme_id, error)
+        else:
+            work = await self._persist(detail)
+        await self._change(
+            run.job,
+            works_seen=1,
+            works_created=int(
+                existing is None or (existing.is_stub and existing.archive_status == "pending")
+            ),
+            works_updated=int(existing is not None and existing.archive_status != "pending"),
+            current_stage="downloading",
+        )
+        await self._download(run, work)
+
+    async def _retry(self, run: Run, stage: str | None) -> None:
+        failed_only = stage == "retry_failed"
+        async with self.jobs.db.read_session() as session:
+            wanted = select(Work).where(
+                select(MediaAsset.id)
+                .where(
+                    MediaAsset.work_id == Work.id,
+                    MediaAsset.status.in_(("failed",) if failed_only else ("pending", "failed")),
+                )
+                .exists()
+            )
+            if stage and stage.startswith("retry_work:"):
+                wanted = wanted.where(Work.id == int(stage.split(":")[1]))
+            else:
+                wanted = wanted.where(
+                    or_(
+                        select(WorkRelation.id)
+                        .where(
+                            WorkRelation.work_id == Work.id,
+                            WorkRelation.account_id == run.account.id,
+                        )
+                        .exists(),
+                        select(CollectionItem.id)
+                        .join(Collection)
+                        .where(
+                            CollectionItem.work_id == Work.id,
+                            Collection.account_id == run.account.id,
+                        )
+                        .exists(),
+                        select(DownloadTask.id)
+                        .join(SyncJob)
+                        .where(
+                            DownloadTask.work_id == Work.id,
+                            DownloadTask.status == "queued",
+                            SyncJob.account_id == run.account.id,
+                        )
+                        .exists(),
+                    )
+                )
+            works = list(await session.scalars(wanted.order_by(Work.id)))
+        await self._change(run.job, current_stage="downloading")
+        for work in works:
+            await self._download(run, work, failed_only=failed_only)
+
+    async def _sync(self, run: Run) -> None:
+        job = run.job
+        scopes = json.loads(run.account.sync_scopes_json) if job.scope == "all" else [job.scope]
+        sources = set()
+        collection_ids = set()
+        catalog = False
+        for scope in dict.fromkeys(scopes):
+            if scope in {"like", "bookmark"}:
+                if await self._scan(run, Dimension(scope)):
+                    sources.add(scope)
+            elif scope == "single_collection":
+                collection = await self._collection(run, int(job.target_ref))
+                if await self._scan(
+                    run, Dimension(f"collection:{collection.remote_id}", collection)
+                ):
+                    collection_ids.add(collection.id)
+            elif scope == "collections":
+                catalog = await self._scan(run, Dimension("collections"))
+                if job.mode == "deep" and not catalog:
+                    continue
+                async with self.jobs.db.read_session() as session:
+                    query = select(Collection).where(
+                        Collection.account_id == job.account_id,
+                        Collection.state == "present",
+                    )
+                    if job.mode == "deep":
+                        query = query.where(Collection.last_seen_job_id == job.id)
+                    collections = list(await session.scalars(query.order_by(Collection.id)))
+                for collection in collections:
+                    if await self._scan(
+                        run, Dimension(f"collection:{collection.remote_id}", collection)
+                    ):
+                        collection_ids.add(collection.id)
+        async with self._finish_locks.setdefault(job.id, asyncio.Lock()):
+            run.check_canceled()
+            missing = set()
+            if job.mode == "deep":
+                missing = await self.works.reconcile_deep_scan(
+                    job.id,
+                    completed=True,
+                    completed_sources=sources,
+                    catalog_completed=catalog,
+                    completed_collection_ids=collection_ids,
+                    settle_availability=not run.anomalous,
+                    write_missing_tombstones=True,
+                )
+                for key in run.completed_dimensions:
+                    await self.jobs.upsert_sync_cursor(
+                        job.account_id,
+                        key,
+                        backfill_completed=1,
+                        backfill_cursor=None,
+                        last_deep_sync_at=utc_now(),
+                    )
+            await self._terminal(
+                job,
+                "partial_succeeded" if job.assets_failed or run.anomalous else "succeeded",
+                "ANOMALOUS_EMPTY_DEEP_SYNC" if run.anomalous else None,
+                "Skipped reconciliation of an anomalous empty result" if run.anomalous else None,
+                works_disappeared=len(missing),
+            )
+
+    async def _collection(self, run: Run, collection_id: int) -> Collection:
+        async with self.jobs.db.read_session() as session:
+            collection = await session.get(Collection, collection_id)
+        if (
+            not collection
+            or collection.account_id != run.account.id
+            or collection.state != "present"
+        ):
+            raise AppError(404, "NOT_FOUND", "Collection not found for this account")
+        return collection
+
+    async def _scan(self, run: Run, dimension: Dimension) -> bool:
+        job = run.job
+        key = dimension.key
+        deep = job.mode == "deep"
+        config = self.settings.current
+        budget = config.deep_max_pages_safety_limit if deep else config.backfill_max_pages_per_run
+        model, filters = dimension.present(job.account_id)
+        async with self.jobs.db.read_session() as session:
+            checkpoint = await session.scalar(
+                select(SyncCursor).where(
+                    SyncCursor.account_id == job.account_id,
+                    SyncCursor.scope_key == key,
+                )
+            )
+            previous = (
+                await session.scalar(select(func.count()).select_from(model).where(*filters))
+                if deep
+                else 0
+            )
+        saved = checkpoint.backfill_cursor if checkpoint else None
+        completed = bool(checkpoint and checkpoint.backfill_completed)
+        offset, streak, seen_count = 0, 0, 0
+        cursor = None
+        tail = False
+        seen_cursors = set()
+        await self._change(job, current_stage=key)
+        for number in range(budget):
+            page = await self._page_request(run, lambda: self._fetch(run, dimension, cursor))
+            run.check_canceled()
+            seen_count += len(page.items)
+            if page.has_more and (
+                not page.next_cursor
+                or page.next_cursor == cursor
+                or page.next_cursor in seen_cursors
+            ):
+                raise CursorLoop
+            if page.has_more:
+                seen_cursors.add(page.next_cursor)
+            created, updated, streak = await self._save_page(
+                run,
+                dimension,
+                page.items,
+                offset,
+                streak,
+                tail,
+            )
+            offset += len(page.items)
+            await self._change(
+                job,
+                pages_fetched=job.pages_fetched + 1,
+                works_seen=job.works_seen + created + updated,
+                works_created=job.works_created + created,
+                works_updated=job.works_updated + updated,
+            )
+            run.check_canceled()
+            if not page.has_more:
+                if deep and previous >= 10 and seen_count == 0:
+                    run.anomalous = True
+                    await self.notifier.notify(
+                        "warning",
+                        "sync",
+                        "ANOMALOUS_EMPTY_DEEP_SYNC",
+                        "Skipped reconciliation of an anomalous empty result",
+                        account_id=job.account_id,
+                        job_id=job.id,
+                        detail={"scope": key},
+                    )
+                    return False
+                if deep:
+                    run.completed_dimensions.append(key)
+                else:
+                    await self.jobs.upsert_sync_cursor(
+                        job.account_id,
+                        key,
+                        backfill_completed=1,
+                        backfill_cursor=None,
+                        last_incremental_at=utc_now(),
+                    )
+                return True
+            cursor = page.next_cursor
+            if deep:
+                if number + 1 == budget:
+                    raise CursorLoop
+                continue
+
+            if not completed and (tail or not saved):
+                await self.jobs.upsert_sync_cursor(job.account_id, key, backfill_cursor=cursor)
+            if not tail and streak >= config.incremental_stop_threshold:
+                if completed or number + 1 == budget:
+                    break
+                cursor = saved or cursor
+                tail = True
+                seen_cursors = {cursor}
+            elif not tail and saved == cursor:
+                tail = True
+                seen_cursors = {cursor}
+        await self.jobs.upsert_sync_cursor(job.account_id, key, last_incremental_at=utc_now())
+        return True
+
+    async def _fetch(self, run: Run, dimension: Dimension, cursor: str | None):
+        adapter, credentials = run.adapter, run.credentials
+        if dimension.collection:
+            return await adapter.fetch_collection_items_page(
+                credentials, dimension.collection.remote_id, cursor
+            )
+        method = {
+            "like": adapter.fetch_likes_page,
+            "bookmark": adapter.fetch_bookmarks_page,
+            "collections": adapter.fetch_collections_page,
+        }[dimension.key]
+        return await method(credentials, cursor)
+
+    async def _save_page(
+        self,
+        run: Run,
+        dimension: Dimension,
+        items,
+        offset: int,
+        streak: int,
+        tail: bool,
+    ) -> tuple[int, int, int]:
+        run.check_canceled()
+        job = run.job
+        if dimension.key == "collections":
+            for item in items:
+                assert isinstance(item, CollectedCollection)
+                run.check_canceled()
+                async with self.jobs.db.read_session() as session:
+                    known = await session.scalar(
+                        select(Collection.id).where(
+                            Collection.account_id == job.account_id,
+                            Collection.remote_id == item.remote_id,
+                            Collection.state == "present",
+                        )
+                    )
+                streak = streak + 1 if known else 0
+                await self.works.upsert_collection(
+                    job.account_id,
+                    item.remote_id,
+                    item.name,
+                    job_id=job.id,
+                    description=item.description,
+                    reported_item_count=item.reported_item_count,
+                    raw_meta=item.raw_meta,
+                )
+            return 0, 0, streak
+        created = updated = 0
+        downloads = {}
+        model, filters = dimension.present(job.account_id)
+        early = None
+        for index, item in enumerate(items):
+            assert isinstance(item, CollectedWork)
+            run.check_canceled()
+            existing = await self._lookup(item.aweme_id)
+            known = False
+            if existing and existing.archive_status in {"archived", "metadata_only"}:
+                async with self.jobs.db.read_session() as session:
+                    known = bool(
+                        await session.scalar(
+                            select(model.id).where(
+                                *filters,
+                                model.work_id == existing.id,
+                            )
+                        )
+                    )
+            streak = streak + 1 if known else 0
+            if not tail and streak >= self.settings.current.incremental_stop_threshold:
+                early = streak
+            work = await self._persist(item)
+            created += existing is None
+            updated += existing is not None
+            position = {"backfill": True} if tail else {"offset_in_scope": offset + index}
+            if dimension.collection:
+                await self.works.upsert_collection_item(
+                    dimension.collection.id,
+                    work.id,
+                    job_id=job.id,
+                    **position,
+                )
+            else:
+                await self.works.upsert_work_relation(
+                    job.account_id,
+                    work.id,
+                    dimension.key,
+                    job_id=job.id,
+                    **position,
+                )
+            downloads[work.id] = work
+        for work in downloads.values():
+            await self._download(run, work)
+        return created, updated, early or streak

@@ -228,6 +228,18 @@ class WorksRepository:
         self.layout = layout
         self._ingest_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
+    def ingest_lock(self, aweme_id: str) -> asyncio.Lock:
+        validate_aweme_id(aweme_id)
+        return self._ingest_locks.setdefault(aweme_id, asyncio.Lock())
+
+    @staticmethod
+    def is_ingest_placeholder(work: Work) -> bool:
+        return (
+            bool(work.is_stub)
+            and work.archive_status == "pending"
+            and not (work.has_raw_initial or work.has_raw_latest)
+        )
+
     @asynccontextmanager
     async def archive_transaction(
         self,
@@ -290,13 +302,12 @@ class WorksRepository:
 
         identity = (Work.platform == platform, Work.aweme_id == aweme_id)
         # Serialize sidecar publication and DB commits for this work in the single worker.
-        async with self._ingest_locks.setdefault(aweme_id, asyncio.Lock()):
+        async with self.ingest_lock(aweme_id):
             async with self.db.read_session() as session:
-                existing_rel_dir = await session.scalar(
-                    select(Work.storage_rel_dir).where(*identity)
-                )
+                existing = await session.scalar(select(Work).where(*identity))
+                existing_rel_dir = existing.storage_rel_dir if existing is not None else None
                 values = {}
-                if existing_rel_dir is None or valid:
+                if existing is None or valid:
                     fields = _payload_metadata(payload)
                     fields.update(
                         {
@@ -307,12 +318,16 @@ class WorksRepository:
                     )
                     values = _normalize_metadata(fields)
                 storage_rel_dir = existing_rel_dir
-                if storage_rel_dir is None:
-                    published_at = values.get("published_at")
-                    published = parse_utc(published_at) if published_at else None
+                published_at = values.get("published_at")
+                published = parse_utc(published_at) if published_at else None
+                if existing is None or (
+                    published is not None
+                    and self.is_ingest_placeholder(existing)
+                    and await self._can_move_placeholder(session, existing)
+                ):
                     storage_rel_dir = self.layout.compute_work_rel_dir(aweme_id, published)
                 collision = select(Work.id).where(Work.storage_rel_dir == storage_rel_dir)
-                if existing_rel_dir is None and await session.scalar(collision) is not None:
+                if storage_rel_dir != existing_rel_dir and await session.scalar(collision) is not None:
                     raise ValueError("Archive path already belongs to a different platform")
 
             directory = self.layout.work_dir(storage_rel_dir, aweme_id=aweme_id)
@@ -356,8 +371,12 @@ class WorksRepository:
                         storage_rel_dir=storage_rel_dir,
                     )
                     session.add(work)
-                elif work.storage_rel_dir != storage_rel_dir:
+                elif work.storage_rel_dir != (existing_rel_dir or storage_rel_dir):
                     raise RuntimeError("Work directory changed while publishing archive files")
+                elif work.storage_rel_dir != storage_rel_dir:
+                    if await session.scalar(collision) is not None:
+                        raise ValueError("Archive path already belongs to a different platform")
+                    work.storage_rel_dir = storage_rel_dir
 
                 previous_availability = work.availability
                 previous_metadata = work.desc_text, work.author_nickname
@@ -377,6 +396,8 @@ class WorksRepository:
                     await self._upsert_candidates(session, work, candidates, now)
                     await self.recalculate_archive(session, work, now)
                 elif fresh or observed in _TOMBSTONE_STATES:
+                    if work.is_stub:
+                        work.archive_status = "metadata_only"
                     if observed in _TOMBSTONE_STATES:
                         work.availability = observed
                     if work.availability != "active":
@@ -387,7 +408,10 @@ class WorksRepository:
                 await session.flush()
                 availability_changed = recovering_stub or previous_availability != work.availability
                 reason = None
-                if fresh:
+                first_payload = recovering_stub and not await session.scalar(
+                    select(WorkSnapshot.id).where(WorkSnapshot.work_id == work.id).limit(1)
+                )
+                if fresh or first_payload:
                     reason = "initial"
                 elif availability_changed:
                     reason = "availability_changed"
@@ -400,6 +424,24 @@ class WorksRepository:
                 )
                 affected.add(work.id)
         return work
+
+    async def _can_move_placeholder(self, session: AsyncSession, work: Work) -> bool:
+        ready_asset = await session.scalar(
+            select(MediaAsset.id)
+            .where(MediaAsset.work_id == work.id, MediaAsset.status == "ready")
+            .limit(1)
+        )
+        if ready_asset is not None:
+            return False
+
+        def has_raw_files() -> bool:
+            directory = self.layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
+            return any(
+                (directory / f"raw_{variant}.json").exists(follow_symlinks=False)
+                for variant in ("initial", "latest", "tombstone")
+            )
+
+        return not await run_file_io(has_raw_files)
 
     @staticmethod
     def _complete_candidates(
@@ -780,6 +822,8 @@ class WorksRepository:
         completed_sources: Iterable[str] | None = None,
         catalog_completed: bool = False,
         completed_collection_ids: Iterable[int] | None = None,
+        settle_availability: bool = True,
+        write_missing_tombstones: bool = False,
     ) -> set[int]:
         """Apply the difference after a complete, non-anomalous scan and return missing work IDs."""
         if not completed:
@@ -792,7 +836,7 @@ class WorksRepository:
                 raise LookupError("Sync job does not exist")
             if job.mode != "deep" or job.status not in {"running", "succeeded"} or job.error_code:
                 return set()
-            if job.scope == "all":
+            if job.scope == "all" and settle_availability:
                 account = await session.get(Account, job.account_id)
                 required = set(json.loads(account.sync_scopes_json))
                 if required - (sources | ({"collections"} if catalog_completed else set())):
@@ -825,7 +869,7 @@ class WorksRepository:
                 if sources or catalog_completed or collection_ids - {target}:
                     raise ValueError("Scan dimensions must belong to the selected collection")
                 collection_ids.add(target)
-            else:
+            elif job.scope != "all":
                 return set()
             if sources - {"like", "bookmark"}:
                 raise ValueError("Only list sources can be reconciled")
@@ -841,7 +885,31 @@ class WorksRepository:
                 collection_ids,
                 now,
             )
-            return await self._settle_missing(session, affected, now)
+            if not settle_availability:
+                return set()
+            previously_removed = None
+            if job.scope == "all" and write_missing_tombstones:
+                # An earlier all-scope run may have reconciled healthy dimensions
+                # while deferring availability because one dimension looked anomalous.
+                previously_removed = or_(
+                    select(WorkRelation.id).where(
+                        WorkRelation.work_id == Work.id, WorkRelation.account_id == job.account_id,
+                        WorkRelation.source_type.in_(sources),
+                        WorkRelation.state == "removed_from_source",
+                    ).exists(),
+                    select(CollectionItem.id).join(Collection).where(
+                        CollectionItem.work_id == Work.id, Collection.account_id == job.account_id,
+                        or_(
+                            CollectionItem.collection_id.in_(collection_ids)
+                            & (CollectionItem.state == "removed_from_source"),
+                            (Collection.state == "removed_from_source") if catalog_completed else False,
+                        ),
+                    ).exists(),
+                )
+            return await self._settle_missing(
+                session, affected, now, previously_removed=previously_removed,
+                write_tombstones=write_missing_tombstones,
+            )
 
     @staticmethod
     async def _reconcile_relations(
@@ -921,8 +989,11 @@ class WorksRepository:
         session: AsyncSession,
         affected: set[int],
         now: str,
+        *,
+        previously_removed=None,
+        write_tombstones: bool = False,
     ) -> set[int]:
-        if not affected:
+        if not affected and previously_removed is None:
             return set()
         direct = select(WorkRelation.id).where(
             WorkRelation.work_id == Work.id,
@@ -938,10 +1009,13 @@ class WorksRepository:
                 Collection.state == "present",
             )
         )
+        candidates = Work.id.in_(affected)
+        if previously_removed is not None:
+            candidates = or_(candidates, previously_removed)
         rows = (
             await session.scalars(
                 select(Work).where(
-                    Work.id.in_(affected),
+                    candidates,
                     Work.availability == "active",
                     or_(direct.exists(), any_collection.exists()),
                     ~direct.where(WorkRelation.state == "present").exists(),
@@ -955,4 +1029,13 @@ class WorksRepository:
             work.upstream_reason = "missing_from_source"
             _snapshot(session, work, "availability_changed", now, raw_sha=None)
             record_change(session, "work", work.id, "state_changed", now)
+            affected.add(work.id)
+            if write_tombstones:
+                directory = self.layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
+                tombstone = self.layout.work_file(directory / "raw_tombstone.json")
+                if not tombstone.is_file():
+                    await run_file_io(write_raw_tombstone, directory, {
+                        "aweme_id": work.aweme_id, "availability": "missing_from_source",
+                        "disappeared_at": now,
+                    })
         return {work.id for work in rows}

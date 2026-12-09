@@ -1,0 +1,950 @@
+import asyncio
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+from starlette.applications import Starlette
+from starlette.responses import FileResponse, Response
+from starlette.routing import Route
+
+from app.collectors.base import (
+    CollectedCollection,
+    CollectedWork,
+    MediaCandidate,
+    PageResult,
+    SessionHealth,
+)
+from app.collectors.errors import CollectorError, SessionExpiredError, VerificationRequiredError
+from app.collectors.registry import CollectorRegistry
+from app.config import Settings
+from app.db.models import DownloadTask, SyncJob, format_utc
+from app.main import create_app
+from app.repositories import works_repo
+from app.services.downloader import DiskSpaceLowError
+
+API = "/api/v1"
+IMAGE_HOST = "https://media.example.com"
+TERMINAL = {
+    "succeeded",
+    "partial_succeeded",
+    "failed",
+    "paused_auth",
+    "paused_verification",
+    "canceled",
+}
+
+
+def album(aweme_id: str, *, folder: str = "ok", images: int = 1) -> CollectedWork:
+    return CollectedWork(
+        aweme_id,
+        "image_album",
+        "active",
+        False,
+        {"aweme_id": aweme_id, "images": [{}] * images, "author": {"sec_uid": "author-demo"}},
+        desc_text=f"Archive example {aweme_id}",
+        author_sec_uid="author-demo",
+        image_count=images,
+        media_candidates=[
+            *(
+                MediaCandidate(
+                    "image_slide",
+                    order,
+                    [f"{IMAGE_HOST}/{folder}/{order}"],
+                    {
+                        "Referer": "https://www.douyin.com/",
+                        "User-Agent": "Archive test",
+                    },
+                )
+                for order in range(1, images + 1)
+            ),
+            MediaCandidate("cover_origin", 0, [f"{IMAGE_HOST}/{folder}/cover"], {}),
+        ],
+    )
+
+
+def stub(aweme_id: str) -> CollectedWork:
+    return CollectedWork(
+        aweme_id,
+        "unknown",
+        "private_upstream",
+        True,
+        {"aweme_id": aweme_id},
+    )
+
+
+def page(items=(), next_cursor=None):
+    return PageResult(list(items), next_cursor, next_cursor is not None, {})
+
+
+class FixtureCollector:
+    name = "fixture"
+
+    def __init__(self):
+        self.pages = {}
+        self.detail = {}
+        self.catalog = {}
+        self.members = {}
+        self.page_calls = []
+        self.detail_calls = []
+        self.health = SessionHealth(True, sec_uid="fixture-account", uid="123", nickname="Fixture")
+        self.gate: asyncio.Event | None = None
+        self.page_started = asyncio.Event()
+        self.detail_gate: asyncio.Event | None = None
+
+    async def check_session(self, credentials):
+        return self.health
+
+    async def fetch_likes_page(self, credentials, cursor=None, count=18):
+        self.page_calls.append(cursor)
+        self.page_started.set()
+        if self.gate:
+            await self.gate.wait()
+        result = self.pages[cursor]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async def fetch_bookmarks_page(self, credentials, cursor=None, count=18):
+        return page()
+
+    async def fetch_collections_page(self, credentials, cursor=None, count=20):
+        return self.catalog.get(cursor, page())
+
+    async def fetch_collection_items_page(
+        self, credentials, collection_remote_id, cursor=None, count=18
+    ):
+        return self.members.get((collection_remote_id, cursor), page())
+
+    async def fetch_work_detail(self, credentials, aweme_id):
+        self.detail_calls.append(aweme_id)
+        if self.detail_gate is not None:
+            await self.detail_gate.wait()
+        result = self.detail[aweme_id]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+@pytest.fixture
+async def media_files(tmp_path):
+    image = tmp_path / "fixture.png"
+    video = tmp_path / "fixture.mp4"
+    for target, options in (
+        (image, ["-frames:v", "1"]),
+        (video, ["-t", "0.2", "-c:v", "libx264", "-pix_fmt", "yuv420p"]),
+    ):
+        process = await asyncio.create_subprocess_exec(
+            "ffmpeg",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=64x32:d=1",
+            "-threads",
+            "1",
+            *options,
+            str(target),
+        )
+        assert await process.wait() == 0
+    return image, video
+
+
+@pytest.fixture
+def image_bytes(media_files):
+    return media_files[0].read_bytes()
+
+
+@pytest.fixture
+async def vault(tmp_path, media_files):
+    collector = FixtureCollector()
+    registry = CollectorRegistry()
+    registry.register("fixture", lambda **_: collector)
+    calls = []
+
+    async def media(request):
+        folder = request.path_params["folder"]
+        calls.append((request.url.path, dict(request.headers)))
+        if folder == "expired":
+            return Response(status_code=403, headers={"Set-Cookie": "sid=fixture; Path=/"})
+        if folder == "gone":
+            return Response(status_code=410)
+        if folder == "large":
+            return Response(headers={"Content-Length": str(1 << 30), "Content-Type": "image/png"})
+        if folder == "wrong-mime":
+            return Response(b"<html></html>", media_type="text/html")
+        if folder == "wrong-magic":
+            return Response(b"fake PNG", media_type="image/png")
+        if folder == "blocked":
+            return Response(status_code=302, headers={"Location": "https://127.0.0.1/"})
+        if folder == "wrong-length":
+            return Response(
+                media_files[0].read_bytes(),
+                headers={
+                    "Content-Type": "image/png",
+                    "Content-Length": "1000",
+                },
+            )
+        if folder == "video":
+            return FileResponse(media_files[1], media_type="video/mp4")
+        return FileResponse(media_files[0], media_type="image/png")
+
+    cdn = Starlette(routes=[Route("/{folder}/{name}", media)])
+    app = create_app(
+        Settings(
+            data_dir=tmp_path / "data", library_dir=tmp_path / "library", scheduler_enabled=False
+        ),
+        collectors=registry,
+        media_transport=httpx.ASGITransport(app=cdn),
+    )
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://localhost",
+        ) as client:
+            account = (
+                await client.post(
+                    f"{API}/accounts",
+                    json={
+                        "label": "Fixture",
+                        "adapter_name": "fixture",
+                    },
+                )
+            ).json()
+            account_id = account["id"]
+            imported = await client.put(
+                f"{API}/accounts/{account_id}/credentials",
+                json={
+                    "raw": "sessionid=fixture-secret; ttwid=fixture-tracking",
+                },
+            )
+            assert imported.status_code == 200, imported.text
+            assert imported.json()["auth_status"] == "active"
+            assert "fixture-secret" not in imported.text
+            yield app, client, collector, account_id, calls
+
+
+async def finish(client, job_id):
+    async with asyncio.timeout(10):
+        while True:
+            response = await client.get(f"{API}/jobs/{job_id}")
+            assert response.status_code == 200, response.text
+            job = response.json()
+            if job["status"] in TERMINAL:
+                return job
+            await asyncio.sleep(0.01)
+
+
+async def trigger(client, account_id, mode="incremental", scope="like"):
+    response = await client.post(
+        f"{API}/jobs/trigger",
+        json={
+            "account_id": account_id,
+            "scope": scope,
+            "mode": mode,
+        },
+    )
+    assert response.status_code == 202, response.text
+    return response.json()["id"]
+
+
+async def works(client, **params):
+    return (await client.get(f"{API}/works", params=params)).json()["items"]
+
+
+async def test_backfill_budget_and_incremental_never_reconciles(vault):
+    _, client, adapter, account_id, _ = vault
+    settings = await client.patch(
+        f"{API}/settings",
+        json={
+            "backfill_max_pages_per_run": 2,
+            "incremental_stop_threshold": 1,
+        },
+    )
+    assert settings.status_code == 200, settings.text
+    adapter.pages = {
+        None: page([stub("100")], "a"),
+        "a": page([stub("200")], "b"),
+        "b": page([stub("300")]),
+    }
+    first = await finish(client, await trigger(client, account_id))
+    assert (first["status"], first["pages_fetched"]) == ("succeeded", 2)
+    summary = (await client.get(f"{API}/accounts")).json()[0]
+    assert summary["sync_cursors"][0]["backfill_cursor"] == "b"
+    adapter.page_calls.clear()
+    second = await finish(client, await trigger(client, account_id))
+    assert (second["status"], second["pages_fetched"]) == ("succeeded", 2)
+    assert adapter.page_calls == [None, "b"]
+    summary = (await client.get(f"{API}/accounts")).json()[0]
+    assert summary["sync_cursors"][0]["backfill_completed"] is True
+    assert summary["sync_cursors"][0]["backfill_cursor"] is None
+    assert [
+        work["aweme_id"] for work in await works(client, source="like", sort="source_order")
+    ] == [
+        "100",
+        "200",
+        "300",
+    ]
+    third = await finish(client, await trigger(client, account_id))
+    assert third["pages_fetched"] == 1
+    assert len(await works(client, source="like", include_removed_relations="false")) == 3
+
+
+async def test_tail_resume_accepts_cursors_already_seen_in_the_head(vault):
+    app, client, adapter, account_id, _ = vault
+    adapter.pages = {None: page([stub("100")])}
+    assert (await finish(client, await trigger(client, account_id)))["status"] == "succeeded"
+    await app.state.jobs.upsert_sync_cursor(
+        account_id, "like", backfill_cursor="saved", backfill_completed=0
+    )
+    response = await client.patch(f"{API}/settings", json={"incremental_stop_threshold": 1})
+    assert response.status_code == 200
+    adapter.page_calls.clear()
+    adapter.pages = {
+        None: page([], "overlap"),
+        "overlap": page([stub("100")], "next"),
+        "saved": page([stub("200")], "overlap"),
+        "next": page([stub("300")]),
+    }
+    job = await finish(client, await trigger(client, account_id))
+    assert job["status"] == "succeeded", job
+    assert adapter.page_calls == [None, "overlap", "saved", "overlap", "next"]
+    assert {item["aweme_id"] for item in await works(client)} == {"100", "200", "300"}
+
+
+@pytest.mark.parametrize("scope", ["like", "manual_url"])
+async def test_adapter_cursor_error_keeps_its_code_and_account_active(vault, scope):
+    _, client, adapter, account_id, _ = vault
+    adapter.pages = {None: CollectorError("fixture error")}
+    for _ in range(4):
+        job = await finish(client, await trigger(client, account_id))
+        assert job["error_code"] == "UPSTREAM_ERROR"
+
+    error = CollectorError("Repeated upstream cursor", code="CURSOR_LOOP_DETECTED")
+    if scope == "like":
+        adapter.pages[None] = error
+        job_id = await trigger(client, account_id)
+    else:
+        adapter.detail["100"] = error
+        response = await client.post(
+            f"{API}/works/ingest",
+            json={"account_id": account_id, "input_text": "https://www.douyin.com/note/100"},
+        )
+        assert response.status_code == 202
+        job_id = response.json()["job_id"]
+    job = await finish(client, job_id)
+    assert (job["status"], job["error_code"]) == ("failed", "CURSOR_LOOP_DETECTED")
+    assert (await client.get(f"{API}/accounts")).json()[0]["auth_status"] == "active"
+
+
+async def test_deep_reconciliation_keeps_archive_and_blocks_anomalies(vault):
+    app, client, adapter, account_id, _ = vault
+    adapter.pages = {
+        None: page([album("100"), album("200"), *[stub(str(300 + i)) for i in range(8)]])
+    }
+    synced = await finish(client, await trigger(client, account_id))
+    assert synced["status"] == "succeeded", synced
+    original = next(work for work in await works(client) if work["aweme_id"] == "100")
+    stored = await app.state.works.get_work(original["id"])
+    directory = Path(app.state.library_layout.root) / stored.storage_rel_dir
+    files = {
+        path: path.read_bytes()
+        for path in directory.rglob("*")
+        if path.is_file() and path.name != "meta.json"
+    }
+
+    adapter.pages = {None: page()}
+    anomalous = await finish(client, await trigger(client, account_id, "deep"))
+    assert anomalous["error_code"] == "ANOMALOUS_EMPTY_DEEP_SYNC"
+    assert len(await works(client, source="like", include_removed_relations="false")) == 10
+
+    adapter.pages = {None: page([album("200")], "a"), "a": page([], "a")}
+    loop = await finish(client, await trigger(client, account_id, "deep"))
+    assert loop["error_code"] == "CURSOR_LOOP_DETECTED"
+    assert len(await works(client, source="like", include_removed_relations="false")) == 10
+
+    adapter.pages = {None: page([album("200")])}
+    completed = await finish(client, await trigger(client, account_id, "deep"))
+    assert completed["status"] == "succeeded", completed
+    assert completed["works_disappeared"] == 1
+    detail = (await client.get(f"{API}/works/{original['id']}")).json()
+    assert detail["availability"] == "missing_from_source"
+    assert detail["relations"][0]["state"] == "removed_from_source"
+    assert detail["has_raw_tombstone"]
+    assert all(path.read_bytes() == old for path, old in files.items())
+    assert (await client.get(f"{API}/system/stats")).json()["archived_works"] == 2
+
+
+@pytest.mark.parametrize(
+    ("error", "job_status", "account_status"),
+    [
+        (
+            VerificationRequiredError("security challenge"),
+            "paused_verification",
+            "verification_required",
+        ),
+        (SessionExpiredError("session expired"), "paused_auth", "session_expired"),
+    ],
+)
+async def test_upstream_auth_circuit_breaker_and_manual_resume(
+    vault, error, job_status, account_status
+):
+    _, client, adapter, account_id, _ = vault
+    adapter.pages = {None: error, "a": page()}
+    job = await finish(client, await trigger(client, account_id))
+    assert job["status"] == job_status
+    assert adapter.page_calls == [None]
+    assert (await client.get(f"{API}/accounts")).json()[0]["auth_status"] == account_status
+    blocked = await client.post(
+        f"{API}/works/ingest",
+        json={
+            "account_id": account_id,
+            "input_text": "https://www.douyin.com/video/100",
+        },
+    )
+    assert blocked.status_code == 409
+    saved = await client.put(
+        f"{API}/accounts/{account_id}/credentials",
+        json={
+            "raw": "sessionid=replacement-fixture",
+            "verify_now": False,
+        },
+    )
+    assert saved.json()["auth_status"] == "paused_manual"
+    checked = await client.post(f"{API}/accounts/{account_id}/check-session")
+    assert checked.json()["auth_status"] == "paused_manual"
+    assert (await client.post(f"{API}/accounts/{account_id}/check-session")).status_code == 429
+    resumed = await client.post(f"{API}/accounts/{account_id}/resume")
+    assert resumed.json()["auth_status"] == "active"
+    adapter.pages[None] = page()
+    assert (await finish(client, await trigger(client, account_id)))["status"] == "succeeded"
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_code", "prior_failures"),
+    [
+        (SessionExpiredError("old session expired"), "ACCOUNT_SESSION_EXPIRED", 0),
+        (VerificationRequiredError("old session challenged"), "ACCOUNT_VERIFICATION_REQUIRED", 0),
+        (CollectorError("old session failed"), "UPSTREAM_ERROR", 4),
+    ],
+)
+async def test_old_job_cannot_trip_reimported_credentials(
+    vault, error, expected_code, prior_failures
+):
+    _, client, adapter, account_id, _ = vault
+    adapter.pages = {None: error}
+    for _ in range(prior_failures):
+        assert (await finish(client, await trigger(client, account_id)))["error_code"] == expected_code
+
+    adapter.page_started.clear()
+    adapter.gate = asyncio.Event()
+    job_id = await trigger(client, account_id)
+    try:
+        async with asyncio.timeout(3):
+            await adapter.page_started.wait()
+            reimported = await client.put(
+                f"{API}/accounts/{account_id}/credentials",
+                json={"raw": "sessionid=replacement-fixture", "verify_now": True},
+            )
+        assert reimported.status_code == 200 and reimported.json()["auth_status"] == "active"
+    finally:
+        adapter.gate.set()
+    assert (await finish(client, job_id))["error_code"] == expected_code
+    account = (await client.get(f"{API}/accounts")).json()[0]
+    assert account["auth_status"] == "active"
+    assert account["credentials_updated_at"] == reimported.json()["credentials_updated_at"]
+    adapter.pages[None] = page()
+    assert (await finish(client, await trigger(client, account_id)))["status"] == "succeeded"
+
+
+async def test_refresh_singleflight_thumbnail_and_media_http(vault, image_bytes):
+    app, client, adapter, account_id, calls = vault
+    adapter.pages = {None: page([album("100", folder="expired", images=4)])}
+    adapter.detail["100"] = album("100", images=4)
+    synced = await finish(client, await trigger(client, account_id))
+    assert synced["status"] == "succeeded", synced
+    assert adapter.detail_calls == ["100"]
+    assert synced["assets_downloaded"] == 6
+    assert all("cookie" not in headers for _, headers in calls)
+    (work,) = await works(client)
+    assert work["cover_thumb_url"]
+    detail = (await client.get(f"{API}/works/{work['id']}")).json()
+    asset = next(item for item in detail["media_assets"] if item["role"] == "image_slide")
+    url = asset["stream_url"]
+    first = await client.get(url, headers={"Range": "bytes=0-1"})
+    assert (first.status_code, first.content) == (206, image_bytes[:2])
+    assert first.headers["content-range"] == f"bytes 0-1/{len(image_bytes)}"
+    assert first.headers["x-content-type-options"] == "nosniff"
+    assert first.headers["etag"] == f'"{asset["sha256"]}"'
+    assert (await client.get(url, headers={"Range": "bytes=-2"})).content == image_bytes[-2:]
+    assert (await client.get(url, headers={"Range": "bytes=2-"})).content == image_bytes[2:]
+    assert (await client.get(url, headers={"Range": "bytes=2-4"})).content == image_bytes[2:5]
+    head = await client.head(url)
+    assert head.content == b"" and head.headers["content-length"] == str(len(image_bytes))
+    assert (
+        await client.get(url, headers={"If-None-Match": first.headers["etag"]})
+    ).status_code == 304
+    outside = await client.get(url, headers={"Range": "bytes=999999-"})
+    assert outside.status_code == 416
+    assert outside.headers["content-range"] == f"bytes */{len(image_bytes)}"
+    assert outside.json()["error"]["code"] == "RANGE_NOT_SATISFIABLE"
+    download = await client.get(asset["download_url"])
+    assert (
+        download.headers["content-disposition"] == 'attachment; filename="100_image_slide_001.png"'
+    )
+    assert download.content == image_bytes
+    thumb = next(item for item in detail["media_assets"] if item["role"] == "cover_thumb")
+    thumb_response = await client.get(thumb["stream_url"])
+    assert thumb_response.content[:4] == b"RIFF"
+    async with app.state.db_manager.write_transaction() as session:
+        from app.db.models import MediaAsset
+
+        row = await session.get(MediaAsset, thumb["id"])
+        row.status = "failed"
+    assert (await client.get(thumb["stream_url"])).status_code == 409
+    cdn_call_count = len(calls)
+    retry = await client.post(f"{API}/works/{work['id']}/retry")
+    assert retry.status_code == 202, retry.text
+    assert (await finish(client, retry.json()["id"]))["assets_downloaded"] == 1
+    assert len(calls) == cdn_call_count
+    assert (await client.get(thumb["stream_url"])).status_code == 200
+
+
+async def test_expired_refresh_trips_verification_and_stops_pagination(vault):
+    _, client, adapter, account_id, _ = vault
+    adapter.pages = {None: page([album("100", folder="expired", images=4)], "next"), "next": page()}
+    adapter.detail["100"] = VerificationRequiredError("verify DNS-neutral fixture")
+    job = await finish(client, await trigger(client, account_id))
+    assert job["status"] == "paused_verification", job
+    assert adapter.page_calls == [None]
+    assert adapter.detail_calls == ["100"]
+    downloads = (await client.get(f"{API}/downloads", params={"status": "url_expired"})).json()
+    assert downloads["total"] == 5
+    assert {item["aweme_id"] for item in downloads["items"]} == {"100"}
+
+
+async def test_ingest_idempotency_mirror_guards_and_raw(vault):
+    app, client, adapter, account_id, calls = vault
+    candidate = album("100")
+    slide = replace(
+        candidate.media_candidates[0],
+        url_list=[
+            f"{IMAGE_HOST}/{folder}/1"
+            for folder in ("blocked", "large", "wrong-mime", "wrong-magic", "wrong-length", "ok")
+        ],
+    )
+    adapter.detail["100"] = replace(
+        candidate, media_candidates=[slide, candidate.media_candidates[1]]
+    )
+    payload = {
+        "account_id": account_id,
+        "input_text": "示例 https://www.douyin.com/note/100?track=discard",
+    }
+    response = await client.post(f"{API}/works/ingest", json=payload)
+    assert response.status_code == 202, response.text
+    queued = response.json()
+    assert (await finish(client, queued["job_id"]))["status"] == "succeeded"
+    assert [path for path, _ in calls if path.endswith("/1")] == [
+        "/blocked/1",
+        "/large/1",
+        "/wrong-mime/1",
+        "/wrong-magic/1",
+        "/wrong-length/1",
+        "/ok/1",
+    ]
+    assert adapter.detail_calls == ["100"]
+    work_id = queued["work_id"]
+    again = await client.post(f"{API}/works/ingest", json=payload)
+    assert again.status_code == 200 and again.json()["status"] == "already_archived"
+    assert again.json()["job_id"] is None and adapter.detail_calls == ["100"]
+    async with app.state.db_manager.write_transaction() as session:
+        from sqlalchemy import update
+
+        from app.db.models import WorkRelation
+
+        await session.execute(
+            update(WorkRelation)
+            .where(WorkRelation.work_id == work_id)
+            .values(
+                state="removed_from_source",
+            )
+        )
+    restored = await client.post(f"{API}/works/ingest", json=payload)
+    assert restored.json()["status"] == "relation_added"
+    raw = await client.get(f"{API}/works/{work_id}/raw", params={"variant": "initial"})
+    assert raw.json() == candidate.raw_payload
+    blocked = await client.post(
+        f"{API}/works/ingest",
+        json={
+            "account_id": account_id,
+            "input_text": "https://127.0.0.1/video/100",
+        },
+    )
+    assert blocked.status_code == 403
+    assert blocked.json()["error"]["code"] == "SSRF_BLOCKED"
+    assert adapter.detail_calls == ["100"]
+
+
+async def test_cancel_deep_and_serial_queue(vault):
+    _, client, adapter, account_id, _ = vault
+    adapter.pages = {None: page([album("100"), album("200")])}
+    await finish(client, await trigger(client, account_id))
+    adapter.pages = {None: page([album("200")])}
+    adapter.gate = asyncio.Event()
+    job_id = await trigger(client, account_id, "deep")
+    async with asyncio.timeout(5):
+        while adapter.page_calls.count(None) != 2:
+            await asyncio.sleep(0.005)
+    duplicate = await client.post(
+        f"{API}/jobs/trigger", json={"account_id": account_id, "scope": "all"}
+    )
+    assert duplicate.status_code == 409
+    cancel = await client.post(f"{API}/jobs/{job_id}/cancel")
+    assert cancel.status_code == 200
+    adapter.gate.set()
+    done = await finish(client, job_id)
+    assert done["status"] == "canceled" and done["error_code"] == "USER_CANCELED"
+    assert len(await works(client, source="like", include_removed_relations="false")) == 2
+
+
+async def test_stub_raw_and_scheduler_respects_scope(vault):
+    app, client, adapter, account_id, _ = vault
+    adapter.pages = {None: page([stub("100")])}
+    patched = await client.patch(f"{API}/accounts/{account_id}", json={"sync_scopes": ["like"]})
+    assert patched.status_code == 200
+    await app.state.scheduler.tick()
+    jobs = (await client.get(f"{API}/jobs")).json()
+    assert jobs["total"] == 1 and jobs["items"][0]["trigger"] == "scheduled"
+    assert (await finish(client, jobs["items"][0]["id"]))["status"] == "succeeded"
+    (work,) = await works(client)
+    assert (await client.get(f"{API}/works/{work['id']}/raw")).status_code == 404
+    assert (await client.get(f"{API}/works/{work['id']}/raw?variant=tombstone")).status_code == 200
+
+
+async def test_manual_pending_reuses_job_and_downloads_h264(vault, media_files):
+    app, client, adapter, account_id, _ = vault
+    adapter.detail_gate = asyncio.Event()
+    adapter.detail["100"] = CollectedWork(
+        "100",
+        "video",
+        "active",
+        False,
+        {"aweme_id": "100", "author": {"uid": "42"}, "video": {"play_addr": {"uri": "demo"}}},
+        published_at="2025-06-03T00:00:00Z",
+        media_candidates=[
+            MediaCandidate("video_primary", 0, [f"{IMAGE_HOST}/video/primary"], {}),
+            MediaCandidate("cover_origin", 0, [f"{IMAGE_HOST}/ok/cover"], {}),
+            MediaCandidate("author_avatar", 0, [f"{IMAGE_HOST}/ok/avatar"], {}),
+        ],
+    )
+    data = {"account_id": account_id, "input_text": "https://www.douyin.com/video/100"}
+    first, second = await asyncio.gather(
+        *(client.post(f"{API}/works/ingest", json=data) for _ in range(2))
+    )
+    assert first.status_code == second.status_code == 202
+    assert first.json() == second.json()
+    root = app.state.library_layout.root
+    work_id = first.json()["work_id"]
+    placeholder_dir = root / "works/unknown/100"
+    assert not placeholder_dir.exists()
+    placeholder = (await client.get(f"{API}/works/{work_id}")).json()
+    assert (placeholder["availability"], placeholder["archive_status"]) == ("active", "pending")
+    assert placeholder["snapshots"] == []
+    assert placeholder["author_avatar_url"] is None
+    stats = (await client.get(f"{API}/system/stats")).json()
+    assert stats["unavailable_works"] == 0
+    assert stats["by_archive_status"] == {
+        "pending": 1, "downloading": 0, "archived": 0,
+        "partial": 0, "metadata_only": 0, "failed": 0,
+    }
+    adapter.detail_gate.set()
+    result = await finish(client, first.json()["job_id"])
+    assert result["status"] == "succeeded", result
+    assert adapter.detail_calls == ["100"]
+    (work,) = await works(client, codec="h264")
+    detail = (await client.get(f"{API}/works/{work['id']}")).json()
+    rel_dir = "works/2025-06/100"
+    assert work["id"] == work_id and detail["storage_rel_dir"] == rel_dir
+    assert not placeholder_dir.exists()
+    assert {path.name for path in (root / rel_dir).iterdir()} >= {
+        "meta.json", "raw_initial.json", "raw_latest.json",
+    }
+    assert [snapshot["reason"] for snapshot in detail["snapshots"]] == ["initial"]
+    assert detail["primary_width"] == 64 and detail["primary_height"] == 32
+    video = next(asset for asset in detail["media_assets"] if asset["role"] == "video_primary")
+    avatar = next(asset for asset in detail["media_assets"] if asset["role"] == "author_avatar")
+    assert avatar["rel_path"] == f"{rel_dir}/avatar.png"
+    assert work["author_avatar_url"] == detail["author_avatar_url"] == avatar["stream_url"]
+    assert video["rel_path"] == f"{rel_dir}/video.mp4"
+    assert video["video_codec"] == "h264" and video["duration_ms"] > 0
+    probe = await client.get(video["stream_url"], headers={"Range": "bytes=0-1"})
+    assert probe.status_code == 206 and probe.content == media_files[1].read_bytes()[:2]
+    after_refresh = await app.state.works.upsert_work(
+        **replace(adapter.detail["100"], published_at="2025-07-01T00:00:00Z").as_upsert_kwargs()
+    )
+    assert after_refresh.storage_rel_dir == rel_dir
+
+
+async def test_ingest_rejects_cooling_account_before_resolving_url(vault):
+    app, client, _, account_id, _ = vault
+    await app.state.accounts.update(
+        await app.state.accounts.get(account_id),
+        cooldown_until=format_utc(datetime.now(UTC) + timedelta(minutes=1)),
+    )
+    response = await client.post(
+        f"{API}/works/ingest", json={"account_id": account_id, "input_text": "not a URL"}
+    )
+    assert response.status_code == 429
+    assert response.json()["error"]["code"] == "UPSTREAM_RATE_LIMITED"
+    assert (await client.get(f"{API}/jobs")).json()["total"] == 0
+
+
+async def test_manual_ingest_waits_for_background_publication(vault, monkeypatch):
+    app, client, adapter, account_id, _ = vault
+    repo = app.state.works
+    candidate = replace(album("100"), published_at="2025-06-03T00:00:00Z")
+    adapter.detail["100"] = candidate
+    publishing = asyncio.Event()
+    release = asyncio.Event()
+    ingest_waiting = asyncio.Event()
+    file_io = works_repo.run_file_io
+    ingest_lock = repo.ingest_lock
+
+    async def gate_initial_write(action, *args, **kwargs):
+        if action is works_repo.write_raw_initial_once and not publishing.is_set():
+            publishing.set()
+            await release.wait()
+        return await file_io(action, *args, **kwargs)
+
+    def observe_lock(aweme_id):
+        if publishing.is_set():
+            ingest_waiting.set()
+        return ingest_lock(aweme_id)
+
+    monkeypatch.setattr(works_repo, "run_file_io", gate_initial_write)
+    monkeypatch.setattr(repo, "ingest_lock", observe_lock)
+    async with asyncio.TaskGroup() as group:
+        background = group.create_task(repo.upsert_work(**candidate.as_upsert_kwargs()))
+        try:
+            await asyncio.wait_for(publishing.wait(), 3)
+            manual = group.create_task(
+                client.post(
+                    f"{API}/works/ingest",
+                    json={
+                        "account_id": account_id,
+                        "input_text": "https://www.douyin.com/note/100",
+                    },
+                )
+            )
+            await asyncio.wait_for(ingest_waiting.wait(), 3)
+            assert not manual.done()
+        finally:
+            release.set()
+    ingested = manual.result()
+    assert ingested.status_code == 202
+    assert ingested.json()["work_id"] == background.result().id
+    assert (await finish(client, ingested.json()["job_id"]))["status"] == "succeeded"
+    assert not (repo.layout.root / "works/unknown/100").exists()
+
+
+async def test_full_scan_accounts_for_moved_work_and_collection_covers(vault):
+    _, client, adapter, account_id, _ = vault
+    adapter.pages = {None: page([album("100"), album("200")])}
+    folder = CollectedCollection("research", "Research", "Fixture folder", 1, {})
+    adapter.catalog = {None: page([folder])}
+    adapter.members = {("research", None): page()}
+    assert (await finish(client, await trigger(client, account_id, scope="all")))[
+        "status"
+    ] == "succeeded"
+    adapter.pages = {None: page([album("200")])}
+    adapter.members[("research", None)] = page([album("100")])
+    result = await finish(client, await trigger(client, account_id, "deep", "all"))
+    assert result["status"] == "succeeded" and result["works_disappeared"] == 0
+    (collection,) = (await client.get(f"{API}/collections")).json()
+    assert collection["last_sync_at"] and collection["archived_works"] == 1
+    assert len(collection["cover_thumb_urls"]) == 1
+    (work,) = await works(client, collection_id=collection["id"], sort="source_order")
+    assert work["aweme_id"] == "100" and work["availability"] == "active"
+    detail = (await client.get(f"{API}/works/{work['id']}")).json()
+    assert detail["relations"][0]["state"] == "removed_from_source"
+    assert detail["collections"][0]["name"] == "Research"
+
+
+async def test_low_disk_fails_job_before_cdn_requests(vault):
+    app, client, adapter, account_id, calls = vault
+    update = await client.patch(f"{API}/settings", json={"min_free_disk_mb": 2**30})
+    assert update.status_code == 200
+    adapter.pages = {None: page([album("100")])}
+    result = await finish(client, await trigger(client, account_id))
+    assert result["status"] == "failed" and result["error_code"] == "DISK_SPACE_LOW"
+    assert calls == []
+    assert not list(app.state.library_layout.tmp_dir.glob("*.part"))
+
+
+@pytest.mark.parametrize(
+    ("interruption", "job_code", "task_status", "asset_status"),
+    [
+        ("user", "USER_CANCELED", "canceled", "pending"),
+        ("disk", "DISK_SPACE_LOW", "failed", "failed"),
+        ("worker_cancel", "STARTUP_RECOVERY", "queued", "pending"),
+        ("shutdown", "STARTUP_RECOVERY", "queued", "pending"),
+    ],
+)
+async def test_interrupted_media_stream_cleans_up(
+    vault, monkeypatch, interruption, job_code, task_status, asset_status
+):
+    app, client, adapter, account_id, _ = vault
+    downloader = app.state.downloader
+    bus = app.state.event_bus
+    low_space = asyncio.Event()
+    advance = asyncio.Event()
+    reading = asyncio.Event()
+    closed = asyncio.Event()
+    chunk_size = 64 * 1024
+    chunks_total = 256
+    chunks_sent = 0
+
+    class MediaStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal chunks_sent
+            signature = b"\x89PNG\r\n\x1a\n"
+            chunks_sent += 1
+            yield signature.ljust(chunk_size, b"\0")
+            reading.set()
+            await advance.wait()
+            for _ in range(chunks_total - 1):
+                chunks_sent += 1
+                yield bytes(chunk_size)
+
+        async def aclose(self):
+            closed.set()
+
+    async def check_space():
+        if low_space.is_set():
+            raise DiskSpaceLowError
+
+    def serve(request):
+        assert "cookie" not in request.headers
+        return httpx.Response(
+            200,
+            headers={
+                "Content-Type": "image/png",
+                "Content-Length": str(chunk_size * chunks_total),
+                "Set-Cookie": "sid=cdn-fixture; Path=/",
+            },
+            stream=MediaStream(),
+        )
+
+    work = album("100")
+    adapter.pages = {None: page([replace(work, media_candidates=work.media_candidates[:1])])}
+    subscriber = bus.subscribe()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as cdn:
+        with monkeypatch.context() as patch:
+            patch.setattr(downloader, "client", cdn)
+            patch.setattr(downloader, "_check_space", check_space)
+            job_id = await trigger(client, account_id)
+            shutdown = None
+            try:
+                await asyncio.wait_for(reading.wait(), 3)
+                assert list(app.state.library_layout.tmp_dir.glob("*.part"))
+                running = await client.get(f"{API}/downloads?status=queued&status=running")
+                assert running.status_code == 200
+                (task,) = running.json()["items"]
+                assert task["status"] == "running" and task["bytes_downloaded"] == chunk_size
+                while (event := subscriber.queue.get_nowait()).name != "download.progress":
+                    pass
+                assert {key: event.data[key] for key in ("job_id", "work_id", "asset_id")} == {
+                    key: task[key] for key in ("job_id", "work_id", "asset_id")
+                }
+                if interruption == "disk":
+                    low_space.set()
+                elif interruption == "worker_cancel":
+                    app.state.coordinator._workers[account_id].cancel()
+                    await asyncio.wait_for(closed.wait(), 3)
+                elif interruption == "shutdown":
+                    shutdown = asyncio.create_task(app.state.coordinator.close())
+                    await asyncio.wait_for(app.state.coordinator._cancel[job_id].wait(), 3)
+                else:
+                    assert (await client.post(f"{API}/jobs/{job_id}/cancel")).status_code == 200
+            finally:
+                advance.set()
+                if shutdown is not None:
+                    await shutdown
+            assert (await finish(client, job_id))["error_code"] == job_code
+            assert closed.is_set() and not cdn.cookies and chunks_sent < chunks_total
+
+    (task,) = (await client.get(f"{API}/downloads", params={"status": task_status})).json()["items"]
+    assert (task["finished_at"] is None) == (task_status == "queued")
+    assert task["id"] not in bus.live_progress and task["id"] not in bus._last_progress
+    detail = (await client.get(f"{API}/works/{task['work_id']}")).json()
+    asset = next(asset for asset in detail["media_assets"] if asset["id"] == task["asset_id"])
+    assert asset["status"] == asset_status and asset["rel_path"] is None
+    assert not list(app.state.library_layout.tmp_dir.glob("*.part"))
+    assert not (app.state.library_layout.root / detail["storage_rel_dir"] / "images/001.png").exists()
+
+
+async def test_startup_skips_recovery_when_retry_job_is_already_queued(vault):
+    app, client, _, account_id, _ = vault
+    work = await app.state.works.upsert_work(**album("100").as_upsert_kwargs())
+    asset = next(
+        asset for asset in await app.state.downloader._assets(work.id)
+        if asset.role == "image_slide"
+    )
+    async with app.state.db_manager.write_transaction() as session:
+        interrupted = SyncJob(
+            account_id=account_id, scope="like", mode="incremental",
+            trigger="manual", status="failed", error_code="STARTUP_RECOVERY",
+        )
+        queued = SyncJob(
+            account_id=account_id, scope="retry_downloads", mode="single", trigger="manual"
+        )
+        session.add_all([interrupted, queued])
+        await session.flush()
+        session.add(DownloadTask(job_id=interrupted.id, work_id=work.id, asset_id=asset.id))
+
+    await app.state.coordinator.start()
+    assert (await finish(client, queued.id))["status"] == "succeeded"
+    jobs = (await client.get(f"{API}/jobs", params={"scope": "retry_downloads"})).json()
+    assert [job["id"] for job in jobs["items"]] == [queued.id]
+
+
+async def test_duplicate_identity_and_decryption_failure_are_handled(vault):
+    from app.db.models import Account
+    from app.security.crypto import CredentialCipher
+
+    app, client, _, account_id, _ = vault
+    other = await client.post(f"{API}/accounts", json={"adapter_name": "fixture", "label": "Other"})
+    other_id = other.json()["id"]
+    duplicate = await client.put(
+        f"{API}/accounts/{other_id}/credentials",
+        json={
+            "raw": "sessionid=other-cookie",
+        },
+    )
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "CONFLICT_ACCOUNT_DUPLICATE"
+    assert "other-cookie" not in duplicate.text
+    async with app.state.db_manager.write_transaction() as session:
+        row = await session.get(Account, account_id)
+        row.credentials_enc = CredentialCipher(b"x" * 32).encrypt_json(
+            account_id, {"irrelevant": 42}
+        )
+        row.last_health_check_at = None
+    checked = await client.post(f"{API}/accounts/{account_id}/check-session")
+    assert checked.status_code == 200
+    assert checked.json()["auth_status"] == "error"
+    assert "Reimport" in checked.json()["auth_status_reason"]
+
+
+async def test_consecutive_upstream_failures_pause_unhealthy_account(vault):
+    _, client, adapter, account_id, _ = vault
+    adapter.pages = {None: CollectorError("fixture error")}
+    for _ in range(5):
+        job = await finish(client, await trigger(client, account_id))
+        assert job["status"] == "failed" and job["error_code"] == "UPSTREAM_ERROR"
+    assert adapter.page_calls == [None] * 5
+    accounts = (await client.get(f"{API}/accounts")).json()
+    assert accounts[0]["auth_status"] == "error"

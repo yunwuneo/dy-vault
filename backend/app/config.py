@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     )
     cookie_secure: Literal["auto", "true", "false"] = "auto"
     enable_docs: bool | None = None
+    scheduler_enabled: bool = True
+    scheduler_interval_seconds: float = Field(default=30, gt=0, allow_inf_nan=False)
+    sse_max_connections: int = Field(default=20, ge=1, le=500)
+    sse_heartbeat_seconds: float = Field(default=20, gt=0, allow_inf_nan=False)
     session_ttl_days: int = Field(default=14, ge=1, le=365)
     data_dir: Path = Path("/data")
     library_dir: Path = Path("/library")

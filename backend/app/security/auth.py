@@ -21,7 +21,7 @@ from app.security.url_guard import is_public_global_ip, normalize_hostname
 if TYPE_CHECKING:
     from app.config import Settings
 
-_SESSION_COOKIE = "dy_vault_session"
+SESSION_COOKIE = "dy_vault_session"
 _UNSAFE_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
 _CSRF_PATHS = {"/api/v1/auth/login", "/api/v1/auth/logout"}
 _PORTS = {"http": 80, "https": 443}
@@ -310,7 +310,7 @@ async def get_auth_context(request: Request) -> AuthContext:
     if settings.auth_mode == "local":
         return AuthContext("local", True, "local")
 
-    session_token = request.cookies.get(_SESSION_COOKIE)
+    session_token = request.cookies.get(SESSION_COOKIE)
     if session_token:
         sessions: SessionStore = request.app.state.session_store
         session = await sessions.get_by_token_hash(hash_token_sha256(session_token))

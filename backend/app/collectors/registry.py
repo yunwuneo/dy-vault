@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from app.collectors.base import CollectorAdapter
+from app.collectors.cookie_parser import parse_credentials as parse_credentials
 from app.collectors.errors import CollectorError
 from app.collectors.f2_adapter.adapter import F2DouyinAdapter
 from app.collectors.pacer import RequestPacer

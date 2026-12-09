@@ -42,4 +42,4 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["python3", "-c", "from urllib.request import ProxyHandler, build_opener; resp = build_opener(ProxyHandler({})).open('http://127.0.0.1:8080/api/v1/system/health', timeout=3); assert resp.status == 200; resp.close()"]
 ENTRYPOINT ["/app/entrypoint.sh"]
-CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8080", "--workers", "1"]
+CMD ["python", "-m", "app.serve"]

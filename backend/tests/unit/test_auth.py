@@ -20,12 +20,9 @@ from app.security.auth import (
     compute_password_fingerprint,
     generate_api_key,
     generate_session_token,
-    get_auth_context,
     get_effective_origin,
     hash_token_sha256,
     is_non_loopback_exposure,
-    require_api_key_list_access,
-    require_api_key_manage_access,
     require_authenticated,
     should_set_secure_cookie,
     validate_password_hash,
@@ -208,20 +205,6 @@ def _app_with_auth_routes(settings):
     def require_auth(auth: Annotated[AuthContext, Depends(require_authenticated)]):
         return auth.via
 
-    @app.post("/api/v1/auth/login")
-    @app.post("/api/v1/auth/logout")
-    def auth_path(auth: Annotated[AuthContext, Depends(get_auth_context)]):
-        return auth.via
-
-    @app.get("/api/v1/auth/api-keys")
-    def list_keys(auth: Annotated[AuthContext, Depends(require_api_key_list_access)]):
-        return auth.via
-
-    @app.post("/api/v1/auth/api-keys")
-    @app.delete("/api/v1/auth/api-keys/1")
-    def manage_keys(auth: Annotated[AuthContext, Depends(require_api_key_manage_access)]):
-        return auth.via
-
     return app
 
 
@@ -257,8 +240,11 @@ async def test_password_mode_session_validation_and_csrf(tmp_path, argon2_hash, 
             await client.post("/test", headers={"origin": "http://testserver"})
         ).json() == "session"
         assert (
-            await client.post("/api/v1/auth/api-keys", headers={"origin": "http://testserver"})
-        ).status_code == 200
+            await client.post(
+                "/api/v1/auth/api-keys", headers={"origin": "http://testserver"},
+                json={"name": "Test key"},
+            )
+        ).status_code == 201
         for invalid in (
             replace(record, revoked_at=now),
             replace(record, expires_at=now),
@@ -291,13 +277,13 @@ async def test_bearer_and_login_logout_policy(tmp_path, argon2_hash, app_client)
         assert (await client.get("/api/v1/auth/api-keys", headers=auth)).status_code == 200
         assert (await client.post("/api/v1/auth/api-keys", headers=auth)).status_code == 403
         assert (await client.delete("/api/v1/auth/api-keys/1", headers=auth)).status_code == 403
-        for endpoint in ("login", "logout"):
+        for endpoint, status in (("login", 422), ("logout", 204)):
             assert (await client.post(f"/api/v1/auth/{endpoint}", headers=auth)).status_code == 403
             assert (
                 await client.post(
                     f"/api/v1/auth/{endpoint}", headers={"origin": "http://testserver"}
                 )
-            ).json() == "anonymous"
+            ).status_code == status
         app.state.api_key_store.records[key_hash] = replace(record, revoked_at=datetime.now(UTC))
         assert (await client.get("/test", headers=auth)).status_code == 401
 
