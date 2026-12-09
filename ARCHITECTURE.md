@@ -1,8 +1,8 @@
 # ARCHITECTURE.md — dy-vault 架构设计
 
-> **状态**：初版规划修订稿（已完成首轮独立架构评审并吸收 `B1–B4` / `H1–H9` / `M1–M8` / `L1–L7` 全部修订，待用户确认后冻结 MVP 基线并启动 M0）  
-> **暂定项目名**：`dy-vault`  
-> **建议协议**：`Apache-2.0`（待确认后添加 `LICENSE`，与核心采集依赖 `Johnserf-Seed/f2` 保持一致）  
+> **状态**：v0.1 基线已冻结（M0 已完成）  
+> **项目名**：`dy-vault`  
+> **开源协议**：`Apache-2.0`（见 [LICENSE](./LICENSE)）  
 > **配套文档**：[DATA_MODEL.md](./docs/DATA_MODEL.md) · [API.md](./docs/API.md) · [ROADMAP.md](./ROADMAP.md) · [AGENTS.md](./AGENTS.md)
 
 ---

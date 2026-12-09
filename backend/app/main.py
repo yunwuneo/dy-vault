@@ -1,0 +1,176 @@
+"""Application factory for `uvicorn app.main:create_app --factory`."""
+
+import asyncio
+import logging
+import platform
+import sqlite3
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
+from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.types import Receive, Scope, Send
+
+from app import __version__
+from app.api.errors import AppError, install_error_handlers
+from app.api.v1.router import router
+from app.config import Settings
+from app.db.capabilities import assert_sqlite_capabilities
+from app.security.auth import (
+    InMemoryApiKeyStore,
+    InMemorySessionStore,
+    compute_password_fingerprint,
+    hash_password,
+    require_authenticated,
+)
+from app.security.crypto import load_or_create_master_key
+from app.security.redaction import install_log_redaction
+
+logger = logging.getLogger("uvicorn.error")
+
+
+async def _log_ffmpeg_version() -> None:
+    process = None
+    try:
+        async with asyncio.timeout(3):
+            process = await asyncio.create_subprocess_exec(
+                "ffmpeg", "-version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+            )
+            stdout, _ = await process.communicate()
+    except TimeoutError:
+        logger.warning("ffmpeg version check timed out")
+        return
+    except OSError:
+        logger.warning("Could not run ffmpeg to check its version")
+        return
+    finally:
+        if process is not None and process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.communicate()
+
+    first_line, _, _ = stdout.partition(b"\n")
+    if process.returncode == 0 and first_line:
+        logger.info("%s", first_line.decode(errors="replace").strip())
+    else:
+        logger.warning("ffmpeg version check failed")
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    settings: Settings = app.state.settings
+    install_log_redaction()
+    for name in ("", "uvicorn", "uvicorn.error", "uvicorn.access"):
+        logging.getLogger(name).setLevel(settings.log_level)
+    assert_sqlite_capabilities()
+    await _log_ffmpeg_version()
+    app.state.master_key = load_or_create_master_key(settings.secret_key, settings.data_dir, logger)
+    if settings.auth_mode == "password":
+        password_hash = settings.admin_password_hash
+        if password_hash is not None:
+            effective_hash = password_hash.get_secret_value()
+        else:
+            effective_hash = hash_password(settings.admin_password.get_secret_value())
+        app.state.password_hash = effective_hash
+        app.state.password_fingerprint = compute_password_fingerprint(effective_hash)
+
+    logger.info(
+        "dy-vault %s started with Python %s, SQLite %s and auth_mode=%s",
+        __version__,
+        platform.python_version(),
+        sqlite3.sqlite_version,
+        settings.auth_mode,
+    )
+    yield
+
+
+def _install_docs(app: FastAPI, settings: Settings) -> None:
+    dependencies = [Depends(require_authenticated)] if settings.auth_mode == "password" else []
+    cache_control = {"Cache-Control": "no-store"} if dependencies else {}
+
+    @app.get("/api/openapi.json", include_in_schema=False, dependencies=dependencies)
+    async def openapi() -> JSONResponse:
+        return JSONResponse(app.openapi(), headers=cache_control)
+
+    @app.get("/api/docs", include_in_schema=False, dependencies=dependencies)
+    async def swagger(request: Request) -> Response:
+        openapi_url = request.scope.get("root_path", "").rstrip("/") + "/api/openapi.json"
+        response = get_swagger_ui_html(openapi_url=openapi_url, title="dy-vault API")
+        response.headers.update(cache_control)
+        return response
+
+    @app.get("/api/redoc", include_in_schema=False, dependencies=dependencies)
+    async def redoc(request: Request) -> Response:
+        openapi_url = request.scope.get("root_path", "").rstrip("/") + "/api/openapi.json"
+        response = get_redoc_html(openapi_url=openapi_url, title="dy-vault API")
+        response.headers.update(cache_control)
+        return response
+
+
+def _safe_static_path(dist_root: Path, path: str) -> Path:
+    if "\\" in path or "\x00" in path or any(part in {".", ".."} for part in path.split("/")):
+        raise AppError(404, "NOT_FOUND", "Not found")
+    try:
+        resolved = (dist_root / path).resolve()
+        if resolved.is_relative_to(dist_root):
+            return resolved
+    except (OSError, RuntimeError):
+        pass
+    raise AppError(404, "NOT_FOUND", "Not found")
+
+
+def _install_frontend(app: FastAPI, frontend_dist_dir: Path) -> None:
+    dist_root = frontend_dist_dir.resolve()
+    try:
+        index = _safe_static_path(dist_root, "index.html")
+    except AppError:
+        return
+    if not index.is_file():
+        return
+
+    not_found = app.router.default
+
+    async def serve_frontend(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] not in {"GET", "HEAD"}:
+            return await not_found(scope, receive, send)
+        path = scope["path"]
+        root_path = scope.get("root_path", "")
+        if root_path and (path == root_path or path.startswith(root_path + "/")):
+            path = path[len(root_path) :]
+        path = path.removeprefix("/")
+        if path.rstrip("/") in {"api", "health"} or path.startswith(("api/", "health/")):
+            return await not_found(scope, receive, send)
+        file = _safe_static_path(dist_root, path)
+        response = FileResponse(
+            file if file.is_file() else _safe_static_path(dist_root, "index.html"),
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
+        await response(scope, receive, send)
+
+    app.router.default = serve_frontend
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings if settings is not None else Settings()
+    app = FastAPI(
+        title="dy-vault",
+        version=__version__,
+        lifespan=_lifespan,
+        openapi_url=None,
+        docs_url=None,
+        redoc_url=None,
+        debug=False,
+    )
+    app.state.settings = settings
+    app.state.session_store = InMemorySessionStore()
+    app.state.api_key_store = InMemoryApiKeyStore()
+    app.state.password_hash = None
+    app.state.password_fingerprint = None
+    install_error_handlers(app)
+    app.include_router(router)
+    if settings.docs_enabled:
+        _install_docs(app, settings)
+    if settings.frontend_dist_dir is not None:
+        _install_frontend(app, settings.frontend_dist_dir)
+    return app

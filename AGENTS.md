@@ -149,13 +149,17 @@
   - 不可变归档底线：上游删除、私密化或深扫未命中时仅更新状态与 `raw_tombstone.json`，**绝不删除已落盘媒体，也不覆写 `raw_initial.json` 或有效 `raw_latest.json`**；增量早停与中断任务禁止标记作品/关系消失。
   - 许可证红线：禁止直接嵌入 `GPL-3.0`（如 `TikTokDownloader`）、非商用协议（如 `MediaCrawler`）或无 License 仓库的源码。
 - **架构与模块边界**：
-  - 全仓暂定名 `dy-vault`（建议协议 `Apache-2.0`），核心文档索引：[ARCHITECTURE.md](./ARCHITECTURE.md)、[docs/DATA_MODEL.md](./docs/DATA_MODEL.md)、[docs/API.md](./docs/API.md)、[ROADMAP.md](./ROADMAP.md)。
-  - `backend/app/collectors/f2_adapter/` 是全仓唯一允许 `import f2` 的目录；服务层仅依赖 `CollectorAdapter` 协议。
+  - 项目名 **`dy-vault`**，协议 **`Apache-2.0`**（见 [LICENSE](./LICENSE)），核心文档索引：[ARCHITECTURE.md](./ARCHITECTURE.md)、[docs/DATA_MODEL.md](./docs/DATA_MODEL.md)、[docs/API.md](./docs/API.md)、[ROADMAP.md](./ROADMAP.md)。
+  - `backend/app/collectors/f2_adapter/` 是全仓唯一允许 `import f2` 的目录（首次延迟导入 `f2` 后须再次调用 `install_log_redaction()` 覆盖其独立 handler）；服务层仅依赖 `CollectorAdapter` 协议。
   - 所有临时下载 `.part` 文件必须位于 `/library/.tmp/`（与 `/library/works/` 同卷），确保 `os.replace()` 原子落盘；所有磁盘读写必须校验 `aweme_id` 正则（`^[0-9]{1,32}$`）并限制在归档根目录内。
 - **已确认技术栈**：
-  - 后端：**Python 3.12**（Docker 固定 `python:3.12-slim`，避免宿主机 Python 3.14 二进制 wheel 兼容问题）、`uv`、FastAPI + `uvicorn`（单进程 `--workers 1`）、SQLAlchemy 2.0 async（`aiosqlite`）、Alembic、`httpx`、`cryptography`、`ffmpeg` / `ffprobe`。
-  - 采集默认实现：`F2DouyinAdapter`，锁定 `Johnserf-Seed/f2` 分支 `v0.0.1.8-pw3` Commit `f6be8c0ffba9a127075bbeafe4838716650b6325` + 自研响应/风控分类补丁。
-  - 数据库：**SQLite 3**（`WAL`、`foreign_keys=ON`、`busy_timeout=5000`、`synchronous=NORMAL`、`FTS5 trigram` + `< 3` 字符转义 `LIKE` 回退）。
+  - 后端：**Python 3.12**（Docker 固定 `python:3.12-slim`，镜像实测 `3.12.16`；避免宿主机 Python 3.14 二进制 wheel 兼容问题）、`uv`、FastAPI + `uvicorn`（单进程 `app.main:create_app --factory --workers 1`）、SQLAlchemy 2.0 async（`aiosqlite`）、Alembic、`httpx`（`>=0.28,<0.29`）、`cryptography`、`argon2-cffi`、`ffmpeg` / `ffprobe`（镜像实测 `7.1.6`，含 `h264`/`hevc`/`vvc` 解码器）。
+  - 采集默认实现：`F2DouyinAdapter`，锁定 `Johnserf-Seed/f2` 分支 `v0.0.1.8-pw3` Commit `f6be8c0ffba9a127075bbeafe4838716650b6325`（未拉入 Playwright）+ 自研响应/风控分类补丁。
+  - 数据库：**SQLite 3**（镜像实测 `3.46.1`；`WAL`、`foreign_keys=ON`、`busy_timeout=5000`、`synchronous=NORMAL`、`FTS5 trigram case_sensitive 0` + `< 3` 字符转义 `LIKE` 回退）。
   - 前端：**React + TypeScript + Vite + Tailwind CSS**（Node.js 22 + `npm`），生产镜像由 FastAPI 同源静态托管。
-  - 部署：**Docker Compose** 单容器（默认绑定 `127.0.0.1:8080:8080`，挂载 `/data` 与 `/library` 卷）。
-- **构建 / 测试命令**：*待 M0 脚手架落盘并实测通过后回填具体命令（`uv run pytest`、`ruff`、`npm run build`、`docker compose build` 等）。*
+  - 部署：**Docker Compose** 单容器多阶段镜像（默认 `docker.io/library` 官方基镜像，绑定 `127.0.0.1:8080:8080`，挂载 `/data` 与 `/library` 卷，`/data` 须为本地 POSIX 文件系统或命名卷，禁 NFS/SMB）。
+- **构建 / 测试命令（M0 已验证）**：
+  - 前端检查与构建：`cd frontend && npm run typecheck && npm run lint && npm run build`
+  - 后端静态检查与单测（在 Python 3.12 + `uv` 环境中于 `backend/` 目录执行）：`uv sync --locked --no-install-project && uv run --no-sync ruff check --no-cache && uv run --no-sync pytest -p no:cacheprovider`
+  - 脚本与 Compose 校验：`sh -n docker/entrypoint.sh && docker compose config --quiet`
+  - 镜像构建：`docker compose build`（如需镜像加速源，仅通过 `--build-arg DOCKER_HUB_LIBRARY=...` 临时传入，严禁写入仓库文件）

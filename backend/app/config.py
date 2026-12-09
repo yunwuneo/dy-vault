@@ -1,0 +1,82 @@
+from ipaddress import IPv4Network, IPv6Network
+from pathlib import Path
+from typing import Annotated, Literal
+
+from argon2.exceptions import InvalidHashError
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from app.security.auth import validate_password_hash
+from app.security.crypto import parse_master_key
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="DY_VAULT_", extra="ignore", hide_input_in_errors=True
+    )
+
+    auth_mode: Literal["local", "password"] = "local"
+    admin_password_hash: SecretStr | None = None
+    admin_password: SecretStr | None = None
+    secret_key: SecretStr | None = None
+    trusted_proxies: Annotated[list[IPv4Network | IPv6Network], NoDecode] = Field(
+        default_factory=list
+    )
+    cookie_secure: Literal["auto", "true", "false"] = "auto"
+    enable_docs: bool | None = None
+    session_ttl_days: int = Field(default=14, ge=1, le=365)
+    data_dir: Path = Path("/data")
+    library_dir: Path = Path("/library")
+    frontend_dist_dir: Path | None = None
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+
+    @field_validator("enable_docs", "frontend_dist_dir", "secret_key", mode="before")
+    @classmethod
+    def empty_to_none(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @field_validator("data_dir", "library_dir", mode="before")
+    @classmethod
+    def reject_blank_directory(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            raise ValueError("Directory path must not be blank")
+        return value
+
+    @field_validator("admin_password", "admin_password_hash")
+    @classmethod
+    def blank_password_is_unset(cls, value: SecretStr | None) -> SecretStr | None:
+        return value if value and value.get_secret_value().strip() else None
+
+    @field_validator("admin_password_hash")
+    @classmethod
+    def valid_password_hash(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None:
+            try:
+                validate_password_hash(value.get_secret_value())
+            except (ValueError, InvalidHashError):
+                raise ValueError("Invalid Argon2id or scrypt administrator password hash") from None
+        return value
+
+    @field_validator("secret_key")
+    @classmethod
+    def valid_master_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None:
+            parse_master_key(value.get_secret_value())
+        return value
+
+    @field_validator("trusted_proxies", mode="before")
+    @classmethod
+    def parse_trusted_proxies(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",")] if value.strip() else []
+        return value
+
+    @model_validator(mode="after")
+    def require_admin_password(self) -> "Settings":
+        if self.auth_mode == "password" and not (self.admin_password_hash or self.admin_password):
+            raise ValueError("Password mode requires an administrator password or password hash")
+        return self
+
+    @property
+    def docs_enabled(self) -> bool:
+        return self.auth_mode == "local" if self.enable_docs is None else self.enable_docs
