@@ -1,0 +1,286 @@
+/* frontend/src/styles/tokens.css */
+
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* ── 背景层级 ── */
+  --bg-canvas: #f6f7f8;           /* 侧边栏与全局外底 */
+  --bg-surface: #ffffff;          /* 主工作区、表单卡片、详情检视栏 */
+  --bg-surface-subtle: #f0f2f5;   /* 分段轨道、次级芯片、表头、只读块 */
+  --bg-surface-hover: #e7ebf0;    /* 控件悬停态 */
+  --bg-surface-elevated: #ffffff; /* 弹窗、下拉菜单、悬浮条 */
+  --bg-topbar: rgba(255, 255, 255, 0.84);
+  --bg-backdrop: rgba(15, 18, 24, 0.48);
+  --bg-backdrop-heavy: rgba(10, 12, 16, 0.78);
+  --bg-media-stage: #0e1013;      /* 详情播放舞台（恒暗） */
+  --bg-media-placeholder: #eaedf1;
+
+  /* ── 边框层级 ── */
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-default: rgba(15, 23, 42, 0.14);
+  --border-strong: rgba(15, 23, 42, 0.24);
+  --border-inset: transparent;
+
+  /* ── 文字层级 ── */
+  --text-primary: #111318;
+  --text-secondary: #4a5260;
+  --text-tertiary: #687082;
+  --text-inverse: #ffffff;
+
+  /* ── 主强调色（克制档案靛蓝） ── */
+  --accent: #3b5bdb;
+  --accent-hover: #314cc2;
+  --accent-fg: #ffffff;
+  --accent-text: #2f4ac4;
+  --accent-soft: rgba(59, 91, 219, 0.09);
+  --accent-border: rgba(59, 91, 219, 0.26);
+
+  /* ── 语义：健康 / 已归档（active / archived / ready / succeeded） ── */
+  --ok-dot: #0d9488;
+  --ok-text: #0f766e;
+  --ok-bg: rgba(13, 148, 136, 0.1);
+  --ok-border: rgba(13, 148, 136, 0.26);
+
+  /* ── 语义：已失效保护（unavailable 且媒体已留存 — 暖琥珀金护盾） ── */
+  --preserved-dot: #d97706;
+  --preserved-text: #925406;
+  --preserved-bg: rgba(217, 119, 6, 0.12);
+  --preserved-border: rgba(217, 119, 6, 0.34);
+
+  /* ── 语义：进行中（downloading / running） ── */
+  --progress-dot: #2563eb;
+  --progress-text: #1d4ed8;
+  --progress-bg: rgba(37, 99, 235, 0.1);
+  --progress-border: rgba(37, 99, 235, 0.26);
+
+  /* ── 语义：告警 / 登录过期（session_expired / paused_auth / partial / url_expired / warning） ── */
+  --warn-dot: #d97706;
+  --warn-text: #8a4b08;
+  --warn-bg: #fef7e6;
+  --warn-border: rgba(217, 119, 6, 0.38);
+
+  /* ── 语义：失败 / 风控熔断（verification_required / paused_verification / failed / error） ── */
+  --danger-dot: #d92d20;
+  --danger-solid: #d92d20;
+  --danger-solid-hover: #b42318;
+  --danger-fg: #ffffff;
+  --danger-text: #b42318;
+  --danger-bg: #fef3f2;
+  --danger-border: rgba(217, 45, 32, 0.32);
+
+  /* ── 语义：中性静态（pending / queued / paused_manual / unconfigured / canceled / stub） ── */
+  --neutral-dot: #687082;
+  --neutral-text: #4a5260;
+  --neutral-bg: #eff1f4;
+  --neutral-border: rgba(15, 23, 42, 0.14);
+
+  /* ── 语义：编码技术标签（HEVC / VVC / other） ── */
+  --codec-text: #5b4694;
+  --codec-bg: rgba(109, 89, 173, 0.1);
+  --codec-border: rgba(109, 89, 173, 0.26);
+
+  /* ── 媒体封面浮层（恒暗半透明，保证明暗封面高可读） ── */
+  --overlay-pill-bg: rgba(12, 14, 18, 0.7);
+  --overlay-pill-border: rgba(255, 255, 255, 0.14);
+  --overlay-pill-text: #f8fafc;
+  --overlay-preserved-bg: rgba(30, 21, 6, 0.82);
+  --overlay-preserved-border: rgba(251, 191, 36, 0.48);
+  --overlay-preserved-text: #fde68a;
+  --overlay-preserved-icon: #fbbf24;
+  --overlay-codec-border: rgba(196, 181, 253, 0.42);
+  --overlay-codec-text: #ddd6fe;
+  --overlay-scrim-top: linear-gradient(180deg, rgba(10, 12, 16, 0.46) 0%, transparent 100%);
+  --overlay-scrim-bottom: linear-gradient(180deg, transparent 0%, rgba(10, 12, 16, 0.8) 100%);
+
+  /* ── 阴影 ── */
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.1), 0 2px 6px rgba(15, 23, 42, 0.05);
+  --shadow-lg: 0 24px 64px rgba(10, 14, 22, 0.22), 0 4px 16px rgba(10, 14, 22, 0.1);
+
+  /* ── 聚焦环 ── */
+  --focus-ring: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--accent);
+
+  /* ── 圆角 ── */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-full: 9999px;
+
+  /* ── 布局尺寸 ── */
+  --sidebar-width: 220px;
+  --sidebar-collapsed-width: 64px;
+  --topbar-height: 56px;
+  --inspector-width: 400px;
+
+  /* ── 层级（Z-Index） ── */
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-banner: 20;
+  --z-mobile-backdrop: 30;
+  --z-mobile-nav: 35;
+  --z-popover: 40;
+  --z-detail-backdrop: 50;
+  --z-detail-modal: 55;
+  --z-dialog-backdrop: 60;
+  --z-dialog: 65;
+  --z-toast: 70;
+
+  /* ── 动效 ── */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-slow: 240ms;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #0c0d10;
+  --bg-surface: #121418;
+  --bg-surface-subtle: #191c22;
+  --bg-surface-hover: #22262f;
+  --bg-surface-elevated: #1b1f27;
+  --bg-topbar: rgba(18, 20, 24, 0.82);
+  --bg-backdrop: rgba(0, 0, 0, 0.62);
+  --bg-backdrop-heavy: rgba(4, 5, 7, 0.86);
+  --bg-media-stage: #07080a;
+  --bg-media-placeholder: #1a1d24;
+
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: rgba(255, 255, 255, 0.13);
+  --border-strong: rgba(255, 255, 255, 0.24);
+  --border-inset: rgba(255, 255, 255, 0.04);
+
+  --text-primary: #f2f4f7;
+  --text-secondary: #a6aebd;
+  --text-tertiary: #7e8696;
+  --text-inverse: #0e1014;
+
+  --accent: #6b8aff;
+  --accent-hover: #829dff;
+  --accent-fg: #0b1020;
+  --accent-text: #95acff;
+  --accent-soft: rgba(107, 138, 255, 0.14);
+  --accent-border: rgba(107, 138, 255, 0.34);
+
+  --ok-dot: #2dd4bf;
+  --ok-text: #5eead4;
+  --ok-bg: rgba(45, 212, 191, 0.13);
+  --ok-border: rgba(45, 212, 191, 0.3);
+
+  --preserved-dot: #f59e0b;
+  --preserved-text: #fcd34d;
+  --preserved-bg: rgba(245, 158, 11, 0.16);
+  --preserved-border: rgba(245, 158, 11, 0.36);
+
+  --progress-dot: #60a5fa;
+  --progress-text: #93c5fd;
+  --progress-bg: rgba(96, 165, 250, 0.14);
+  --progress-border: rgba(96, 165, 250, 0.3);
+
+  --warn-dot: #f59e0b;
+  --warn-text: #fde68a;
+  --warn-bg: rgba(217, 119, 6, 0.18);
+  --warn-border: rgba(245, 158, 11, 0.42);
+
+  --danger-dot: #f97066;
+  --danger-solid: #cf3438;
+  --danger-solid-hover: #b82b2f;
+  --danger-text: #fda29b;
+  --danger-bg: rgba(217, 45, 32, 0.18);
+  --danger-border: rgba(249, 112, 102, 0.42);
+
+  --neutral-dot: #7e8696;
+  --neutral-text: #a6aebd;
+  --neutral-bg: #1d2129;
+  --neutral-border: rgba(255, 255, 255, 0.12);
+
+  --codec-text: #c4b5fd;
+  --codec-bg: rgba(167, 139, 250, 0.14);
+  --codec-border: rgba(167, 139, 250, 0.3);
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.38), inset 0 1px 0 var(--border-inset);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.5), inset 0 1px 0 var(--border-inset);
+  --shadow-lg: 0 28px 72px rgba(0, 0, 0, 0.68), inset 0 1px 0 var(--border-inset);
+}
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-surface-subtle: var(--bg-surface-subtle);
+  --color-surface-hover: var(--bg-surface-hover);
+  --color-surface-elevated: var(--bg-surface-elevated);
+  --color-media-stage: var(--bg-media-stage);
+  --color-media-placeholder: var(--bg-media-placeholder);
+
+  --color-border-subtle: var(--border-subtle);
+  --color-border-default: var(--border-default);
+  --color-border-strong: var(--border-strong);
+
+  --color-ink: var(--text-primary);
+  --color-ink-secondary: var(--text-secondary);
+  --color-ink-tertiary: var(--text-tertiary);
+  --color-ink-inverse: var(--text-inverse);
+
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-text: var(--accent-text);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-border: var(--accent-border);
+
+  --color-ok: var(--ok-text);
+  --color-ok-dot: var(--ok-dot);
+  --color-ok-bg: var(--ok-bg);
+  --color-ok-border: var(--ok-border);
+
+  --color-preserved: var(--preserved-text);
+  --color-preserved-dot: var(--preserved-dot);
+  --color-preserved-bg: var(--preserved-bg);
+  --color-preserved-border: var(--preserved-border);
+
+  --color-progress: var(--progress-text);
+  --color-progress-dot: var(--progress-dot);
+  --color-progress-bg: var(--progress-bg);
+  --color-progress-border: var(--progress-border);
+
+  --color-warn: var(--warn-text);
+  --color-warn-dot: var(--warn-dot);
+  --color-warn-bg: var(--warn-bg);
+  --color-warn-border: var(--warn-border);
+
+  --color-danger: var(--danger-text);
+  --color-danger-solid: var(--danger-solid);
+  --color-danger-bg: var(--danger-bg);
+  --color-danger-border: var(--danger-border);
+
+  --color-neutral-fg: var(--neutral-text);
+  --color-neutral-bg: var(--neutral-bg);
+  --color-neutral-border: var(--neutral-border);
+
+  --color-codec: var(--codec-text);
+  --color-codec-bg: var(--codec-bg);
+  --color-codec-border: var(--codec-border);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", ui-sans-serif,
+    system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code",
+    Menlo, Monaco, Consolas, monospace;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

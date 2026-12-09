@@ -1,91 +1,66 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { api, authExpired, setAuthMode } from './api/client'
+import type { AuthView } from './api/types'
+import { AppShell } from './components/Layout/AppShell'
+import { ThemeProvider } from './components/Layout/Theme'
+import { VaultProvider } from './components/Layout/VaultProvider'
+import { Brand, ErrorNotice } from './components/ui'
+import { WorkDetailPage } from './components/works/WorkDetail'
+import { useResource } from './hooks/useResource'
+import { CollectionsPage } from './pages/CollectionsPage'
+import { JobsPage } from './pages/JobsPage'
+import { LibraryPage } from './pages/LibraryPage'
+import { LoginPage } from './pages/LoginPage'
+import { SettingsPage } from './pages/SettingsPage'
+import { safeRedirect } from './utils/safety'
 
-type Health = {
-  status: 'ok'
-  version: string
-  auth_mode: 'local' | 'password'
-}
+function VaultRoutes() {
+  const location = useLocation()
+  const [session, setSession] = useState<AuthView>()
+  const health = useResource('health', api.health)
+  const auth = useResource('auth', async (signal) => {
+    const result = await api.me(AbortSignal.any([signal, AbortSignal.timeout(5000)]))
+    if (!signal.aborted) {
+      setAuthMode(result.auth_mode)
+      setSession(result)
+    }
+    return result
+  }, 'resync')
+  const expire = useCallback(() => {
+    setSession((current) => current?.auth_mode === 'password' ? { ...current, authenticated: false } : current)
+  }, [])
+  useEffect(() => {
+    authExpired.addEventListener('expired', expire)
+    return () => authExpired.removeEventListener('expired', expire)
+  }, [expire])
 
-type Connection =
-  | { state: 'checking' }
-  | { state: 'online'; health: Health }
-  | { state: 'offline' }
-
-const connectionLabel = {
-  checking: '正在连接',
-  online: '已连接',
-  offline: '连接失败',
-}
-
-const connectionColor = {
-  checking: 'bg-amber-500',
-  online: 'bg-emerald-500',
-  offline: 'bg-rose-500',
-}
-
-function isHealth(value: unknown): value is Health {
-  if (typeof value !== 'object' || value === null) {
-    return false
+  if (!session) return <main className="boot-page">
+    <Brand />
+    {auth.loading ? <p role="status" className="muted">正在连接档案库…</p> : <ErrorNotice error={auth.error} retry={auth.reload} />}
+  </main>
+  if (session.auth_mode === 'password' && !session.authenticated) {
+    if (location.pathname.toLowerCase().replace(/\/+$/, '') === '/login') {
+      return <LoginPage version={health.data?.version} onLogin={setSession} />
+    }
+    const redirect = safeRedirect(location.pathname + location.search + location.hash)
+    return <Navigate replace to={'/login?' + new URLSearchParams({ redirect })} />
   }
-  return 'status' in value && value.status === 'ok'
-    && 'version' in value && typeof value.version === 'string'
-    && 'auth_mode' in value && (value.auth_mode === 'local' || value.auth_mode === 'password')
+
+  return <Routes>
+    <Route path="/login" element={<Navigate replace to={safeRedirect(new URLSearchParams(location.search).get('redirect'))} />} />
+    <Route element={<VaultProvider auth={session} version={health.data?.version} onExpired={expire}><AppShell /></VaultProvider>}>
+      <Route index element={<LibraryPage />} />
+      <Route path="collections" element={<CollectionsPage />} />
+      <Route path="collections/:collectionId" element={<LibraryPage />} />
+      <Route path="works/:workId" element={<WorkDetailPage />} />
+      <Route path="jobs" element={<JobsPage />} />
+      <Route path="settings" element={<SettingsPage />} />
+    </Route>
+    <Route path="*" element={<Navigate replace to="/" />} />
+  </Routes>
 }
 
 export function App() {
-  const [connection, setConnection] = useState<Connection>({ state: 'checking' })
-
-  useEffect(() => {
-    const lifetime = new AbortController()
-    let nextCheck: ReturnType<typeof setTimeout>
-
-    async function checkHealth() {
-      try {
-        const response = await fetch('/api/v1/system/health', {
-          cache: 'no-store',
-          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]),
-        })
-        const health: unknown = response.ok ? await response.json() : null
-        if (!lifetime.signal.aborted) {
-          setConnection(isHealth(health) ? { state: 'online', health } : { state: 'offline' })
-        }
-      } catch {
-        if (!lifetime.signal.aborted) {
-          setConnection({ state: 'offline' })
-        }
-      } finally {
-        if (!lifetime.signal.aborted) {
-          nextCheck = setTimeout(() => { void checkHealth() }, 15000)
-        }
-      }
-    }
-
-    void checkHealth()
-    return () => {
-      lifetime.abort()
-      clearTimeout(nextCheck)
-    }
-  }, [])
-
-  return (
-    <main className="min-h-dvh bg-stone-50 px-6 py-20 text-stone-900 dark:bg-stone-950 dark:text-stone-100">
-      <div className="mx-auto max-w-md">
-        <h1 className="text-4xl font-semibold tracking-tight">dy-vault</h1>
-        <div aria-live="polite" className="mt-6 border-t border-stone-200 pt-5 dark:border-stone-800">
-          <p className="flex items-center gap-2.5 text-sm">
-            <span aria-hidden="true" className={`size-2 rounded-full ${connectionColor[connection.state]}`} />
-            {connectionLabel[connection.state]}
-          </p>
-          {connection.state === 'online' && (
-            <dl className="mt-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
-              <dt className="text-stone-500 dark:text-stone-400">版本</dt>
-              <dd className="font-mono">{connection.health.version}</dd>
-              <dt className="text-stone-500 dark:text-stone-400">鉴权模式</dt>
-              <dd className="font-mono">{connection.health.auth_mode}</dd>
-            </dl>
-          )}
-        </div>
-      </div>
-    </main>
-  )
+  return <ThemeProvider><VaultRoutes /></ThemeProvider>
 }
