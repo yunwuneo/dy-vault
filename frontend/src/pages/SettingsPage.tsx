@@ -46,9 +46,9 @@ export function SettingsPage() {
     </nav>
     <ErrorNotice error={accounts.error} retry={accounts.reload} />
     {accounts.loading && <p className="muted" role="status">正在读取账号状态…</p>}
-    {account ? <AccountSettings account={account} key={account.id} openImport={() => setManualImport(account.id)} />
+    {account ? <AccountSettings account={account} key={`account-${account.id}`} openImport={() => setManualImport(account.id)} />
       : accounts.data && <AccountSetup start={start} pending={action.pending} error={action.error} />}
-    {account && <SyncSettings account={account} key={account.id} />}
+    {account && <SyncSettings account={account} key={`sync-${account.id}`} />}
     <ErrorNotice error={settings.error} retry={settings.reload} />
     {settings.loading && <p className="muted" role="status">正在读取下载设置…</p>}
     {settings.data && <DownloadSettings settings={settings.data} />}
