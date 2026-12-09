@@ -9,7 +9,7 @@
 
 | 版本 | 主题 | 核心价值 | 状态 |
 |---|---|---|---|
-| **v0.1（MVP）** | 单账号全量防失效归档 + Web 管理台 | Docker 自托管，定时/手动归档点赞、默认收藏、自定义收藏夹、图文/实况、单链与完整原始 JSON，上游失效打标永不删除 | **进行中（M0 已完成）** |
+| **v0.1（MVP）** | 单账号全量防失效归档 + Web 管理台 | Docker 自托管，定时/手动归档点赞、默认收藏、自定义收藏夹、图文/实况、单链与完整原始 JSON，上游失效打标永不删除 | **已完成（`v0.1.0`）** |
 | **v0.2** | 运维体验与内容丰富度 | noVNC 扫码/人工验证辅助容器、外部告警推送、多账号、个人标签/备注、可选热门评论与字幕、关注/合集 | 计划中 |
 | **v0.3** | 远程访问与长期规模化 | 增量变更同步 API（`change_log`）、HEVC → H.264 按需兼容转码、SHA-256 完整性巡检、索引重建、`DtkSidecarAdapter` | 计划中 |
 | **v1.0+** | 跨端个人视频收藏库 App | iOS / macOS / Windows / Android 客户端、离线缓存、上下滑沉浸浏览、系统分享一键入库 | 远期规划 |
@@ -31,7 +31,7 @@
   - `docker compose build` 成功，容器以非 root 运行后 `/api/v1/system/health` 返回 `200`。
   - 加解密（含 `InvalidTag` 处理）、脱敏过滤器、`password` 模式 fail-closed、CSRF 三元组校验与 SSRF 校验（域名白名单、IPv4-mapped IPv6、`100.64.0.0/10`、端口/`userinfo` 拦截、重定向跳数限制）单元测试全部通过。
 
-### M1：数据层、FTS5 与不可变文件系统存储
+### M1：数据层、FTS5 与不可变文件系统存储（已完成）
 - **交付物**：
   - SQLAlchemy 2.0 async 模型与首个 Alembic 迁移（覆盖 `DATA_MODEL.md` 全部表、索引、`works_fts` 虚拟表及触发器）。
   - `storage/` 模块：`layout.py`（`aweme_id` 正则守卫与 `resolve()` 越界校验）、`atomic.py`（`/library/.tmp/` 原子 `.part` + SHA-256 + `os.replace`）、`media_probe.py`（`ffprobe` 技术参数提取与 `ffmpeg` 480px WebP 缩略图生成）、`exporter.py`（`meta.json` v1 写入）。
@@ -42,7 +42,7 @@
   - 中文单字、双字、三字及以上关键词及 `aweme_id` 精确检索测试通过。
   - 路径穿越用例（如 `../`、非数字 ID）全部被拒绝。
 
-### M2：可插拔采集层与 `F2DouyinAdapter`
+### M2：可插拔采集层与 `F2DouyinAdapter`（已完成）
 - **交付物**：
   - `collectors/base.py`、`collectors/errors.py`、`collectors/registry.py`。
   - `collectors/cookie_parser.py`（自动识别原始 Header、Cookie-Editor JSON、`storageState.json`、Netscape `cookies.txt` 并输出关键字段清单）。
@@ -52,7 +52,7 @@
   - 基于脱敏上游 JSON fixture 的单元与契约测试全通过（视频 H.264/HEVC、图文多图 + BGM、实况图 `images_video`、删帖/私密、`story_25_filter`、`2483` 登录过期、`verify_ticket`/风控码、HTTP 429）。
   - 提供可选受控的本地手动冒烟命令（**仅使用用户自备 Cookie，严禁写入仓库或 CI**），由用户实测点赞/默认收藏/收藏夹/单链各 1 页返回结构是否与线上一致。
 
-### M3：同步协调器、流式下载器与 `/api/v1` 完整接口
+### M3：同步协调器、流式下载器与 `/api/v1` 完整接口（已完成）
 - **交付物**：
   - `downloader.py`：并发受限（默认 2）异步流式下载、`url_list` 顺序回退、`Referer` 头注入、`url_expired` 识别与单次详情刷新、MIME 安全扩展名映射、落盘后 `ffprobe` 与缩略图生成、SSE 节流进度上报。
   - `sync_coordinator.py` & `scheduler.py`：单账号串行锁、按页流水线下载、增量早停（连续 `N` 条已归档且 `present`）、历史 `backfill_cursor` 分页预算续传、完整深扫差集对账（安全标记 `removed_from_source` 与 `missing_from_source`）、登录过期/验证触发即时熔断暂停、异常退出恢复。
@@ -62,7 +62,7 @@
   - 使用 Mock `CollectorAdapter` 与本地 HTTP 媒体桩完成端到端集成测试：覆盖首次回填中断续传、增量早停不误删、完整深扫精准标记失效且保留文件、`VerificationRequiredError` 立即熔断不再发下一页请求、`url_expired` 刷新重试、HTTP `Range` `206` 响应、单链 SSRF 拦截。
   - 独立代码审查子代理完成后端与安全边界 Review 并闭环修复高/中危问题。
 
-### M4：Web UI 设计与实现
+### M4：Web UI 设计与实现（已完成）
 - **设计先行**：编码前先派发 **UI/UX 设计子代理**（`claude-opus-5-5`）输出 `docs/UI_DESIGN.md`（信息架构、明暗双主题视觉 Token、卡片比例、播放器交互、失效标识、账号健康 Banner、移动端响应式断点）。
 - **核心页面**：
   1. **总览 / 作品库（首页）**：顶部全局状态与告警 Banner（Cookie 过期/触发验证时醒目置顶 + 快速跳转续期）、搜索框与筛选栏（全部 / 点赞 / 默认收藏 / 手动入库 / 已失效专区 / 类型 / 编码 / 作者 / 排序）、响应式封面网格（展示时长、图文页数、实况徽标、HEVC 徽标、失效角标）。
@@ -75,7 +75,7 @@
   - 前端 TypeScript 类型检查与 `vite build` 零错误，FastAPI 单容器静态托管刷新子路由正常（SPA fallback 不吞 `/api/*`）。
   - UI/UX 设计子代理走查明暗主题、空状态/加载状态/失效提示/HEVC 降级提示与响应布局并修复问题。
 
-### M5：端到端验收、文档收敛与 `v0.1.0` 发布准备
+### M5：端到端验收、文档收敛与 `v0.1.0` 发布准备（已完成）
 - **交付物**：
   - 使用脱敏示例库在容器内完成完整联调与冒烟测试；待你提供个人 Cookie 后完成真实线上小规模同步验收（可设小页数预算验证）。
   - 严格按 [AGENTS.md](./AGENTS.md) §5 编写 `README.md`（顶部个人备份与合规免责声明、明暗自适应 Hero `<picture>` 截图、核心特性、2×2 界面预览、Docker Compose 快速开始、能力/限制矩阵、折叠开发构建步骤），截图全部基于脱敏虚拟数据存放在 `docs/screenshots/`。

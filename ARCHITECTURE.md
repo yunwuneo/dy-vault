@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — dy-vault 架构设计
 
-> **状态**：v0.1 基线已冻结（M0 已完成）  
+> **状态**：`v0.1.0` MVP 已完成交付（M0–M5 全量通过）  
 > **项目名**：`dy-vault`  
 > **开源协议**：`Apache-2.0`（见 [LICENSE](./LICENSE)）  
 > **配套文档**：[DATA_MODEL.md](./docs/DATA_MODEL.md) · [API.md](./docs/API.md) · [ROADMAP.md](./ROADMAP.md) · [AGENTS.md](./AGENTS.md)
