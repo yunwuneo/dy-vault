@@ -1,0 +1,110 @@
+{
+  "h264": {
+    "aweme_id": "7100000000000000001",
+    "aweme_type": 0,
+    "desc": "雨后的街角 #雨天 #散步",
+    "create_time": 1767225600,
+    "ip_attribution": "示例属地",
+    "text_extra": [{"hashtag_name": "雨天"}, {"hashtag_name": "散步"}, {"hashtag_name": "雨天"}],
+    "author": {
+      "uid": "7100001",
+      "sec_uid": "example-author-street",
+      "unique_id": "demo_street",
+      "nickname": "街角观察员",
+      "signature": "记录寻常天气",
+      "avatar_larger": {"url_list": ["https://img.example.com/avatars/street.jpg"]}
+    },
+    "statistics": {"digg_count": 18, "comment_count": 0, "collect_count": 7, "share_count": 2},
+    "share_info": {"share_url": "https://www.douyin.com/video/7100000000000000001"},
+    "video": {
+      "duration": 18400,
+      "width": 1080,
+      "height": 1920,
+      "codec_type": "h264",
+      "fps": 30,
+      "play_addr": {
+        "url_list": ["https://cdn-a.example.com/v/street.mp4", "https://cdn-b.example.com/v/street.mp4"]
+      },
+      "origin_cover": {"url_list": ["https://img.example.com/v/street.jpg"]}
+    }
+  },
+  "hevc": {
+    "aweme_id": "7100000000000000002",
+    "aweme_type": 0,
+    "desc": "水边的候鸟",
+    "author": {"uid": "7100002", "sec_uid": "example-author-birds", "nickname": "看鸟的阿岚"},
+    "video": {
+      "duration": 28960,
+      "play_addr": {"url_list": ["https://cdn-a.example.com/v/birds-default.mp4"]},
+      "cover": {"url_list": ["https://img.example.com/v/birds.jpg"]},
+      "bit_rate": [
+        {
+          "bit_rate": 8200000,
+          "gear_name": "normal_1080_0",
+          "codec_type": "h264",
+          "FPS": 30,
+          "play_addr": {"width": 1920, "height": 1080, "url_list": ["https://cdn-a.example.com/v/birds-hd.mp4"]}
+        },
+        {
+          "bit_rate": 7000000,
+          "gear_name": "normal_2k_1",
+          "is_h265": 1,
+          "FPS": 60,
+          "play_addr": {"width": 2560, "height": 1440, "url_list": ["https://cdn-a.example.com/v/birds-2k.mp4"]}
+        },
+        {
+          "bit_rate": 6900000,
+          "gear_name": "normal_4k_1",
+          "codec_type": "bytevc1",
+          "is_h265": 1,
+          "FPS": 59.94,
+          "play_addr": {
+            "width": 3840,
+            "height": 2160,
+            "url_list": ["https://cdn-a.example.com/v/birds-4k.mp4", "https://cdn-b.example.com/v/birds-4k.mp4"]
+          }
+        }
+      ]
+    }
+  },
+  "album": {
+    "aweme_id": "7100000000000000003",
+    "aweme_type": 68,
+    "desc": "周末的植物园",
+    "author": {
+      "sec_uid": "example-author-plants",
+      "nickname": "植株笔记",
+      "avatar_medium": {"url_list": ["https://img.example.com/avatars/plants.jpg"]}
+    },
+    "music": {
+      "id_str": "710003",
+      "title": "落叶",
+      "author": "示例音乐人",
+      "duration": 12,
+      "play_url": {"url_list": ["https://cdn-a.example.com/a/leaf.m4a", "https://cdn-b.example.com/a/leaf.m4a"]}
+    },
+    "images": [
+      {"width": 1080, "height": 1440, "url_list": ["https://img.example.com/album/leaf.jpg"]},
+      {"width": 1080, "height": 1440, "url_list": ["https://img.example.com/album/moss.jpg"]}
+    ]
+  },
+  "live": {
+    "aweme_id": "7100000000000000004",
+    "aweme_type": 68,
+    "desc": "海边的四个瞬间",
+    "author": {"uid": "7100004", "nickname": "听潮人"},
+    "images": [
+      {"url_list": ["https://img.example.com/live/01.jpg"]},
+      {
+        "url_list": ["https://img.example.com/live/02.jpg"],
+        "live_photo_type": 1,
+        "video": {"duration": 2900, "play_addr": {"url_list": ["https://cdn-a.example.com/live/02.mp4"]}}
+      },
+      {"url_list": ["https://img.example.com/live/03.jpg"]},
+      {
+        "url_list": ["https://img.example.com/live/04.jpg"],
+        "video": {"duration": 3000, "play_addr": {"url_list": ["https://cdn-a.example.com/live/04.mp4"]}}
+      }
+    ]
+  }
+}

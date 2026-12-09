@@ -1,0 +1,32 @@
+{
+  "self_profile": {
+    "status_code": 0,
+    "status_msg": "",
+    "user": {"uid": "7100099", "sec_uid": "example-account-own", "nickname": "示例账号"}
+  },
+  "session_bookmarks": {
+    "status_code": 0,
+    "status_msg": "",
+    "cursor": 0,
+    "has_more": 0,
+    "aweme_list": []
+  },
+  "collections": {
+    "status_code": 0,
+    "cursor": 20,
+    "has_more": 1,
+    "total_number": 21,
+    "collects_list": [
+      {"collects_id": "720001", "collects_name": "周末见闻", "description": "散步与短途旅行", "total_number": 2}
+    ]
+  },
+  "collection_items": {
+    "status_code": 0,
+    "cursor": 21,
+    "has_more": 0,
+    "aweme_list": [
+      {"aweme_id": "7100000000000000004", "status": {"private_status": 1}},
+      {"aweme_id": "7100000000000000008", "status": {"is_delete": true}}
+    ]
+  }
+}

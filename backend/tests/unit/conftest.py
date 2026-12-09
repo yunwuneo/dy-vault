@@ -1,6 +1,8 @@
 import base64
 import hashlib
+import json
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 import pytest
@@ -34,3 +36,12 @@ def app_client():
                 yield session
 
     return client
+
+
+@pytest.fixture
+def douyin_fixture():
+    def load(name):
+        directory = Path(__file__).parents[1] / "fixtures" / "douyin"
+        return json.loads((directory / f"{name}.json").read_text(encoding="utf-8"))
+
+    return load

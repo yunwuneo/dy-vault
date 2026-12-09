@@ -1,0 +1,26 @@
+{
+  "deleted": {
+    "status_code": 0,
+    "aweme_detail": {"aweme_id": "7100000000000000001", "status": {"is_delete": true}}
+  },
+  "private": {
+    "status_code": 0,
+    "aweme_detail": {"aweme_id": "7100000000000000002", "status": {"private_status": 1}}
+  },
+  "story_filter": {
+    "status_code": 0,
+    "filter_detail": {"filter_reason": "story_25_filter"},
+    "aweme_detail": null
+  },
+  "restricted": {
+    "status_code": 0,
+    "aweme_detail": {"aweme_id": "7100000000000000004", "status": {"is_prohibited": true}}
+  },
+  "session_expired": {"status_code": 2483, "status_msg": "登录已过期"},
+  "verify_ticket": {"status_code": 0, "verify_ticket": "offline-fixture-challenge"},
+  "decision_conf": {
+    "status_code": 0,
+    "data": {"verify_center_decision_conf": {"type": "verify", "subtype": "slide"}}
+  },
+  "risk_status": {"status_code": 10000, "status_msg": "需要安全验证"}
+}
