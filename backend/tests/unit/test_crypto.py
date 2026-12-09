@@ -10,6 +10,7 @@ from app.security.crypto import (
     CredentialCipher,
     CredentialDecryptionError,
     MasterKeyError,
+    is_valid_encrypted_credential,
     load_or_create_master_key,
     parse_master_key,
 )
@@ -37,6 +38,21 @@ def test_credentials_round_trip_and_random_nonce():
 def test_invalid_ciphertext(encrypted):
     with pytest.raises(CredentialDecryptionError, match="Could not decrypt credentials"):
         CredentialCipher(b"a" * 32).decrypt_text(1, encrypted)
+
+
+def test_encrypted_credential_format_requires_an_exact_nonce_and_canonical_ciphertext():
+    nonce = "A" * 16
+    tag = "A" * 22 + "=="
+    assert is_valid_encrypted_credential(f"v1:{nonce}:{tag}")
+    for invalid in (
+        f"v2:{nonce}:{tag}",
+        f"v1:{nonce[:-1]}=:{tag}",
+        f"v1:{nonce}:{'A' * 20}",
+        f"v1:{nonce}:{tag.rstrip('=')}",
+        f"v1:{nonce}:{'A' * 21}B==",
+        f"v1:{nonce}:+{tag[1:]}",
+    ):
+        assert not is_valid_encrypted_credential(invalid)
 
 
 def test_key_generation_is_concurrent_and_private(tmp_path):

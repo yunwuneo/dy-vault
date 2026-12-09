@@ -14,6 +14,8 @@ from app.main import create_app
 from app.security.auth import (
     ApiKeyRecord,
     AuthContext,
+    InMemoryApiKeyStore,
+    InMemorySessionStore,
     SessionRecord,
     compute_password_fingerprint,
     generate_api_key,
@@ -230,9 +232,11 @@ async def test_password_mode_session_validation_and_csrf(tmp_path, argon2_hash, 
             admin_password_hash=argon2_hash,
             admin_password="ignored",
             data_dir=tmp_path,
+            library_dir=tmp_path / "library",
         )
     )
     async with app_client(app) as client:
+        app.state.session_store = InMemorySessionStore()
         assert app.state.password_hash == argon2_hash
         now = datetime.now(UTC)
         raw = generate_session_token()
@@ -271,9 +275,11 @@ async def test_bearer_and_login_logout_policy(tmp_path, argon2_hash, app_client)
             auth_mode="password",
             admin_password_hash=argon2_hash,
             data_dir=tmp_path,
+            library_dir=tmp_path / "library",
         )
     )
     async with app_client(app) as client:
+        app.state.api_key_store = InMemoryApiKeyStore()
         key, prefix = generate_api_key()
         assert prefix == key[:8]
         key_hash = hash_token_sha256(key)
@@ -297,7 +303,7 @@ async def test_bearer_and_login_logout_policy(tmp_path, argon2_hash, app_client)
 
 
 async def test_local_mode_disables_api_keys(tmp_path, app_client):
-    app = _app_with_auth_routes(Settings(data_dir=tmp_path))
+    app = _app_with_auth_routes(Settings(data_dir=tmp_path, library_dir=tmp_path / "library"))
     async with app_client(app) as client:
         assert (await client.get("/test")).json() == "local"
         assert (await client.get("/api/v1/auth/api-keys")).status_code == 403

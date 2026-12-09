@@ -17,15 +17,15 @@ from app.api.errors import AppError, install_error_handlers
 from app.api.v1.router import router
 from app.config import Settings
 from app.db.capabilities import assert_sqlite_capabilities
-from app.security.auth import (
-    InMemoryApiKeyStore,
-    InMemorySessionStore,
-    compute_password_fingerprint,
-    hash_password,
-    require_authenticated,
-)
+from app.db.migrations import upgrade_database
+from app.db.session import DatabaseManager
+from app.repositories.auth_repo import SqlApiKeyStore, SqlSessionStore
+from app.repositories.jobs_repo import recover_interrupted_tasks_on_startup
+from app.security.auth import compute_password_fingerprint, hash_password, require_authenticated
 from app.security.crypto import load_or_create_master_key
 from app.security.redaction import install_log_redaction
+from app.storage.atomic import cleanup_orphan_part_files, run_file_io
+from app.storage.layout import LibraryLayout
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -66,23 +66,42 @@ async def _lifespan(app: FastAPI):
     assert_sqlite_capabilities()
     await _log_ffmpeg_version()
     app.state.master_key = load_or_create_master_key(settings.secret_key, settings.data_dir, logger)
-    if settings.auth_mode == "password":
-        password_hash = settings.admin_password_hash
-        if password_hash is not None:
-            effective_hash = password_hash.get_secret_value()
-        else:
-            effective_hash = hash_password(settings.admin_password.get_secret_value())
-        app.state.password_hash = effective_hash
-        app.state.password_fingerprint = compute_password_fingerprint(effective_hash)
+    database = DatabaseManager(settings.data_dir / "dy_vault.db")
+    try:
+        await database.initialize()
+        await run_file_io(upgrade_database, database.db_path)
+        layout = LibraryLayout(settings.library_dir)
+        layout.tmp_dir.mkdir(parents=True, exist_ok=True)
+        # The single worker has no live downloads while its lifespan is starting.
+        await run_file_io(cleanup_orphan_part_files, layout.tmp_dir)
+        await recover_interrupted_tasks_on_startup(database)
+        sessions = SqlSessionStore(database, ttl_days=settings.session_ttl_days)
+        app.state.db_manager = database
+        app.state.library_layout = layout
+        app.state.session_store = sessions
+        app.state.api_key_store = SqlApiKeyStore(database)
+        if settings.auth_mode == "password":
+            password_hash = settings.admin_password_hash
+            if password_hash is not None:
+                effective_hash = password_hash.get_secret_value()
+            else:
+                salt = await sessions.password_salt()
+                effective_hash = await asyncio.to_thread(
+                    hash_password, settings.admin_password.get_secret_value(), salt=salt,
+                )
+            app.state.password_hash = effective_hash
+            app.state.password_fingerprint = compute_password_fingerprint(effective_hash)
 
-    logger.info(
-        "dy-vault %s started with Python %s, SQLite %s and auth_mode=%s",
-        __version__,
-        platform.python_version(),
-        sqlite3.sqlite_version,
-        settings.auth_mode,
-    )
-    yield
+        logger.info(
+            "dy-vault %s started with Python %s, SQLite %s and auth_mode=%s",
+            __version__,
+            platform.python_version(),
+            sqlite3.sqlite_version,
+            settings.auth_mode,
+        )
+        yield
+    finally:
+        await database.close()
 
 
 def _install_docs(app: FastAPI, settings: Settings) -> None:
@@ -163,8 +182,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         debug=False,
     )
     app.state.settings = settings
-    app.state.session_store = InMemorySessionStore()
-    app.state.api_key_store = InMemoryApiKeyStore()
     app.state.password_hash = None
     app.state.password_fingerprint = None
     install_error_handlers(app)

@@ -7,11 +7,13 @@ from app import __version__
 from app.api.errors import AppError
 from app.config import Settings
 from app.main import create_app
-from app.security.auth import SessionRecord, generate_session_token, hash_token_sha256
+from app.security.auth import generate_session_token, hash_token_sha256
 
 
 async def test_health_and_default_docs(tmp_path, app_client):
-    async with app_client(create_app(Settings(data_dir=tmp_path))) as client:
+    async with app_client(
+        create_app(Settings(data_dir=tmp_path, library_dir=tmp_path / "library"))
+    ) as client:
         response = await client.get("/api/v1/system/health")
         assert response.status_code == 200
         assert response.json() == {"status": "ok", "version": __version__, "auth_mode": "local"}
@@ -28,7 +30,9 @@ async def test_static_frontend_and_reserved_api_paths(tmp_path, app_client):
     private.write_text("private")
     (dist / "escape.txt").symlink_to(private)
 
-    settings = Settings(data_dir=tmp_path / "data", frontend_dist_dir=dist)
+    settings = Settings(
+        data_dir=tmp_path / "data", library_dir=tmp_path / "library", frontend_dist_dir=dist
+    )
     async with app_client(create_app(settings)) as client:
         for path in ("/", "/nested/route", "/index.html"):
             assert (await client.get(path)).text == "<html>dy-vault</html>"
@@ -66,6 +70,7 @@ async def test_password_mode_docs(tmp_path, enable_docs, app_client):
             auth_mode="password",
             admin_password="test password",
             data_dir=tmp_path,
+            library_dir=tmp_path / "library",
             enable_docs=enable_docs,
         )
     )
@@ -77,8 +82,10 @@ async def test_password_mode_docs(tmp_path, enable_docs, app_client):
             assert (await client.get(path)).status_code == (401 if enable_docs else 404)
         token = generate_session_token()
         token_hash = hash_token_sha256(token)
-        app.state.session_store.records[token_hash] = SessionRecord(
-            1, token_hash, app.state.password_fingerprint, datetime.now(UTC) + timedelta(days=1)
+        await app.state.session_store.create(
+            token_hash,
+            app.state.password_fingerprint,
+            expires_at=datetime.now(UTC) + timedelta(days=1),
         )
         client.cookies.set("dy_vault_session", token)
         for path in paths:
@@ -89,7 +96,7 @@ async def test_password_mode_docs(tmp_path, enable_docs, app_client):
 
 
 async def test_validation_error_and_unknown_error_never_expose_credentials(tmp_path, app_client):
-    app = create_app(Settings(data_dir=tmp_path))
+    app = create_app(Settings(data_dir=tmp_path, library_dir=tmp_path / "library"))
 
     class Payload(BaseModel):
         password: str

@@ -1,0 +1,233 @@
+"""Works list filters and stable SQLite keyset pagination."""
+
+import base64
+import json
+import re
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.fts import build_search_filter
+from app.db.models import (
+    ARCHIVE_STATUSES,
+    AVAILABILITIES,
+    SOURCE_TYPES,
+    WORK_TYPES,
+    Collection,
+    CollectionItem,
+    Work,
+    WorkRelation,
+    format_utc,
+    parse_utc,
+)
+
+_SORTS = {
+    "first_seen_desc": Work.first_seen_at,
+    "published_desc": Work.published_at,
+    "published_asc": Work.published_at,
+    "disappeared_desc": Work.disappeared_at,
+    "size_desc": Work.total_size_bytes,
+}
+_CURSOR_CHARS = re.compile(r"[A-Za-z0-9_-]+={0,2}")
+
+
+@dataclass(frozen=True)
+class WorksPage:
+    items: list[Work]
+    total: int
+    page: int | None
+    page_size: int
+    next_cursor: str | None
+
+
+def _cursor_token(sort: str, value: str | int | None, work_id: int) -> str:
+    data = json.dumps({"v": 1, "sort": sort, "val": value, "id": work_id}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(data.encode()).decode().rstrip("=")
+
+
+def _read_cursor(cursor: str, sort: str) -> tuple[str | int | None, int]:
+    try:
+        if len(cursor) > 512 or not _CURSOR_CHARS.fullmatch(cursor):
+            raise ValueError
+        data = json.loads(
+            base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
+        )
+        if (
+            not isinstance(data, dict)
+            or set(data) != {"v", "sort", "val", "id"}
+            or type(data["v"]) is not int
+            or data["v"] != 1
+            or data["sort"] != sort
+        ):
+            raise ValueError
+        value, work_id = data["val"], data["id"]
+        if type(work_id) is not int or not 0 < work_id < 2**63:
+            raise ValueError
+        if value is None:
+            if sort in {"first_seen_desc", "size_desc"}:
+                raise ValueError
+        elif sort in {"size_desc", "source_order"}:
+            if type(value) is not int or not -(2**63) <= value < 2**63:
+                raise ValueError
+        elif not isinstance(value, str) or format_utc(parse_utc(value)) != value:
+            raise ValueError
+    except (ValueError, OverflowError, RecursionError):
+        raise ValueError("Invalid cursor for the selected sort") from None
+    return value, work_id
+
+
+def _correlated_sources(
+    account_id: int | None,
+    source: str,
+    collection_id: int | None,
+    include_removed: bool,
+) -> tuple[Select, Select]:
+    relations = select(WorkRelation.sort_position).where(WorkRelation.work_id == Work.id)
+    memberships = (
+        select(CollectionItem.sort_position)
+        .join(Collection, Collection.id == CollectionItem.collection_id)
+        .where(CollectionItem.work_id == Work.id)
+    )
+    if account_id is not None:
+        relations = relations.where(WorkRelation.account_id == account_id)
+        memberships = memberships.where(Collection.account_id == account_id)
+    if source != "all":
+        relations = relations.where(WorkRelation.source_type == source)
+    if collection_id is not None:
+        memberships = memberships.where(CollectionItem.collection_id == collection_id)
+    if not include_removed:
+        relations = relations.where(WorkRelation.state == "present")
+        memberships = memberships.where(
+            CollectionItem.state == "present", Collection.state == "present"
+        )
+    return relations, memberships
+
+
+async def list_works(
+    session: AsyncSession,
+    *,
+    q: str | None = None,
+    account_id: int | None = None,
+    source: str = "all",
+    collection_id: int | None = None,
+    include_removed_relations: bool = True,
+    availability: str = "all",
+    archive_status: str = "all",
+    work_type: str = "all",
+    codec: str = "all",
+    author_sec_uid: str | None = None,
+    published_from: str | datetime | None = None,
+    published_to: str | datetime | None = None,
+    sort: str = "first_seen_desc",
+    page: int | None = None,
+    page_size: int = 24,
+    cursor: str | None = None,
+) -> WorksPage:
+    if page is not None and cursor is not None:
+        raise ValueError("page and cursor are mutually exclusive")
+    if (
+        type(page_size) is not int
+        or not 1 <= page_size <= 100
+        or (
+            page is not None
+            and (type(page) is not int or page < 1 or (page - 1) * page_size >= 2**63)
+        )
+    ):
+        raise ValueError("Invalid page or page_size")
+    for value, allowed in (
+        (source, SOURCE_TYPES),
+        (availability, (*AVAILABILITIES, "unavailable")),
+        (archive_status, ARCHIVE_STATUSES),
+        (work_type, WORK_TYPES),
+        (codec, ("h264", "hevc", "other")),
+    ):
+        if value != "all" and value not in allowed:
+            raise ValueError(f"Invalid works filter: {value}")
+
+    filters = []
+    search_filter = build_search_filter(q)
+    if search_filter is not None:
+        filters.append(search_filter)
+    relations, memberships = _correlated_sources(
+        account_id,
+        source,
+        collection_id,
+        include_removed_relations,
+    )
+    if source != "all":
+        filters.append(relations.exists())
+    if collection_id is not None:
+        filters.append(memberships.exists())
+    if (
+        source == "all"
+        and collection_id is None
+        and (account_id is not None or not include_removed_relations)
+    ):
+        filters.append(or_(relations.exists(), memberships.exists()))
+
+    if availability == "unavailable":
+        filters.append(Work.availability != "active")
+    elif availability != "all":
+        filters.append(Work.availability == availability)
+    if archive_status != "all":
+        filters.append(Work.archive_status == archive_status)
+    if work_type != "all":
+        filters.append(Work.work_type == work_type)
+    if codec == "other":
+        filters.append(
+            Work.primary_codec.is_not(None) & Work.primary_codec.not_in(("h264", "hevc"))
+        )
+    elif codec != "all":
+        filters.append(Work.primary_codec == codec)
+    if author_sec_uid is not None:
+        filters.append(Work.author_sec_uid == author_sec_uid)
+    if published_from is not None:
+        earliest = parse_utc(published_from) if isinstance(published_from, str) else published_from
+        filters.append(Work.published_at >= format_utc(earliest))
+    if published_to is not None:
+        latest = parse_utc(published_to) if isinstance(published_to, str) else published_to
+        filters.append(Work.published_at <= format_utc(latest))
+
+    if sort == "source_order":
+        if (collection_id is None) == (source == "all"):
+            raise ValueError("source_order requires exactly one of a source or collection_id")
+        order_query, position = (
+            (memberships, CollectionItem.sort_position)
+            if collection_id is not None
+            else (relations, WorkRelation.sort_position)
+        )
+        sort_key = order_query.order_by(position.asc().nulls_last()).limit(1).scalar_subquery()
+    elif sort in _SORTS:
+        sort_key = _SORTS[sort]
+    else:
+        raise ValueError("Invalid works sort")
+
+    key_asc = sort in {"published_asc", "source_order"}
+    id_asc = sort == "published_asc"
+    order = sort_key.asc() if key_asc else sort_key.desc()
+    id_order = Work.id.asc() if id_asc else Work.id.desc()
+    query = select(Work, sort_key.label("sort_key")).where(*filters)
+    response_page = None if cursor is not None else (page or 1)
+    if cursor is not None:
+        value, work_id = _read_cursor(cursor, sort)
+        next_id = Work.id > work_id if id_asc else Work.id < work_id
+        if value is None:
+            query = query.where(sort_key.is_(None), next_id)
+        else:
+            next_value = sort_key > value if key_asc else sort_key < value
+            query = query.where(
+                or_(next_value, and_(sort_key == value, next_id), sort_key.is_(None))
+            )
+    else:
+        query = query.offset((response_page - 1) * page_size)
+    total = await session.scalar(select(func.count()).select_from(Work).where(*filters))
+    rows = (
+        await session.execute(query.order_by(order.nulls_last(), id_order).limit(page_size + 1))
+    ).all()
+    result = rows[:page_size]
+    next_cursor = (
+        _cursor_token(sort, result[-1][1], result[-1][0].id) if len(rows) > page_size else None
+    )
+    return WorksPage([row[0] for row in result], total or 0, response_page, page_size, next_cursor)

@@ -35,6 +35,27 @@ def _decode(value: str) -> bytes:
     return decoded
 
 
+def _decode_credential(value: str) -> tuple[bytes, bytes]:
+    version, nonce, ciphertext = value.split(":")
+    if version != "v1" or len(nonce) != 16:
+        raise ValueError("Invalid encrypted credential format")
+    nonce_bytes = _decode(nonce)
+    ciphertext_bytes = _decode(ciphertext)
+    if len(nonce_bytes) != 12 or len(ciphertext_bytes) < 16:
+        raise ValueError("Invalid encrypted credential format")
+    return nonce_bytes, ciphertext_bytes
+
+
+def is_valid_encrypted_credential(value: str) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        _decode_credential(value)
+    except ValueError:
+        return False
+    return True
+
+
 def parse_master_key(raw: str) -> bytes:
     if re.fullmatch(r"[0-9a-fA-F]{64}", raw):
         return bytes.fromhex(raw)
@@ -121,15 +142,8 @@ class CredentialCipher:
 
     def decrypt_text(self, account_id: int, encrypted: str) -> str:
         try:
-            version, nonce, ciphertext = encrypted.split(":")
-            if version != "v1":
-                raise ValueError
-            nonce_bytes = _decode(nonce)
-            if len(nonce_bytes) != 12:
-                raise ValueError
-            plaintext = self._cipher.decrypt(
-                nonce_bytes, _decode(ciphertext), self._aad(account_id)
-            )
+            nonce, ciphertext = _decode_credential(encrypted)
+            plaintext = self._cipher.decrypt(nonce, ciphertext, self._aad(account_id))
             return plaintext.decode("utf-8")
         except (InvalidTag, ValueError, binascii.Error):
             raise CredentialDecryptionError("Could not decrypt credentials") from None

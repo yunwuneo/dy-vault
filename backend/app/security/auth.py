@@ -81,8 +81,8 @@ def validate_password_hash(encoded: str) -> None:
     raise ValueError("Expected a valid Argon2id or scrypt PHC string")
 
 
-def hash_password(password: str) -> str:
-    return _PASSWORD_HASHER.hash(password)
+def hash_password(password: str, *, salt: bytes | None = None) -> str:
+    return _PASSWORD_HASHER.hash(password, salt=salt)
 
 
 def verify_password(password: str, password_hash: str) -> bool:

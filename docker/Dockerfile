@@ -33,6 +33,8 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
 
 COPY --from=backend-builder /app/.venv /app/.venv
 COPY backend/app/ ./app/
+COPY backend/alembic.ini ./alembic.ini
+COPY backend/alembic/ ./alembic/
 COPY --from=frontend /build/dist/ ./frontend/dist/
 COPY --chmod=755 docker/entrypoint.sh ./entrypoint.sh
 
