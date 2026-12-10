@@ -33,11 +33,13 @@ def test_cookie_header_keeps_literal_prefix_and_comma_inside_value(prefix):
 
 
 def test_cookie_header_strips_surrounding_newlines_but_rejects_embedded():
-    parsed = parse_credentials("\r\n  Cookie: sessionid=fake-session; ttwid=fixture%3D \r\n")
+    parsed = parse_credentials("\r\n  Cookie: sessionid=fake-session; bare_token; ttwid=fixture%3D \r\n")
     assert parsed.detected_format == "header"
     assert parsed.credentials.cookies == {"sessionid": "fake-session", "ttwid": "fixture%3D"}
     with pytest.raises(CookieParseError):
         parse_credentials("sessionid=fake-session\r\nX-Injected: 1", "header")
+    with pytest.raises(CookieParseError):
+        parse_credentials("bare_token_only", "header")
 
 
 @pytest.mark.parametrize(

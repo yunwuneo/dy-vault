@@ -74,7 +74,7 @@ def _header_cookies(text: str) -> dict[str, str]:
             continue
         name, separator, value = part.strip(" ").partition("=")
         if not separator:
-            raise CookieParseError("Expected a cookie name and value", format_hint="header")
+            continue
         name, value = _cookie_pair(name.rstrip(" "), value.lstrip(" "), "header")
         cookies[name] = value
     return cookies
