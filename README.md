@@ -17,6 +17,7 @@
   <a href="#快速开始">快速开始</a> ·
   <a href="#能力与边界">能力与边界</a> ·
   <a href="#开发与构建">开发与构建</a> ·
+  <a href="#开源致谢">开源致谢</a> ·
   <a href="#免责声明与许可证">免责声明与许可证</a>
 </p>
 <picture>
@@ -164,6 +165,13 @@ docker compose run --rm -e DY_VAULT_SMOKE_COOKIE='<your-douyin-cookie-header>' \
 ```
 
 </details>
+
+## 开源致谢
+
+- **抖音采集**使用 F2 的请求模型、接口定义和签名工具，依赖锁定到指定提交。[F2](https://github.com/Johnserf-Seed/f2/tree/f6be8c0ffba9a127075bbeafe4838716650b6325)
+- **媒体处理**使用 FFmpeg 工具集探测媒体信息并生成视频封面。[FFmpeg](https://ffmpeg.org/)
+- **后端与存储**使用 FastAPI 提供 API，使用 SQLAlchemy 和 Alembic 管理 SQLite 数据库及迁移。检索使用 SQLite 的 FTS5 扩展。[FastAPI](https://fastapi.tiangolo.com/) · [SQLAlchemy](https://www.sqlalchemy.org/) · [Alembic](https://alembic.sqlalchemy.org/) · [SQLite](https://www.sqlite.org/)
+- **Web 界面**使用 React、React Router、Tailwind CSS 和 Lucide，构建使用 Vite。[React](https://react.dev/) · [React Router](https://reactrouter.com/) · [Tailwind CSS](https://tailwindcss.com/) · [Lucide](https://lucide.dev/) · [Vite](https://vite.dev/)
 
 ## 免责声明与许可证
 
