@@ -12,16 +12,16 @@ const sourceOptions = { all: '全部', ...sourceLabels }
 const availabilityOptions = { unavailable: '全部失效', ...Object.fromEntries(Object.entries(availabilityLabels).filter(([key]) => key !== 'active')) }
 export const unavailable = (value: Filters['availability']) => Boolean(value && value !== 'all' && value !== 'active')
 
-function FilterSelect({ name, value, options, empty, change, disable }: {
+function FilterSelect({ name, value, options, empty, change, disable, disabledReason }: {
   name: string; value?: string; options: Record<string, string>; empty?: string
-  change: (value: string | undefined) => void; disable?: string
+  change: (value: string | undefined) => void; disable?: string; disabledReason?: string
 }) {
   return <select aria-label={name} className={value && empty ? 'selected' : ''} value={value ?? ''}
-    title={disable ? `${options[disable]}（仅单一来源或收藏夹）` : undefined}
+    title={disable ? disabledReason ?? `${options[disable]}（仅单一来源或收藏夹）` : undefined}
     onChange={(event) => change(event.target.value || undefined)}>
     {empty && <option value="">{empty}</option>}
     {Object.entries(options).map(([id, label]) => <option key={id} value={id} disabled={id === disable}>
-      {label}{id === disable ? '（需选来源）' : ''}
+      {id === disable ? disabledReason ?? `${label}（需选来源）` : label}
     </option>)}
   </select>
 }
@@ -65,7 +65,7 @@ export function WorkFilterBar({ filters, change, clear, dateFrom, dateTo }: {
   const [more, setMore] = useState(false)
   const moreButton = useRef<HTMLButtonElement>(null)
   const lost = unavailable(filters.availability)
-  const sourceOrderAllowed = Boolean(filters.collection_id) !== Boolean(filters.source && filters.source !== 'all')
+  const sourceOrderAllowed = filters.source !== 'local_import' && Boolean(filters.collection_id) !== Boolean(filters.source && filters.source !== 'all')
   const source = filters.source ?? 'all'
   const secondary = [
     ['q', filters.q && `搜索 · ${filters.q}`],
@@ -90,7 +90,7 @@ export function WorkFilterBar({ filters, change, clear, dateFrom, dateTo }: {
         {Object.entries(sourceOptions).map(([key, label]) => <button key={key} className={source === key && (!lost || key !== 'all') ? 'selected' : ''}
           aria-pressed={source === key && (!lost || key !== 'all')}
           onClick={() => {
-            const validOrder = Boolean(filters.collection_id) !== (key !== 'all')
+            const validOrder = key !== 'local_import' && Boolean(filters.collection_id) !== (key !== 'all')
             change({ source: key === 'all' ? undefined : key,
               ...(key === 'all' ? { availability: undefined } : {}),
               ...(!validOrder && filters.sort === 'source_order' ? { sort: 'first_seen_desc' } : {}) })
@@ -101,7 +101,8 @@ export function WorkFilterBar({ filters, change, clear, dateFrom, dateTo }: {
       </div>
       <div className="row work-filter-right">
         {filterControls()}
-        <FilterSelect name="作品排序" value={filters.sort} options={sortLabels} disable={sourceOrderAllowed ? undefined : 'source_order'} change={(value) => change({ sort: value })} />
+        <FilterSelect name="作品排序" value={filters.sort} options={sortLabels} disable={sourceOrderAllowed ? undefined : 'source_order'}
+          disabledReason={source === 'local_import' ? '本地导入无源列表顺序' : undefined} change={(value) => change({ sort: value })} />
         <button ref={moreButton} className={`button small ${active.length ? 'selected' : ''}`} aria-label="更多筛选" title="更多筛选"
           onClick={() => setMore(true)}><SlidersHorizontal size={15} /><span className="mobile-label">筛选{active.length ? ` (${active.length})` : ''}</span></button>
       </div>

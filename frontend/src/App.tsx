@@ -9,6 +9,7 @@ import { Brand, ErrorNotice } from './components/ui'
 import { WorkDetailPage } from './components/works/WorkDetail'
 import { useResource } from './hooks/useResource'
 import { CollectionsPage } from './pages/CollectionsPage'
+import { ImportPage } from './pages/ImportPage'
 import { JobsPage } from './pages/JobsPage'
 import { LibraryPage } from './pages/LibraryPage'
 import { LoginPage } from './pages/LoginPage'
@@ -54,6 +55,7 @@ function VaultRoutes() {
       <Route path="collections" element={<CollectionsPage />} />
       <Route path="collections/:collectionId" element={<LibraryPage />} />
       <Route path="works/:workId" element={<WorkDetailPage />} />
+      <Route path="import" element={<ImportPage />} />
       <Route path="jobs" element={<JobsPage />} />
       <Route path="settings" element={<SettingsPage />} />
     </Route>

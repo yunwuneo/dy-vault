@@ -108,10 +108,10 @@ export function IngestModal({ onClose }: { onClose: () => void }) {
         onKeyDown={(event) => {
           if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); form.current?.requestSubmit() }
         }}>
-        {blocked ? <div className="notice tone-warn">
+        {blocked ? <><div className="notice tone-warn">
           <span>{accounts.loading ? '正在读取账号状态…' : account ? `账号状态 · ${accountLabels[account.auth_status]}` : '请先配置抖音账号并导入 Cookie。'}</span>
           {!accounts.loading && <Link className="button small" to={settings} onClick={onClose}>前往账号设置</Link>}
-        </div> : listJob && <p className="notice tone-neutral">列表同步正在运行。单链归档会排入同一账号的任务队列。</p>}
+        </div><p className="muted">已有本地视频或 JSON 文件？无需抖音账号即可离线导入。 <Link className="text-button" to="/import" onClick={onClose}>本地导入</Link></p></> : listJob && <p className="notice tone-neutral">列表同步正在运行。单链归档会排入同一账号的任务队列。</p>}
         <div className="spread">
           <label htmlFor="ingest-input"><strong>抖音分享口令或作品链接</strong></label>
           <button className="button small" onClick={() => void paste()} type="button" disabled={action.pending}><Clipboard size={14} />粘贴剪贴板</button>
@@ -128,6 +128,7 @@ export function IngestModal({ onClose }: { onClose: () => void }) {
         <div className="actions wrap"><small className="muted shortcut-hint">Ctrl / ⌘ + Enter 提交</small>
           <button className="button primary" type="submit" disabled={blocked || action.pending || !value.trim()}>
             <Plus size={16} />{action.pending ? '正在安全展开链接…' : '开始归档'}</button></div>
+        {!blocked && <Link className="text-button fit" to="/import" onClick={onClose}>批量导入本地文件 →</Link>}
       </form>}
   </Dialog>
 }

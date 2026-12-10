@@ -18,6 +18,7 @@ from app.repositories.works_repo import WorksRepository, record_change
 from app.services.account_service import AccountService
 from app.services.sync_coordinator import ACTIVE_JOB_STATUSES, SyncCoordinator
 from app.services.url_resolver import resolve_douyin_work_url
+from app.storage.layout import is_local_work_id
 
 
 @dataclass(frozen=True)
@@ -179,6 +180,8 @@ class IngestService:
         work = await self.works.get_work(work_id)
         if work is None:
             raise AppError(404, "NOT_FOUND", "Work not found")
+        if is_local_work_id(work.aweme_id):
+            raise AppError(422, "UNSUPPORTED_OPERATION", "Local-only works cannot be fetched from Douyin")
         if account_id is None:
             async with self.works.db.read_session() as session:
                 linked = select(WorkRelation.id).where(

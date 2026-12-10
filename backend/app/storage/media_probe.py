@@ -77,7 +77,7 @@ async def probe_media(file_path: Path, *, timeout: float = 30.0) -> MediaProbeRe
             "-show_format",
             "-show_streams",
             "--",
-            str(source),
+            f"file:{source}",
             timeout=timeout,
         )
     )
@@ -133,6 +133,7 @@ async def generate_cover_thumbnail(
     timeout: float = 30.0,
     asset_id: int | None = None,
     task_id: int | None = None,
+    replace: bool = True,
 ) -> AtomicWriteResult:
     if not 1 <= max_width <= 480:
         raise ValueError("Thumbnail width must be between 1 and 480")
@@ -151,8 +152,10 @@ async def generate_cover_thumbnail(
             "-y",
             "-protocol_whitelist",
             "file",
+            "-threads",
+            "2",
             "-i",
-            str(source),
+            f"file:{source}",
             "-vf",
             f"scale='min(iw,{max_width})':-1",
             "-frames:v",
@@ -166,5 +169,35 @@ async def generate_cover_thumbnail(
             timeout=timeout,
         )
         result = await run_file_io(inspect_staged_file, part)
-        await run_file_io(publish_staged_file, layout, part, destination)
-    return result
+        created = await run_file_io(
+            publish_staged_file, layout, part, destination, replace=replace
+        )
+    return result if created else await run_file_io(inspect_staged_file, destination)
+
+
+async def extract_video_cover(
+    video_path: Path, dest_path: Path, tmp_dir: Path, *, seek_seconds: float = 1.0,
+    timeout: float = 30.0,
+) -> AtomicWriteResult:
+    with staged_file(tmp_dir, prefix="import_cover") as (layout, part):
+        source = layout.work_file(video_path)
+        destination = layout.work_file(dest_path)
+        if source.parent != destination.parent or destination.name != "cover.jpeg":
+            raise ValueError("Video cover must be written alongside its source")
+        for seek in (seek_seconds, 0.0) if seek_seconds > 0 else (0.0,):
+            try:
+                await _run(
+                    "ffmpeg", "-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file",
+                    "-threads", "2", "-ss", str(seek), "-i", f"file:{source}", "-map", "0:v:0",
+                    "-frames:v", "1", "-q:v", "2", "-f", "image2", "-c:v", "mjpeg",
+                    "--", str(part), timeout=timeout,
+                )
+                result = await run_file_io(inspect_staged_file, part)
+                break
+            except (ValueError, TimeoutError):
+                if not seek:
+                    raise
+        created = await run_file_io(
+            publish_staged_file, layout, part, destination, replace=False
+        )
+    return result if created else await run_file_io(inspect_staged_file, destination)

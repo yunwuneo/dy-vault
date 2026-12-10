@@ -147,8 +147,8 @@ export function Dialog({ title, children, onClose, className = '', dismissible =
   </dialog>
 }
 
-export function Pagination({ page, pageSize, total, onPage, onSize }: {
-  page: number; pageSize: number; total: number; onPage: (page: number) => void; onSize?: (size: number) => void
+export function Pagination({ page, pageSize, total, onPage, onSize, sizes = [24, 48, 96] }: {
+  page: number; pageSize: number; total: number; onPage: (page: number) => void; onSize?: (size: number) => void; sizes?: number[]
 }) {
   const last = Math.max(1, Math.ceil(total / pageSize))
   if (!total) return null
@@ -165,14 +165,14 @@ export function Pagination({ page, pageSize, total, onPage, onSize }: {
       <button className="button small" onClick={() => onPage(page + 1)} disabled={page >= last} aria-label="下一页"><ArrowRight size={14} /></button>
     </div>
     {onSize && <select aria-label="每页数量" value={pageSize} onChange={(e) => onSize(Number(e.target.value))}>
-      {[...new Set([24, 48, 96, pageSize])].sort((a, b) => a - b).map((size) => <option key={size} value={size}>每页 {size} 条</option>)}
+      {[...new Set([...sizes, pageSize])].sort((a, b) => a - b).map((size) => <option key={size} value={size}>每页 {size} 条</option>)}
     </select>}
   </nav>
 }
 
-export function ProgressBar({ value }: { value: number | null }) {
+export function ProgressBar({ value, label = '下载进度' }: { value: number | null; label?: string }) {
   const ratio = value === null ? null : Math.min(1, Math.max(0, value))
-  return <div className={`progress-bar ${ratio === null ? 'progress-unknown' : ''}`} role="progressbar" aria-label="下载进度"
+  return <div className={`progress-bar ${ratio === null ? 'progress-unknown' : ''}`} role="progressbar" aria-label={label}
     aria-valuenow={ratio === null ? undefined : Math.round(ratio * 100)}>
     <span style={ratio === null ? undefined : { transform: `scaleX(${ratio})` }} />
   </div>

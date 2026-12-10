@@ -1,0 +1,83 @@
+import { ChevronRight, FolderOpen, FolderSearch, ShieldCheck } from 'lucide-react'
+import { useState } from 'react'
+import { listImportDirectories, startDirectoryScan } from '../../api/endpoints'
+import type { ImportBatchView, ImportConfig } from '../../api/types'
+import { useAction } from '../../hooks/useAction'
+import { useResource } from '../../hooks/useResource'
+import { formatNumber } from '../../utils/format'
+import { EmptyState, ErrorNotice } from '../ui'
+
+export function ImportDirectory({ config, reloadConfig, useUpload, onBatch }: {
+  config: ImportConfig; reloadConfig: () => void; useUpload: () => void; onBatch: (batch: ImportBatchView) => void
+}) {
+  const [subpath, setSubpath] = useState('')
+  const [browsing, setBrowsing] = useState('')
+  const [recursive, setRecursive] = useState(true)
+  const [note, setNote] = useState('')
+  const browse = useResource(config.directory_scan_enabled ? browsing : null, (signal) => listImportDirectories(browsing, signal))
+  const scan = useAction()
+  function enter(path: string) {
+    setSubpath(path)
+    if (browsing === path) browse.reload()
+    else setBrowsing(path)
+  }
+  function retry() {
+    reloadConfig()
+    browse.reload()
+  }
+  if (!config.directory_scan_enabled) return <section className="panel stack import-source-panel">
+    <EmptyState title="服务器导入目录未挂载或未启用"
+      action={<div className="row wrap"><button className="button" onClick={retry}>重新检测</button>
+        <button className="button primary" onClick={useUpload}>改用上传文件</button></div>}>
+      将来源目录以只读方式挂载到容器后，再检测挂载状态。
+    </EmptyState>
+    <pre className="import-compose mono"><code>{`services:
+  dy-vault:
+    volumes:
+      - ./import:/import:ro`}</code></pre>
+  </section>
+  const root = config.scan_root_display ?? '/import'
+  const segments = (browse.data?.subpath ?? '').split('/').filter(Boolean)
+  return <section className="panel stack import-source-panel" aria-label="扫描服务器目录">
+    <p className="notice tone-neutral"><ShieldCheck size={17} /><span>服务仅读取挂载于 <code>{root}</code> 的来源文件，确认导入后将可用媒体复制到归档目录。</span></p>
+    <form className="stack" onSubmit={(event) => {
+      event.preventDefault()
+      void scan.run(async () => onBatch(await startDirectoryScan({ subpath: subpath.trim(), recursive, note: note.trim() || null })))
+    }}>
+      <label className="field">相对子路径
+        <span className="row import-path-input"><code>{root}/</code>
+          <input type="text" maxLength={1024} value={subpath} placeholder="留空扫描导入根目录"
+            onChange={(event) => setSubpath(event.target.value)} />
+        </span>
+      </label>
+      <div className="import-browser">
+        <nav className="row wrap import-breadcrumbs" aria-label="服务器目录">
+          <button className="text-button mono" type="button" onClick={() => enter('')}>{root}</button>
+          {segments.map((segment, index) => <span className="row" key={index}><ChevronRight size={14} />
+            <button className="text-button mono break-text" type="button" onClick={() => enter(segments.slice(0, index + 1).join('/'))}>{segment}</button>
+          </span>)}
+          <button className="button small import-browse-button" type="button" onClick={() => enter(subpath.trim())}>浏览输入路径</button>
+        </nav>
+        {browse.loading && <p className="muted import-browser-message" role="status">正在读取目录…</p>}
+        <ErrorNotice error={browse.error} retry={retry}><button className="button small" type="button" onClick={useUpload}>改用上传文件</button></ErrorNotice>
+        {browse.data && (browse.data.entries.length ? <ul className="import-directory-list">
+          {browse.data.entries.map((entry) => <li key={entry.subpath} className="row">
+            <button type="button" className={`button flat grow ${subpath === entry.subpath ? 'selected' : ''}`}
+              aria-pressed={subpath === entry.subpath} onClick={() => setSubpath(entry.subpath)}>
+              <FolderOpen size={16} /><span className="break-text">{entry.name}</span>
+              <small className="muted tabular-nums">{formatNumber(entry.direct_file_count)} 文件 · {formatNumber(entry.direct_subdir_count)} 子目录</small>
+            </button>
+            <button type="button" className="button small" onClick={() => enter(entry.subpath)} aria-label={`进入 ${entry.name}`}>进入<ChevronRight size={14} /></button>
+          </li>)}
+        </ul> : <p className="muted import-browser-message">此目录没有可浏览的子目录。</p>)}
+      </div>
+      <label className="checkbox fit"><input type="checkbox" checked={recursive} onChange={(event) => setRecursive(event.target.checked)} />递归扫描子目录</label>
+      <label className="field">批次备注（可选）
+        <input type="text" maxLength={1024} value={note} onChange={(event) => setNote(event.target.value)} />
+      </label>
+      <ErrorNotice error={scan.error} />
+      <div className="actions"><button className="button primary" type="submit" disabled={scan.pending}>
+        <FolderSearch size={16} />{scan.pending ? '正在启动扫描…' : '开始扫描并识别'}</button></div>
+    </form>
+  </section>
+}

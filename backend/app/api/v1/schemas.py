@@ -6,7 +6,7 @@ type AuthMode = Literal["local", "password"]
 type AccountStatus = Literal[
     "active", "unconfigured", "session_expired", "verification_required", "paused_manual", "error"
 ]
-type Source = Literal["like", "bookmark", "manual_url"]
+type Source = Literal["like", "bookmark", "manual_url", "local_import"]
 type WorkType = Literal["video", "image_album", "live_album", "unknown"]
 type Availability = Literal[
     "active",
@@ -46,7 +46,7 @@ type JobStatus = Literal[
 ]
 type DownloadStatus = Literal["queued", "running", "succeeded", "failed", "url_expired", "canceled"]
 type EventLevel = Literal["info", "warning", "error"]
-type EventCategory = Literal["auth", "verification", "sync", "download", "availability", "system"]
+type EventCategory = Literal["auth", "verification", "sync", "download", "availability", "system", "import"]
 type RecordId = Annotated[int, Field(ge=1, lt=2**63)]
 
 
@@ -189,6 +189,8 @@ class WorkSummary(RowModel):
     archived_at: str | None
     disappeared_at: str | None
     upstream_reason: str | None
+    is_local_id: bool = False
+    has_import_source: bool = False
     has_raw_initial: bool
     has_raw_latest: bool
     has_raw_tombstone: bool = False
@@ -218,7 +220,7 @@ class RelatedWork(RowModel):
 
 
 class WorkRelationView(RelatedWork):
-    account_id: int
+    account_id: int | None
     source_type: Source
     source_input_url: str | None
 

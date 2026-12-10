@@ -24,7 +24,7 @@ export class ApiError extends Error {
 }
 
 type QueryValue = string | number | boolean | readonly string[] | undefined
-function path(endpoint: string, values: object) {
+export function path(endpoint: string, values: object) {
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(values) as [string, QueryValue][]) {
     if (value === undefined) continue
@@ -38,7 +38,15 @@ function path(endpoint: string, values: object) {
   return suffix ? `${endpoint}?${suffix}` : endpoint
 }
 
-async function request<T>(endpoint: string, signal?: AbortSignal, method = 'GET', body?: object, raw = false): Promise<T> {
+type ErrorEnvelope = { error?: { code?: string; message?: string; details?: Json } } | null
+
+function responseError(endpoint: string, status: number, envelope: ErrorEnvelope) {
+  if (status === 401 && endpoint !== '/auth/login' && endpoint !== '/auth/me') expireSession()
+  return new ApiError(status, envelope?.error?.code ?? 'HTTP_ERROR',
+    envelope?.error?.message ?? `请求失败（HTTP ${status}）`, envelope?.error?.details)
+}
+
+export async function request<T>(endpoint: string, signal?: AbortSignal, method = 'GET', body?: object, raw = false): Promise<T> {
   const response = await fetch(base + endpoint, {
     method, signal, credentials: 'same-origin', cache: 'no-store',
     ...(body === undefined ? {} : {
@@ -47,14 +55,47 @@ async function request<T>(endpoint: string, signal?: AbortSignal, method = 'GET'
     }),
   })
   if (!response.ok) {
-    if (response.status === 401 && endpoint !== '/auth/login' && endpoint !== '/auth/me') expireSession()
-    const envelope = await response.json().catch(() => null) as {
-      error?: { code?: string; message?: string; details?: Json }
-    } | null
-    throw new ApiError(response.status, envelope?.error?.code ?? 'HTTP_ERROR',
-      envelope?.error?.message ?? `请求失败（HTTP ${response.status}）`, envelope?.error?.details)
+    const envelope = await response.json().catch(() => null) as ErrorEnvelope
+    throw responseError(endpoint, response.status, envelope)
   }
   return (response.status === 204 ? undefined : raw ? await response.text() : await response.json()) as T
+}
+
+export interface UploadOptions {
+  signal?: AbortSignal
+  onProgress?: (event: ProgressEvent) => void
+}
+
+export function uploadFormData<T>(endpoint: string, formData: FormData, { signal, onProgress }: UploadOptions = {}): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason)
+      return
+    }
+    const xhr = new XMLHttpRequest()
+    const abort = () => xhr.abort()
+    xhr.open('POST', base + endpoint)
+    xhr.withCredentials = false
+    xhr.responseType = 'json'
+    xhr.upload.onprogress = onProgress ?? null
+    xhr.onloadend = () => signal?.removeEventListener('abort', abort)
+    xhr.onabort = () => reject(signal?.reason ?? new DOMException('Upload aborted', 'AbortError'))
+    xhr.onerror = () => reject(new ApiError(0, 'UPLOAD_NETWORK_ERROR', '上传连接中断，请重试。', undefined))
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (xhr.status !== 204 && xhr.response === null) {
+          reject(new ApiError(xhr.status, 'HTTP_ERROR', '服务器返回了无法读取的上传结果。', undefined))
+        } else resolve(xhr.status === 204 ? undefined as T : xhr.response as T)
+      } else reject(responseError(endpoint, xhr.status, xhr.response as ErrorEnvelope))
+    }
+    signal?.addEventListener('abort', abort, { once: true })
+    try {
+      xhr.send(formData)
+    } catch (error) {
+      signal?.removeEventListener('abort', abort)
+      reject(error)
+    }
+  })
 }
 
 export const api = {

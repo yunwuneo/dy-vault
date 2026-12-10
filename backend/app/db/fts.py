@@ -28,6 +28,13 @@ def build_search_filter(
         return None
     if "\x00" in query:
         raise ValueError("Search query contains a NUL character")
+    local_id = query.lower()
+    length = "{1,16}" if aweme_id_prefix else "{16}"
+    if re.fullmatch(r"local_[0-9a-f]" + length, local_id):
+        return (
+            Work.aweme_id.startswith(local_id, autoescape=True)
+            if aweme_id_prefix else Work.aweme_id == local_id
+        )
     if _ASCII_ID.fullmatch(query):
         return Work.aweme_id.startswith(query) if aweme_id_prefix else Work.aweme_id == query
 

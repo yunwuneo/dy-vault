@@ -42,16 +42,19 @@ case "$data_dir/" in "$library_dir/"*) fail "Data and library directories must b
 case "$library_dir/" in "$data_dir/"*) fail "Data and library directories must be separate." ;; esac
 
 tmp_dir="$library_dir/.tmp"
+import_tmp_dir="$tmp_dir/imports"
 HOME="$data_dir/.home"
 export HOME
 [ ! -L "$tmp_dir" ] && [ ! -L "$HOME" ] || fail "The temporary and home directories must not be symlinks."
-mkdir -p -- "$data_dir" "$tmp_dir" || fail "Could not create $data_dir and $tmp_dir. Check mount permissions."
+[ ! -L "$import_tmp_dir" ] || fail "The import staging directory must not be a symlink."
+mkdir -p -- "$data_dir" || fail "Could not create $data_dir. Check the data mount permissions."
+mkdir -p -m 0700 -- "$import_tmp_dir" || fail "Could not create $import_tmp_dir. Check the library mount permissions."
 mkdir -p -m 0700 -- "$HOME" || fail "Could not create $HOME. Check the data mount permissions."
 
 if [ "$(id -u)" -eq 0 ]; then
     # Never traverse the library. Its archived files can keep their original ownership.
     find "$data_dir" -xdev -exec chown -h -- "+$puid:+$pgid" {} +
-    chown -h -- "+$puid:+$pgid" "$library_dir" "$tmp_dir"
+    chown -h -- "+$puid:+$pgid" "$library_dir" "$tmp_dir" "$import_tmp_dir"
     set -- setpriv --reuid="$puid" --regid="$pgid" --clear-groups /bin/sh -c '
         for directory do
             [ "$directory" = -- ] && break
@@ -63,9 +66,9 @@ if [ "$(id -u)" -eq 0 ]; then
         done
         shift
         exec "$@"
-    ' sh "$data_dir" "$library_dir" "$tmp_dir" "$HOME" -- "$@"
+    ' sh "$data_dir" "$library_dir" "$tmp_dir" "$import_tmp_dir" "$HOME" -- "$@"
 else
-    for directory in "$data_dir" "$library_dir" "$tmp_dir" "$HOME"
+    for directory in "$data_dir" "$library_dir" "$tmp_dir" "$import_tmp_dir" "$HOME"
     do
         [ -w "$directory" ] && [ -x "$directory" ] || fail "Directory $directory must be writable and searchable by the Docker user."
     done

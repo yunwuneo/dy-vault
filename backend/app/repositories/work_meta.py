@@ -34,7 +34,7 @@ async def export_committed_work(
     direct = (
         await session.execute(
             select(WorkRelation, Account)
-            .join(Account, Account.id == WorkRelation.account_id)
+            .outerjoin(Account, Account.id == WorkRelation.account_id)
             .where(WorkRelation.work_id == work.id)
             .order_by(WorkRelation.id)
         )
@@ -63,7 +63,7 @@ async def export_committed_work(
                 "platform": account.platform,
                 "sec_uid": account.sec_uid,
                 "label": account.label,
-            },
+            } if account is not None else None,
             "state": relation.state,
             "sort_position": relation.sort_position,
             "source_input_url": None,

@@ -1,4 +1,4 @@
-import { Archive, Download, ExternalLink, Music2, ShieldCheck } from 'lucide-react'
+import { Archive, Download, ExternalLink, FolderUp, Music2, ShieldCheck } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import type { AssetView, WorkDetail } from '../../api/types'
@@ -28,8 +28,8 @@ function optionalAsset(asset: AssetView, work: WorkDetail) {
   return ['cover_thumb', 'author_avatar'].includes(asset.role) || (asset.role === 'audio_bgm' && work.work_type === 'video')
 }
 
-export function Overview({ work, retry, retrying, error }: {
-  work: WorkDetail; retry: () => void; retrying: boolean; error: unknown
+export function Overview({ work, retry, retrying, error, openImportRaw }: {
+  work: WorkDetail; retry: () => void; retrying: boolean; error: unknown; openImportRaw: () => void
 }) {
   const retained = work.availability !== 'active' && ['archived', 'partial'].includes(work.archive_status)
   const stub = work.is_stub || work.archive_status === 'metadata_only'
@@ -45,9 +45,10 @@ export function Overview({ work, retry, retrying, error }: {
       {work.disappeared_at && <Time value={work.disappeared_at} />}{work.upstream_reason && <code> · {work.upstream_reason}</code>}
     </div></div> : stub && <div className="notice protection tone-neutral dashed"><Archive size={19} /><div><strong>仅元数据存根</strong>
       <p>首次发现时作品已无法获取媒体，现保留当时可取得的元数据。</p></div></div>}
+    {work.is_local_id && <p className="notice tone-neutral"><FolderUp size={17} /><span>此作品使用离线生成的本地编号。</span></p>}
     {actionable && <div className="notice tone-warn">
       <span>{requiredFailed} 个必需资产失败 · {failed.length - requiredFailed} 个可选资产失败 · {pending} 个待下载</span>
-      <button className="button small" onClick={retry} disabled={retrying} title="将本作品全部待下载或失败的资产重新入队">重试归档</button>
+      {!work.is_local_id && <button className="button small" onClick={retry} disabled={retrying} title="将本作品全部待下载或失败的资产重新入队">重试归档</button>}
     </div>}
     <ErrorNotice error={error} />
     <div className="author-profile">
@@ -71,7 +72,9 @@ export function Overview({ work, retry, retrying, error }: {
     </section>
     <section className="stack tight"><h3>所属来源与收藏夹</h3>
       {(work.relations.length > 0 || work.collections.length > 0) ? <div className="row wrap">
-        {work.relations.map((rel) => <span className={`pill ${rel.state !== 'present' ? 'dashed' : ''}`} key={rel.id}
+        {work.relations.map((rel) => rel.source_type === 'local_import'
+          ? <Link className="pill" to="/?source=local_import" key={rel.id}><FolderUp size={14} />{sourceLabels.local_import}</Link>
+          : <span className={`pill ${rel.state !== 'present' ? 'dashed' : ''}`} key={rel.id}
           title={rel.removed_at ? `移出时间 ${rel.removed_at}` : undefined}>
           {sourceLabels[rel.source_type]}{rel.state !== 'present' && ' · 已移出'}
         </span>)}
@@ -79,6 +82,7 @@ export function Overview({ work, retry, retrying, error }: {
           to={`/collections/${item.collection_id}`}>{item.name}{(item.state !== 'present' || item.collection_state !== 'present') && ' · 只读快照'}</Link>)}
       </div> : <p className="muted">暂无来源记录。</p>}
     </section>
+    {work.has_import_source && <button className="text-button fit" onClick={openImportRaw}>查看导入原始元数据 →</button>}
     {work.share_url && <div><ExternalWorkLink value={work.share_url} /></div>}
     <section className="stack tight"><h3>归档时间</h3>
       <Facts rows={[
@@ -104,7 +108,7 @@ export function Technical({ work, retry, retrying }: { work: WorkDetail; retry: 
   const assets = [...work.media_assets].sort((a, b) => roleOrder.indexOf(a.role) - roleOrder.indexOf(b.role) || a.sort_order - b.sort_order)
   return <div className="stack">
     <Facts rows={[
-      ['作品 ID', <CopyValue value={work.aweme_id} label="复制作品 ID" />],
+      ['作品 ID', <span className="row wrap"><CopyValue value={work.aweme_id} label="复制作品 ID" />{work.is_local_id && <Pill>本地生成</Pill>}</span>],
       ['作品类型', workLabels[work.work_type]],
       ['归档状态', <Pill tone={statusTone(work.archive_status)}>{archiveLabels[work.archive_status]}</Pill>],
       ['可用状态', availabilityLabels[work.availability]], ['存根', work.is_stub ? '是' : '否'],
@@ -132,7 +136,7 @@ export function Technical({ work, retry, retrying }: { work: WorkDetail; retry: 
         {asset.rel_path && <CopyValue value={asset.rel_path} label="复制资产路径" />}
         {asset.sha256 && <div className="row wrap"><span className="muted">SHA-256</span><CopyValue value={asset.sha256} hash label="复制 SHA-256" /></div>}
         {asset.last_error && <p className="text-danger break-text">{asset.last_error}</p>}
-        {asset.status === 'failed' && <button className="button small fit" onClick={retry} disabled={retrying}
+        {asset.status === 'failed' && !work.is_local_id && <button className="button small fit" onClick={retry} disabled={retrying}
           title="重试此作品的全部待下载与失败资产">触发本作品重试</button>}
       </article>
     })}

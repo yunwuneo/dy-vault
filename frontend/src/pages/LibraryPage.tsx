@@ -38,7 +38,7 @@ export function LibraryPage() {
   const source = enumParam(params.get('source'), sourceLabels)
   const availability = enumParam(params.get('availability'), { ...availabilityLabels, unavailable: '' })
   const order = enumParam(params.get('sort'), sortLabels)
-  const sourceOrderAllowed = Boolean(collectionId) !== Boolean(source)
+  const sourceOrderAllowed = source !== 'local_import' && Boolean(collectionId) !== Boolean(source)
   const defaultSort = unavailable(availability) ? 'disappeared_desc' : collectionId && !source ? 'source_order' : 'first_seen_desc'
   const sort = order === 'source_order' && !sourceOrderAllowed ? defaultSort : order ?? defaultSort
   const dateFrom = validDate(params.get('published_from'))
@@ -112,6 +112,8 @@ export function LibraryPage() {
     grid.current?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
   }
   const hasFilters = [...params.keys()].some((key) => !['work', 'availability', 'page_size', 'page', 'sort'].includes(key))
+  const hasLocalImportFilters = Boolean(availability || query.q || query.work_type || query.codec || query.archive_status
+    || query.author_sec_uid || query.published_from || query.published_to || query.include_removed_relations === false)
   const statusCounts = stats.data?.by_archive_status
   const activeCount = (statusCounts?.pending ?? 0) + (statusCounts?.downloading ?? 0) + (statusCounts?.partial ?? 0)
   const failedCount = statusCounts?.failed ?? 0
@@ -159,16 +161,23 @@ export function LibraryPage() {
       {results.loading && <SkeletonGrid />}
       {results.data && (works.length ? <div className="work-grid">
         {works.map((work) => <WorkCard key={work.id} work={work} href={`?${searchForWork(work.id)}`} overlay />)}
-      </div> : <EmptyState title={page > 1 ? '当前页没有作品' : hasFilters ? '没有匹配的作品'
+      </div> : <EmptyState title={page > 1 ? '当前页没有作品' : source === 'local_import' ? '没有匹配的本地导入作品' : hasFilters ? '没有匹配的作品'
         : collectionId ? '该收藏夹暂无本地作品' : lost ? '目前还没有失效作品' : '档案库还是空的'}
         action={page > 1 ? <button className="button" onClick={() => goToPage(1)}>返回第一页</button>
+          : source === 'local_import' ? <div className="row wrap">
+            <Link className="button primary" to="/import">前往本地导入</Link>
+            {hasLocalImportFilters && <button className="button" type="button" onClick={() => {
+              setIncoming(undefined)
+              void setParams({ source: 'local_import' }, { replace: true })
+            }}>重置筛选</button>}
+          </div>
           : hasFilters ? <button className="button" onClick={clear}>重置筛选</button>
             : collection ? collection.state === 'present' && <SyncMenu collectionId={collection.id} />
               : !lost && (account?.auth_status === 'active'
-                ? <div className="row"><Link className="button primary" to="/jobs">前往同步</Link><button className="button" onClick={openIngest}>单链归档</button></div>
-                : <Link className="button primary" to="/settings?action=import-cookie">配置账号</Link>)}>
-        {hasFilters ? '可组合关键词搜索文案、作者、话题或作品编号。' : lost ? '失效作品会在这里集中显示。'
-          : !collectionId && '将点赞、收藏或分享链接保存为本地档案。'}
+                ? <div className="row wrap"><Link className="button primary" to="/jobs">前往同步</Link><button className="button" onClick={openIngest}>单链归档</button><Link className="button" to="/import">本地导入</Link></div>
+                : <div className="row wrap"><Link className="button primary" to="/import">本地导入</Link><Link className="button" to="/settings?action=import-cookie">配置账号</Link></div>)}>
+        {source === 'local_import' ? '可上传文件或扫描服务器目录，归档后在这里查看。' : hasFilters ? '可组合关键词搜索文案、作者、话题或作品编号。' : lost ? '失效作品会在这里集中显示。'
+          : !collectionId && '归档本地媒体与元数据，或同步点赞和收藏。'}
       </EmptyState>)}
       {results.data && <Pagination page={page} pageSize={pageSize} total={results.data.total} onPage={goToPage} onSize={(size) => {
         savePreference(pageSizeKey, String(size))

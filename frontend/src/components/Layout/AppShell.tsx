@@ -1,6 +1,6 @@
-import { Archive, Bell, FolderOpen, Library, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, ShieldCheck, X } from 'lucide-react'
+import { Archive, Bell, FolderOpen, FolderUp, Library, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, ShieldCheck, X } from 'lucide-react'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import type { RefObject } from 'react'
+import type { MouseEvent, RefObject } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api, ApiError } from '../../api/client'
 import { useCountdown } from '../../hooks/useCountdown'
@@ -17,20 +17,28 @@ import { ThemeControl } from './Theme'
 import { refreshAfterJob, useVault } from './VaultProvider'
 
 const sidebarPreference = 'dy_vault_sidebar_collapsed'
+const isImportPath = (pathname: string) => /^\/import\/?$/i.test(pathname)
 
-function Navigation({ collapsed = false, close, toggle }: { collapsed?: boolean; close?: () => void; toggle?: () => void }) {
-  const { account, auth, version, collections, stats, currentJob, logout, notify } = useVault()
+function Navigation({ collapsed = false, close, toggle, confirmLeaveImport }: {
+  collapsed?: boolean; close?: () => void; toggle?: () => void; confirmLeaveImport: () => boolean
+}) {
+  const { account, auth, version, collections, stats, currentJob, activeImportStatus, logout, notify } = useVault()
   const { pathname, search } = useLocation()
   const lost = pathname === '/' && unavailable(enumParam(new URLSearchParams(search).get('availability'), { ...availabilityLabels, unavailable: '' }))
   const status = account?.auth_status ?? 'unconfigured'
   const cooldown = useCountdown(Date.parse(account?.cooldown_until ?? '') || 0)
   const count = stats.data
   const logoutAction = useAction()
+  const importStatusLabel = activeImportStatus === 'preview_ready' ? '有导入批次待确认' : activeImportStatus ? '有导入批次进行中' : ''
   const items = [
     { to: '/', title: '作品库', icon: Library, active: (pathname === '/' && !lost) || pathname.startsWith('/works/'), extra: count && formatNumber(count.total_works) },
     { to: '/?availability=unavailable', title: '已失效专区', icon: ShieldCheck, active: lost,
       extra: count && count.unavailable_works > 0 && <Pill tone="preserved">{formatNumber(count.unavailable_works)}</Pill> },
     { to: '/collections', title: '收藏夹', icon: FolderOpen, active: pathname === '/collections' || pathname.startsWith('/collections/'), extra: count && formatNumber(count.total_collections) },
+    { to: '/import', title: '本地导入', icon: FolderUp, active: isImportPath(pathname),
+      extra: activeImportStatus === 'preview_ready'
+        ? collapsed ? <span className="status-dot tone-warn import-ready-dot" aria-hidden="true" /> : <Pill tone="warn">待确认</Pill>
+        : activeImportStatus && <span className="status-dot pulse" aria-hidden="true" /> },
     { to: '/jobs', title: '同步与任务', icon: RefreshCw, active: pathname === '/jobs',
       extra: currentJob ? <span className="status-dot pulse" aria-label="有任务运行中" />
         : count && count.unacknowledged_events > 0 && <Pill tone="warn">{count.unacknowledged_events}</Pill> },
@@ -40,10 +48,14 @@ function Navigation({ collapsed = false, close, toggle }: { collapsed?: boolean;
   return <>
     <Link className="sidebar-brand" to="/" onClick={close} aria-label="dy-vault 作品库"><Brand version={version} compact={collapsed} /></Link>
     <nav className="nav-primary" aria-label="主导航">
-      {items.map(({ to, title, icon: Icon, active, extra }) => <Link key={to} to={to} onClick={close} className={active ? 'active' : ''}
-        title={collapsed ? title : undefined} aria-label={title} aria-current={active ? 'page' : undefined}>
-        <Icon size={17} /><span>{title}</span>{extra && <small className="nav-extra">{extra}</small>}
-      </Link>)}
+      {items.map(({ to, title, icon: Icon, active, extra }) => {
+        const statusLabel = to === '/import' && importStatusLabel ? ` · ${importStatusLabel}` : ''
+        return <Link key={to} to={to} onClick={close} className={active ? 'active' : ''}
+          title={collapsed ? `${title}${to === '/import' ? ' (I)' : ''}${statusLabel}` : undefined}
+          aria-label={`${title}${statusLabel}`} aria-current={active ? 'page' : undefined}>
+          <Icon size={17} /><span>{title}</span>{extra && <small className="nav-extra">{extra}</small>}
+        </Link>
+      })}
     </nav>
     {!collapsed && !!collections.data?.length && <nav className="nav-collections" aria-label="自定义收藏夹">
       <h2>自定义收藏夹</h2>
@@ -64,15 +76,18 @@ function Navigation({ collapsed = false, close, toggle }: { collapsed?: boolean;
         {toggle && <button className="button icon-button flat" type="button" onClick={toggle} title="折叠或展开侧栏 ([)" aria-label={collapsed ? '展开侧栏' : '折叠侧栏'}>
           {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}</button>}
         {auth.auth_mode === 'password' && <button className="button icon-button flat" type="button" title="退出登录" aria-label="退出登录" disabled={logoutAction.pending}
-          onClick={() => void logoutAction.run(async () => {
-            try { await logout() } catch { notify('退出失败，请重试。', 'danger') }
-          })}><LogOut size={17} /></button>}
+          onClick={() => {
+            if (!confirmLeaveImport()) return
+            void logoutAction.run(async () => {
+              try { await logout() } catch { notify('退出失败，请重试。', 'danger') }
+            })
+          }}><LogOut size={17} /></button>}
       </div>
     </div>
   </>
 }
 
-function GlobalSearch({ field }: { field: RefObject<HTMLInputElement | null> }) {
+function GlobalSearch({ field, confirmLeaveImport }: { field: RefObject<HTMLInputElement | null>; confirmLeaveImport: () => boolean }) {
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
   const params = new URLSearchParams(search)
@@ -85,6 +100,7 @@ function GlobalSearch({ field }: { field: RefObject<HTMLInputElement | null> }) 
     const next = new URLSearchParams(inLibrary ? search : '')
     const trimmed = query.trim()
     if (inLibrary && trimmed === current) return
+    if (!inLibrary && !confirmLeaveImport()) return
     next.delete('page')
     next.delete('work')
     if (trimmed) next.set('q', trimmed)
@@ -136,14 +152,26 @@ function SyncStatus() {
 }
 
 export function AppShell() {
-  const { stream, stats } = useVault()
+  const { stream, stats, importUploading } = useVault()
   const location = useLocation()
+  const navigate = useNavigate()
   const [collapsed, setCollapsed] = useState(() => readPreference(sidebarPreference) === 'true' || (readPreference(sidebarPreference) === null && matchMedia('(min-width: 768px) and (max-width: 1199px)').matches))
   const [drawerKey, setDrawerKey] = useState<string>()
   const [ingest, setIngest] = useState(false)
   const field = useRef<HTMLInputElement>(null)
   const drawer = drawerKey === location.key
   const alerts = stats.data?.unacknowledged_events ?? 0
+  const uploadingHere = importUploading && isImportPath(location.pathname)
+  const confirmLeaveImport = () => !uploadingHere || window.confirm('上传尚未结束。离开本地导入会中断上传，确定离开吗？')
+  function guardNavigation(event: MouseEvent<HTMLDivElement>) {
+    if (!uploadingHere || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null
+    if (!link || (link.target && link.target !== '_self') || link.hasAttribute('download') || link.origin !== window.location.origin) return
+    if (!isImportPath(link.pathname) && !confirmLeaveImport()) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+  }
   const openIngest = () => setIngest(true)
   const toggle = () => {
     savePreference(sidebarPreference, String(!collapsed))
@@ -157,6 +185,7 @@ export function AppShell() {
     }
     if (event.ctrlKey || event.metaKey || event.altKey || editing(event.target)) return
     if (key === '/') { event.preventDefault(); field.current?.focus() }
+    if (key === 'i' && !isImportPath(location.pathname)) { event.preventDefault(); void navigate('/import') }
     if (key === 'n') { event.preventDefault(); openIngest() }
     if (key === '[' && matchMedia('(min-width: 768px)').matches) { event.preventDefault(); toggle() }
   })
@@ -172,16 +201,16 @@ export function AppShell() {
   }, [location])
 
   const streamLabel = { connecting: '正在连接实时更新', connected: '实时连接正常', reconnecting: '实时连接重连中…', fallback: '已降级定时刷新' }[stream.status]
-  return <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`}>
-    <aside className="sidebar"><Navigation collapsed={collapsed} toggle={toggle} /></aside>
+  return <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`} onClickCapture={guardNavigation}>
+    <aside className="sidebar"><Navigation collapsed={collapsed} toggle={toggle} confirmLeaveImport={confirmLeaveImport} /></aside>
     {drawer && <Dialog title="导航" className="nav-drawer drawer" onClose={() => setDrawerKey(undefined)}>
-      <Navigation close={() => setDrawerKey(undefined)} />
+      <Navigation close={() => setDrawerKey(undefined)} confirmLeaveImport={confirmLeaveImport} />
     </Dialog>}
     <div className="app-workspace">
       <header className="topbar">
         <button className="button icon-button mobile-nav-button" type="button" aria-label="打开导航" aria-haspopup="dialog"
           aria-expanded={drawer} onClick={() => setDrawerKey(location.key)}><Menu size={19} /></button>
-        <GlobalSearch field={field} />
+        <GlobalSearch field={field} confirmLeaveImport={confirmLeaveImport} />
         <div className="topbar-actions">
           {stream.status === 'reconnecting' || stream.status === 'fallback'
             ? <button className="pill tone-warn stream-state" onClick={stream.reconnect} title={`${streamLabel} · 点击重连`} aria-label={`${streamLabel}，点击重连`}><i className="status-dot" /><span>{streamLabel}</span></button>

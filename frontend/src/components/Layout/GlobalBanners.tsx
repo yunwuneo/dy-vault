@@ -8,6 +8,7 @@ import { useVault } from './VaultProvider'
 
 const importPath = '/settings?action=import-cookie'
 const riskKey = 'dy_vault_non_loopback_dismissed'
+const unconfiguredKey = 'dy_vault_unconfigured_dismissed'
 type Banner = { id: string; title: string; text: string; tone: string; icon: typeof Info; actions?: ReactNode; dismiss?: () => void }
 
 export function GlobalBanners() {
@@ -15,6 +16,9 @@ export function GlobalBanners() {
   const { pathname } = useLocation()
   const [riskHidden, setRiskHidden] = useState(() => {
     try { return sessionStorage.getItem(riskKey) === 'true' } catch { return false }
+  })
+  const [unconfiguredHidden, setUnconfiguredHidden] = useState(() => {
+    try { return sessionStorage.getItem(unconfiguredKey) === 'true' } catch { return false }
   })
   const [diskHidden, setDiskHidden] = useState(false)
   const banners: Banner[] = []
@@ -44,10 +48,14 @@ export function GlobalBanners() {
         setRiskHidden(true)
       } })
   }
-  if (accounts.data && (!account || account.auth_status === 'unconfigured') && (pathname === '/' || pathname.startsWith('/collections'))) {
+  if (!unconfiguredHidden && accounts.data && (!account || account.auth_status === 'unconfigured') && (pathname === '/' || pathname.startsWith('/collections'))) {
     banners.push({ id: 'unconfigured', tone: 'progress', icon: Info, title: '尚未配置抖音账号凭据',
-      text: '导入 Cookie 后可同步点赞与收藏，或提交单链归档。',
-      actions: <Link className="button small" to={importPath}>配置账号</Link> })
+      text: '配置账号即可同步点赞与收藏，也可以直接导入本地文件。',
+      actions: <><Link className="button small" to={importPath}>配置账号</Link><Link className="button small" to="/import">本地导入</Link></>,
+      dismiss: stats.data && stats.data.total_works > 0 ? () => {
+        try { sessionStorage.setItem(unconfiguredKey, 'true') } catch { /* The in-memory dismissal still applies. */ }
+        setUnconfiguredHidden(true)
+      } : undefined })
   }
   const threshold = settings.data ? settings.data.min_free_disk_mb * 1024 ** 2 : undefined
   const disk = stats.data

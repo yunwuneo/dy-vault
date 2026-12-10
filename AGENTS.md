@@ -151,9 +151,9 @@
 - **架构与模块边界**：
   - 项目名 **`dy-vault`**，协议 **`Apache-2.0`**（见 [LICENSE](./LICENSE)），核心文档索引：[ARCHITECTURE.md](./ARCHITECTURE.md)、[docs/DATA_MODEL.md](./docs/DATA_MODEL.md)、[docs/API.md](./docs/API.md)、[ROADMAP.md](./ROADMAP.md)。
   - `backend/app/collectors/f2_adapter/` 是全仓唯一允许 `import f2` 的目录（首次延迟导入 `f2` 后须再次调用 `install_log_redaction()` 覆盖其独立 handler）；服务层仅依赖 `CollectorAdapter` 协议。
-  - 所有临时下载 `.part` 文件必须位于 `/library/.tmp/`（与 `/library/works/` 同卷），确保 `os.replace()` 原子落盘；所有磁盘读写必须校验 `aweme_id` 正则（`^[0-9]{1,32}$`）并限制在归档根目录内。
+  - 所有临时下载 `.part` 文件与上传暂存文件必须位于 `/library/.tmp/`（与 `/library/works/` 同卷），确保 `os.replace()` / `os.link()` 原子落盘；所有远端采集路径必须严格校验 `aweme_id` 正则（`^[0-9]{1,32}$`），本地离线导入归档目录读写允许双轨校验 `^(?:[0-9]{1,32}|local_[0-9a-f]{16})$` 并限制在归档根目录内（`local_*` 禁止流入任何抖音上游接口）。
 - **已确认技术栈**：
-  - 后端：**Python 3.12**（Docker 固定 `python:3.12-slim`，镜像实测 `3.12.16`；避免宿主机 Python 3.14 二进制 wheel 兼容问题）、`uv`、FastAPI + `uvicorn`（单进程 `app.main:create_app --factory --workers 1`）、SQLAlchemy 2.0 async（`aiosqlite`）、Alembic、`httpx`（`>=0.28,<0.29`）、`cryptography`、`argon2-cffi`、`ffmpeg` / `ffprobe`（镜像实测 `7.1.6`，含 `h264`/`hevc`/`vvc` 解码器）。
+  - 后端：**Python 3.12**（Docker 固定 `python:3.12-slim`，镜像实测 `3.12.16`；避免宿主机 Python 3.14 二进制 wheel 兼容问题）、`uv`、FastAPI + `uvicorn`（单进程 `app.main:create_app --factory --workers 1`）、SQLAlchemy 2.0 async（`aiosqlite`）、Alembic、`httpx`（`>=0.28,<0.29`）、`python-multipart`（流式解析本地上传）、`cryptography`、`argon2-cffi`、`ffmpeg` / `ffprobe`（镜像实测 `7.1.6`，含 `h264`/`hevc`/`vvc` 解码器）。
   - 采集默认实现：`F2DouyinAdapter`，锁定 `Johnserf-Seed/f2` 分支 `v0.0.1.8-pw3` Commit `f6be8c0ffba9a127075bbeafe4838716650b6325`（未拉入 Playwright）+ 自研响应/风控分类补丁。
   - 数据库：**SQLite 3**（镜像实测 `3.46.1`；`WAL`、`foreign_keys=ON`、`busy_timeout=5000`、`synchronous=NORMAL`、`FTS5 trigram case_sensitive 0` + `< 3` 字符转义 `LIKE` 回退）。
   - 前端：**React + TypeScript + Vite + Tailwind CSS**（Node.js 22 + `npm`），生产镜像由 FastAPI 同源静态托管。

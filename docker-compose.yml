@@ -10,7 +10,11 @@ services:
       - "./data:${DY_VAULT_DATA_DIR:-/data}"
       # .tmp/ and works/ must share this mount for atomic renames.
       - "./library:${DY_VAULT_LIBRARY_DIR:-/library}"
+      # Optional read-only source directory.
+      # - "./import:${DY_VAULT_IMPORT_DIR:-/import}:ro"
+      - ./import:/import:ro
     environment:
+      DY_VAULT_IMPORT_DIR: "${DY_VAULT_IMPORT_DIR-/import}"
       DY_VAULT_DATA_DIR: "${DY_VAULT_DATA_DIR:-/data}"
       DY_VAULT_LIBRARY_DIR: "${DY_VAULT_LIBRARY_DIR:-/library}"
       DY_VAULT_FRONTEND_DIST_DIR: "${DY_VAULT_FRONTEND_DIST_DIR:-/app/frontend/dist}"

@@ -184,7 +184,7 @@ export function MediaStage({ summary, work, index, selectSlide, zoom, setZoom, v
           {primary?.last_error && <p>{primary.last_error}</p>}
           {model && ['pending', 'downloading'].includes(model.archive_status) && <WorkProgress id={model.id} />}
           {model?.has_raw_tombstone && <button className="button stage-button" onClick={openRaw}>查看失效存根 JSON</button>}
-          {primary?.status === 'failed' && <button className="button stage-button" onClick={retry}>重试下载</button>}
+          {primary?.status === 'failed' && !(work ?? summary)?.is_local_id && <button className="button stage-button" onClick={retry}>重试下载</button>}
         </div>}
       </div>}
   </div>

@@ -162,8 +162,9 @@ async def test_local_validation_credentials_limit_and_contract(tmp_path):
         for query in ("page=1&cursor=garbage", "q=" + "word+" * 13, "sort=source_order"):
             assert (await client.get(f"{API}/works?{query}")).status_code == 422
         spec = (await client.get("/api/openapi.json")).json()
-        assert len(spec["paths"]) == 34
+        assert len(spec["paths"]) == 47
         assert {"get", "head"} <= spec["paths"][f"{API}/media/{{asset_id}}"].keys()
+        assert {"get", "delete"} <= spec["paths"][f"{API}/imports/batches/{{batch_id}}"].keys()
         assert "WorksPage" in spec["components"]["schemas"]
         assert "JobView" in spec["components"]["schemas"]
 
@@ -288,6 +289,27 @@ async def test_sse_queues_drop_progress_before_state():
     bus.publish("job.updated", {"id": 4})
     assert await subscriber.queue.get() is None
     assert bus.subscribe(first).replay[0].name == "resync.required"
+
+
+def test_import_progress_preserves_state_in_queue_and_replay():
+    bus = EventBus(capacity=2, queue_size=2)
+    subscriber = bus.subscribe()
+    bus.publish("import.updated", {"id": 1, "status": "running"})
+    cursor = f"{bus.boot_id}:{bus.seq}"
+    for index in range(200):
+        bus.import_progress(1, {"bytes_copied": index})
+        # Separate batch IDs reach the queues regardless of per-batch throttling.
+        bus.import_progress(index + 2, {"bytes_copied": index})
+    assert bus.live_import_progress[1]["bytes_copied"] == 199
+    bus.publish("import.updated", {"id": 1, "status": "succeeded"})
+    assert 1 not in bus.live_import_progress
+    assert [(event.name, event.data["status"]) for event in bus._history] == [
+        ("import.updated", "running"), ("import.updated", "succeeded"),
+    ]
+    assert [subscriber.queue.get_nowait().data["status"] for _ in range(2)] == [
+        "running", "succeeded",
+    ]
+    assert [event.data["status"] for event in bus.subscribe(cursor).replay] == ["succeeded"]
 
 
 async def test_uvicorn_shutdown_finishes_active_sse(tmp_path):

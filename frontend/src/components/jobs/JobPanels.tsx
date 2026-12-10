@@ -8,7 +8,7 @@ import { useResource } from '../../hooks/useResource'
 import { useTaskProgress } from '../../stores/downloadProgressStore'
 import { invalidate, onStream } from '../../stores/updates'
 import { formatDuration, formatRate } from '../../utils/format'
-import { accountLabels, activeJob, assetLabels, categoryLabels, downloadLabels, errorText, jobLabels, levelLabels,
+import { accountLabels, activeJob, assetLabels, eventCategoryLabels, downloadLabels, errorText, jobLabels, levelLabels,
   modeLabels, scopeLabels, statusTone, triggerLabels } from '../../utils/labels'
 import { enumParam, positiveId } from '../../utils/safety'
 import { refreshAfterJob, useVault } from '../Layout/VaultProvider'
@@ -274,7 +274,7 @@ export function JobsHistory({ params, change }: PanelProps) {
 
 export function EventsFeed({ params, change }: PanelProps) {
   const level = enumParam(params.get('level'), levelLabels)
-  const category = enumParam(params.get('category'), categoryLabels)
+  const category = enumParam(params.get('category'), eventCategoryLabels)
   const unread = params.get('unacknowledged_only') === 'true'
   const page = positiveId(params.get('event_page')) ?? 1
   const rows = useResource(`events:${level}:${category}:${unread}:${page}`,
@@ -292,7 +292,7 @@ export function EventsFeed({ params, change }: PanelProps) {
     <div className="panel-heading"><h2 id="events-title">系统事件与告警</h2>
       <div className="row wrap">
         <Filter label="级别" value={level} options={levelLabels} onChange={(value) => change({ level: value, event_page: undefined })} />
-        <Filter label="分类" value={category} options={categoryLabels} onChange={(value) => change({ category: value, event_page: undefined })} />
+        <Filter label="分类" value={category} options={eventCategoryLabels} onChange={(value) => change({ category: value, event_page: undefined })} />
         <label className="checkbox"><input type="checkbox" checked={unread}
           onChange={(event) => change({ unacknowledged_only: event.target.checked ? 'true' : undefined, event_page: undefined })} />仅看未读</label>
         <button className="button small" disabled={action.pending || !(stats.data?.unacknowledged_events || rows.data?.items.some((item) => !item.acknowledged_at))}
@@ -309,7 +309,7 @@ export function EventsFeed({ params, change }: PanelProps) {
     {!!rows.data?.items.length && <ol className="event-list">
       {rows.data.items.map((item) => <li key={item.id} className={`event-row ${!item.acknowledged_at ? `unread tone-${item.level === 'info' ? 'progress' : statusTone(item.level)}` : ''}`}>
         <div className="stack tight"><div className="row wrap"><Pill tone={item.level === 'info' ? 'neutral' : statusTone(item.level)}>{levelLabels[item.level]}</Pill>
-          <span className="muted">{categoryLabels[item.category]}</span><code className="break-text">{item.code}</code><Time value={item.created_at} /></div>
+          <span className="muted">{eventCategoryLabels[item.category]}</span><code className="break-text">{item.code}</code><Time value={item.created_at} /></div>
           <p className="break-text">{errorText(item.code, item.message)}</p>
           {(item.job_id || item.work_id) && <div className="row wrap">
             {item.job_id && <a className="pill" href="#history" onClick={(event) => {

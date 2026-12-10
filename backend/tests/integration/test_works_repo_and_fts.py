@@ -51,6 +51,25 @@ def _candidates():
     )
 
 
+@pytest.mark.parametrize("has_import_source", [0, 1])
+async def test_upstream_ingest_keeps_placeholder_with_import_provenance(archive, has_import_source):
+    db, works, _ = archive
+    identity = "123456"
+    storage_rel_dir = works.layout.compute_work_rel_dir(identity, None)
+    async with db.write_transaction() as session:
+        session.add(Work(
+            aweme_id=identity, storage_rel_dir=storage_rel_dir, is_stub=1,
+            archive_status="pending", has_import_source=has_import_source,
+        ))
+    if not has_import_source:
+        directory = works.layout.work_dir(storage_rel_dir, aweme_id=identity)
+        directory.mkdir(parents=True)
+        (directory / "import_source.json").write_text("{}", encoding="utf-8")
+
+    work = await works.upsert_work(identity, _payload(create_time=1767225600))
+    assert work.storage_rel_dir == storage_rel_dir
+
+
 async def test_deduplicated_ingest_raw_sidecars_and_offline_meta(archive):
     db, works, jobs = archive
     account = await jobs.create_account("Demo", sec_uid="example-account")

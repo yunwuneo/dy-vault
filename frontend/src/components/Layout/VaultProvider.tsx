@@ -1,12 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api, ApiError } from '../../api/client'
+import { listImportBatches } from '../../api/endpoints'
 import type { AccountView, AuthView, JobView } from '../../api/types'
 import { useAction } from '../../hooks/useAction'
 import { useEventStream } from '../../hooks/useEventStream'
 import { useResource } from '../../hooks/useResource'
 import { invalidate, onStream } from '../../stores/updates'
-import { accountLabels, activeJob, errorText } from '../../utils/labels'
+import { accountLabels, activeJob, errorText, importWorking } from '../../utils/labels'
 
 function useVaultData(onExpired: () => void) {
   const accounts = useResource('accounts', api.accounts, 'accounts')
@@ -21,6 +22,11 @@ function useVaultData(onExpired: () => void) {
   }, 'jobs')
   const downloadCount = useResource('active-downloads', async (signal) =>
     (await api.downloads({ status: ['queued', 'running'], page_size: 1 }, signal)).total, 'downloads')
+  const importBatches = useResource('recent-import-status', (signal) => listImportBatches({ page_size: 100 }, signal), 'imports')
+  const [importUploading, setImportUploading] = useState(false)
+  const activeImportStatus = importUploading ? 'uploading'
+    : importBatches.data?.items.find(({ status }) => importWorking(status))?.status
+      ?? importBatches.data?.items.find(({ status }) => status === 'preview_ready')?.status
   const stream = useEventStream(true, onExpired)
   const [probeUntil, setProbeUntil] = useState(0)
   const probeAction = useAction()
@@ -74,8 +80,8 @@ function useVaultData(onExpired: () => void) {
   })
   const listJob = jobs.data?.find((job) => !['manual_url', 'retry_downloads'].includes(job.scope))
   const currentJob = jobs.data?.find((job) => job.status === 'running') ?? jobs.data?.[0]
-  return { account, accounts, stats, settings, collections, jobs, listJob, currentJob, downloadCount, stream,
-    notice, notify, updateJob, updateAccount, probe, probePending: probeAction.pending, probeUntil }
+  return { account, accounts, stats, settings, collections, jobs, listJob, currentJob, downloadCount, activeImportStatus, stream,
+    importUploading, setImportUploading, notice, notify, updateJob, updateAccount, probe, probePending: probeAction.pending, probeUntil }
 }
 
 type Vault = ReturnType<typeof useVaultData> & { auth: AuthView; version?: string; logout: () => Promise<void> }

@@ -9,10 +9,11 @@ from app.storage.layout import LibraryLayout
 
 
 def _raw_path(layout: LibraryLayout, work: Work, variant: str):
-    if variant not in {"initial", "latest", "tombstone"}:
+    if variant not in {"initial", "latest", "tombstone", "import_source"}:
         raise ValueError("Unsupported raw JSON variant")
     directory = layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
-    return layout.work_file(directory / f"raw_{variant}.json")
+    name = "import_source.json" if variant == "import_source" else f"raw_{variant}.json"
+    return layout.work_file(directory / name)
 
 
 async def has_tombstones(layout: LibraryLayout, works: list[Work]) -> set[int]:
@@ -32,6 +33,8 @@ async def has_tombstones(layout: LibraryLayout, works: list[Work]) -> set[int]:
 async def read_raw(layout: LibraryLayout, work: Work, variant: str) -> dict:
     def read() -> dict:
         path = _raw_path(layout, work, variant)
+        if variant == "import_source" and not work.has_import_source:
+            raise FileNotFoundError
         if variant in {"initial", "latest"} and not getattr(work, f"has_raw_{variant}"):
             raise FileNotFoundError
         with open(

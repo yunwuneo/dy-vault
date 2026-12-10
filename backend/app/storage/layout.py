@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 
 _AWEME_ID = re.compile(r"[0-9]{1,32}")
+_LOCAL_ID = re.compile(r"local_[0-9a-f]{16}")
+_IMPORT_BLOB = re.compile(r"[0-9]{6}_[0-9a-f]{12}\.blob")
 _BUCKET = re.compile(r"(?:[0-9]{4}-(?:0[1-9]|1[0-2]))|unknown")
 _EXTENSIONS = {
     "video/mp4": ".mp4",
@@ -31,6 +33,20 @@ def validate_aweme_id(aweme_id: str) -> str:
     if not isinstance(aweme_id, str) or _AWEME_ID.fullmatch(aweme_id) is None:
         raise ValueError("Invalid aweme_id")
     return aweme_id
+
+
+def is_local_work_id(value: str) -> bool:
+    return isinstance(value, str) and _LOCAL_ID.fullmatch(value) is not None
+
+
+def validate_archive_work_id(value: str) -> str:
+    return value if is_local_work_id(value) else validate_aweme_id(value)
+
+
+def validate_import_blob_name(value: str) -> str:
+    if not _IMPORT_BLOB.fullmatch(value):
+        raise ValueError("Invalid import blob name")
+    return value
 
 
 def media_extension(content_type: str, header: bytes) -> str:
@@ -92,6 +108,15 @@ class LibraryLayout:
         return self._unalias(".tmp")
 
     @property
+    def import_tmp_dir(self) -> Path:
+        return self._unalias(Path(".tmp/imports"))
+
+    def import_batch_dir(self, batch_id: int) -> Path:
+        if type(batch_id) is not int or not 1 <= batch_id < 2**63:
+            raise ValueError("Invalid import batch ID")
+        return self._unalias(Path(".tmp/imports") / str(batch_id))
+
+    @property
     def works_root(self) -> Path:
         return self._unalias("works")
 
@@ -106,7 +131,7 @@ class LibraryLayout:
                 else published_at.astimezone(UTC)
             )
             bucket = f"{utc.year:04d}-{utc.month:02d}"
-        return f"works/{bucket}/{validate_aweme_id(aweme_id)}"
+        return f"works/{bucket}/{validate_archive_work_id(aweme_id)}"
 
     def resolve_safe_path(self, rel_path: str | Path) -> Path:
         raw = str(rel_path)
@@ -140,7 +165,7 @@ class LibraryLayout:
             len(parts) != 3
             or parts[0] != "works"
             or not _BUCKET.fullmatch(parts[1])
-            or parts[2] != validate_aweme_id(aweme_id)
+            or parts[2] != validate_archive_work_id(aweme_id)
         ):
             raise ValueError("Invalid work directory")
         return self._unalias(relative)

@@ -25,6 +25,7 @@ from app.db.models import (
     ChangeLog,
     Collection,
     CollectionItem,
+    DownloadTask,
     MediaAsset,
     SyncJob,
     Work,
@@ -47,7 +48,13 @@ from app.storage.exporter import (
     write_raw_latest,
     write_raw_tombstone,
 )
-from app.storage.layout import LibraryLayout, asset_filename, media_extension, validate_aweme_id
+from app.storage.layout import (
+    LibraryLayout,
+    asset_filename,
+    media_extension,
+    validate_archive_work_id,
+    validate_aweme_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -226,10 +233,14 @@ class WorksRepository:
     def __init__(self, db: DatabaseManager, layout: LibraryLayout) -> None:
         self.db = db
         self.layout = layout
+        self._work_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._ingest_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
+    def work_lock(self, aweme_id: str) -> asyncio.Lock:
+        return self._work_locks.setdefault(validate_archive_work_id(aweme_id), asyncio.Lock())
+
     def ingest_lock(self, aweme_id: str) -> asyncio.Lock:
-        validate_aweme_id(aweme_id)
+        validate_archive_work_id(aweme_id)
         return self._ingest_locks.setdefault(aweme_id, asyncio.Lock())
 
     @staticmethod
@@ -237,7 +248,7 @@ class WorksRepository:
         return (
             bool(work.is_stub)
             and work.archive_status == "pending"
-            and not (work.has_raw_initial or work.has_raw_latest)
+            and not (work.has_raw_initial or work.has_raw_latest or work.has_import_source)
         )
 
     @asynccontextmanager
@@ -434,14 +445,16 @@ class WorksRepository:
         if ready_asset is not None:
             return False
 
-        def has_raw_files() -> bool:
+        def has_archive_sidecars() -> bool:
             directory = self.layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
             return any(
-                (directory / f"raw_{variant}.json").exists(follow_symlinks=False)
-                for variant in ("initial", "latest", "tombstone")
+                (directory / name).exists(follow_symlinks=False)
+                for name in (
+                    "raw_initial.json", "raw_latest.json", "raw_tombstone.json", "import_source.json"
+                )
             )
 
-        return not await run_file_io(has_raw_files)
+        return not await run_file_io(has_archive_sidecars)
 
     @staticmethod
     def _complete_candidates(
@@ -654,9 +667,140 @@ class WorksRepository:
         if job_id is not None:
             row.last_seen_job_id = job_id
 
+    @staticmethod
+    def import_metadata(work: Work | None, metadata: Mapping[str, Any]) -> dict[str, Any]:
+        fields = _normalize_metadata({key: value for key, value in metadata.items()
+                                      if key in _METADATA_FIELDS})
+        if work is None:
+            return fields
+        return {
+            key: value for key, value in fields.items()
+            if getattr(work, key) in (None, "")
+            or key == "hashtags_json" and work.hashtags_json == "[]"
+            or key in {"image_count", "live_photo_count"} and value and not getattr(work, key)
+            or key == "is_h265" and value and work.primary_codec is None and not work.is_h265
+        }
+
+    @staticmethod
+    async def attach_import_relation(session: AsyncSession, work_id: int, now: str) -> bool:
+        relation = await session.scalar(select(WorkRelation).where(
+            WorkRelation.work_id == work_id, WorkRelation.account_id.is_(None),
+            WorkRelation.source_type == "local_import",
+        ))
+        if relation is not None and relation.state == "present":
+            return False
+        restored = relation is not None
+        if relation is None:
+            relation = WorkRelation(work_id=work_id, source_type="local_import", first_seen_at=now)
+            session.add(relation)
+        WorksRepository._seen(relation, now, None)
+        await session.flush()
+        record_change(session, "work_relation", relation.id, "state_changed" if restored else "upsert", now)
+        return True
+
+    async def import_work(
+        self, session: AsyncSession, affected: set[int], *, aweme_id: str, storage_rel_dir: str,
+        work_type: str, metadata: Mapping[str, Any],
+        prepared: dict[tuple[str, int], dict[str, Any]],
+        historical: Iterable[tuple[str, int]], has_raw_initial: bool, raw_latest_sha: str | None,
+        has_import_source: bool,
+    ) -> tuple[Work, bool, list[DownloadTask], list[str]]:
+        """Commit the prepared import while the caller holds both per-work locks."""
+        validate_archive_work_id(aweme_id)
+        self.layout.work_dir(storage_rel_dir, aweme_id=aweme_id)
+        now = utc_now()
+        work = await session.scalar(select(Work).where(
+            Work.platform == "douyin", Work.aweme_id == aweme_id,
+        ))
+        created = work is None
+        fields = self.import_metadata(work, metadata)
+        if created:
+            work = Work(
+                aweme_id=aweme_id, work_type=work_type, storage_rel_dir=storage_rel_dir,
+                first_seen_at=now, last_seen_at=now,
+            )
+            session.add(work)
+            await session.flush()
+        elif work.storage_rel_dir != storage_rel_dir:
+            raise ValueError("Import archive directory changed during preparation")
+        if work.work_type == "unknown" or (work.work_type, work_type) == ("image_album", "live_album"):
+            work.work_type = work_type
+        for key, value in fields.items():
+            setattr(work, key, value)
+        if has_raw_initial:
+            work.has_raw_initial = 1
+        if raw_latest_sha is not None and not work.has_raw_latest:
+            work.has_raw_latest = 1
+            work.raw_latest_sha256 = raw_latest_sha
+        if has_import_source:
+            work.has_import_source = 1
+
+        assets = {(row.role, row.sort_order): row for row in await session.scalars(
+            select(MediaAsset).where(MediaAsset.work_id == work.id)
+        )}
+        expected = set(historical) | prepared.keys()
+        if work.work_type in _REQUIRED_ROLES:
+            expected.add(("cover_origin", 0))
+        if work.work_type == "video":
+            expected.add(("video_primary", 0))
+        elif work.work_type in {"image_album", "live_album"}:
+            expected.update(("image_slide", order) for order in range(1, max(work.image_count, 1) + 1))
+            expected.update(
+                ("image_slide", order)
+                for role, order in expected | assets.keys()
+                if role == "live_photo_video"
+            )
+        canceled = []
+        warnings = []
+        for role, order in sorted(expected):
+            key = (role, order)
+            asset = assets.get(key)
+            values = prepared.get(key)
+            if asset is not None:
+                if asset.status == "downloading" and values is not None:
+                    warnings.append("ASSET_DOWNLOADING")
+                if values is None or asset.status in {"ready", "downloading"}:
+                    continue
+            else:
+                asset = MediaAsset(work_id=work.id, role=role, sort_order=order)
+                session.add(asset)
+                await session.flush()
+            if values is not None:
+                for field, value in values.items():
+                    setattr(asset, field, int(bool(value)) if field == "is_h265" else value)
+                asset.last_error = None
+                for task in await session.scalars(select(DownloadTask).where(
+                    DownloadTask.asset_id == asset.id, DownloadTask.status == "queued",
+                )):
+                    task.status = "canceled"
+                    task.last_error = "Fulfilled by local import"
+                    task.updated_at = task.finished_at = now
+                    canceled.append(task)
+            asset.status = "ready" if values is not None else "unavailable"
+            asset.candidate_urls_json = "[]"
+            asset.required_headers_json = "{}"
+            asset.updated_at = now
+
+        if any(role in {"video_primary", "image_slide", "audio_bgm"} for role, _ in prepared):
+            work.is_stub = 0
+        await session.flush()
+        await self.recalculate_archive(session, work, now)
+        if work.work_type == "unknown" and any(role == "audio_bgm" for role, _ in prepared):
+            work.archive_status = "archived"
+            work.archived_at = work.archived_at or now
+        work.updated_at = now
+        await self.attach_import_relation(session, work.id, now)
+        if created or has_raw_initial and not await session.scalar(
+            select(WorkSnapshot.id).where(WorkSnapshot.work_id == work.id, WorkSnapshot.reason == "initial")
+        ):
+            _snapshot(session, work, "initial", now, raw_latest_sha)
+        record_change(session, "work", work.id, "upsert", now)
+        affected.add(work.id)
+        return work, created, canceled, warnings
+
     async def upsert_work_relation(
         self,
-        account_id: int,
+        account_id: int | None,
         work_id: int,
         source_type: str,
         *,
@@ -667,6 +811,7 @@ class WorksRepository:
     ) -> WorkRelation:
         if (
             source_type not in SOURCE_TYPES
+            or (source_type == "local_import") != (account_id is None)
             or source_input_url is not None
             and source_type != "manual_url"
         ):
@@ -683,7 +828,8 @@ class WorksRepository:
                     raise ValueError("Manual source URL must identify the archived work")
                 source_input_url = resolved[1]
             filters = (
-                WorkRelation.account_id == account_id,
+                WorkRelation.account_id.is_(None) if account_id is None
+                else WorkRelation.account_id == account_id,
                 WorkRelation.source_type == source_type,
             )
             relation = await session.scalar(
@@ -997,7 +1143,7 @@ class WorksRepository:
             return set()
         direct = select(WorkRelation.id).where(
             WorkRelation.work_id == Work.id,
-            WorkRelation.source_type != "manual_url",
+            WorkRelation.source_type.in_(("like", "bookmark")),
         )
         any_collection = select(CollectionItem.id).where(CollectionItem.work_id == Work.id)
         present_collection = (

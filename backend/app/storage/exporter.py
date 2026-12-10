@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from app.security.redaction import redact_mapping
 from app.storage.atomic import AtomicWriteResult, write_bytes
 from app.storage.layout import LibraryLayout
 
@@ -131,14 +133,22 @@ def write_raw_initial_once(
     return True, result.sha256
 
 
-def _write_json(work_dir: Path, name: str, payload: Mapping[str, Any]) -> str:
+def _write_json(
+    work_dir: Path, name: str, payload: Mapping[str, Any], *, replace: bool = True,
+    max_bytes: int | None = None,
+) -> str:
     layout = LibraryLayout.from_work_dir(work_dir)
-    _, result = write_bytes(
-        work_dir.absolute() / f"{name}.json",
-        layout.tmp_dir,
-        _json_bytes(payload),
-        prefix=name,
-    )
+    path = layout.work_file(work_dir.absolute() / f"{name}.json")
+    if not replace and path.is_file():
+        with path.open("rb") as file:
+            return hashlib.file_digest(file, "sha256").hexdigest()
+    data = _json_bytes(payload)
+    if max_bytes is not None and len(data) > max_bytes:
+        raise ValueError("Import source JSON exceeds its size limit")
+    created, result = write_bytes(path, layout.tmp_dir, data, prefix=name, replace=replace)
+    if not created:
+        with path.open("rb") as file:
+            return hashlib.file_digest(file, "sha256").hexdigest()
     return result.sha256
 
 
@@ -156,6 +166,41 @@ def write_raw_latest(
 
 def write_raw_tombstone(work_dir: Path, payload: Mapping[str, Any]) -> str:
     return _write_json(work_dir, "raw_tombstone", payload)
+
+
+def write_raw_latest_once(
+    work_dir: Path, payload: Mapping[str, Any], *,
+    availability: str | None = None, work_type: str | None = None,
+) -> str:
+    if not is_valid_full_payload(payload, availability=availability, work_type=work_type):
+        raise ValueError("Cannot publish raw_latest.json without a full active payload")
+    return _write_json(work_dir, "raw_latest", payload, replace=False)
+
+
+def write_raw_tombstone_once(work_dir: Path, payload: Mapping[str, Any]) -> str:
+    return _write_json(work_dir, "raw_tombstone", payload, replace=False)
+
+
+_ABSOLUTE_PATH = re.compile(
+    r"""(?<![^\s"'(=,;])(?:[A-Za-z]:[\\/]|[\\/]{1,2})(?=[^\s/\\])[^\s<>"']+"""
+)
+
+
+def _without_absolute_paths(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {_without_absolute_paths(key): _without_absolute_paths(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_without_absolute_paths(item) for item in value]
+    if isinstance(value, str):
+        return _ABSOLUTE_PATH.sub("[REDACTED]", value)
+    return value
+
+
+def write_import_source_once(work_dir: Path, payload: Mapping[str, Any]) -> str:
+    return _write_json(
+        work_dir, "import_source", _without_absolute_paths(redact_mapping(payload)),
+        replace=False, max_bytes=2 * 1024 * 1024,
+    )
 
 
 def _require_fields(value: Any, fields: set[str] | frozenset[str]) -> None:
@@ -180,7 +225,10 @@ def _validate_meta(work_dir: Path, payload: Mapping[str, Any]) -> LibraryLayout:
         raise ValueError("Expected hashtag names in meta.json")
     for relation in payload["relations"]:
         _require_fields(relation, _RELATION_FIELDS)
-        _require_fields(relation["account"], _ACCOUNT_FIELDS)
+        if (relation["account"] is None) != (relation.get("source_type") == "local_import"):
+            raise ValueError("Invalid account scope in meta.json")
+        if relation["account"] is not None:
+            _require_fields(relation["account"], _ACCOUNT_FIELDS)
         if "collection" in relation:
             _require_fields(relation["collection"], _COLLECTION_FIELDS)
         elif "source_type" not in relation:

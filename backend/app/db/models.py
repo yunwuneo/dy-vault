@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Text, UniqueConstraint, text
+from sqlalchemy import REAL, CheckConstraint, ForeignKey, Index, Text, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 WORK_TYPES = ("video", "image_album", "live_album", "unknown")
@@ -16,7 +16,7 @@ AVAILABILITIES = (
     "unknown",
 )
 ARCHIVE_STATUSES = ("pending", "downloading", "archived", "partial", "metadata_only", "failed")
-SOURCE_TYPES = ("like", "bookmark", "manual_url")
+SOURCE_TYPES = ("like", "bookmark", "manual_url", "local_import")
 RELATION_STATES = ("present", "removed_from_source")
 ASSET_ROLES = (
     "video_primary",
@@ -120,6 +120,7 @@ class Work(RowId, Base):
         Index("idx_works_disappeared_at", text("disappeared_at DESC"), text("id DESC")),
         Index("idx_works_total_size_bytes", text("total_size_bytes DESC"), text("id DESC")),
         choices("work_type", WORK_TYPES),
+        CheckConstraint("has_import_source IN (0, 1)", name="ck_works_has_import_source"),
         choices("availability", AVAILABILITIES),
         choices("archive_status", ARCHIVE_STATUSES),
         {"sqlite_autoincrement": True},
@@ -161,6 +162,7 @@ class Work(RowId, Base):
     published_at_unix: Mapped[int | None]
     share_url: Mapped[str | None]
     storage_rel_dir: Mapped[str]
+    has_import_source: Mapped[int] = mapped_column(server_default="0")
     has_raw_initial: Mapped[int] = mapped_column(server_default="0")
     has_raw_latest: Mapped[int] = mapped_column(server_default="0")
     raw_latest_sha256: Mapped[str | None]
@@ -186,7 +188,24 @@ class SourceObservation:
 class WorkRelation(RowId, SourceObservation, Base):
     __tablename__ = "work_relations"
     __table_args__ = (
-        UniqueConstraint("account_id", "work_id", "source_type"),
+        Index(
+            "uq_work_relations_account_source", "account_id", "work_id", "source_type",
+            unique=True, sqlite_where=text("account_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_work_relations_global_source", "work_id", "source_type",
+            unique=True, sqlite_where=text("account_id IS NULL"),
+        ),
+        Index(
+            "idx_work_relations_local_feed", "source_type", "state",
+            text("first_seen_at DESC"), text("work_id DESC"),
+            sqlite_where=text("account_id IS NULL"),
+        ),
+        CheckConstraint(
+            "(source_type = 'local_import' AND account_id IS NULL) OR "
+            "(source_type != 'local_import' AND account_id IS NOT NULL)",
+            name="ck_work_relations_account_scope",
+        ),
         Index(
             "idx_work_relations_feed",
             "account_id",
@@ -208,7 +227,7 @@ class WorkRelation(RowId, SourceObservation, Base):
         {"sqlite_autoincrement": True},
     )
 
-    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
     work_id: Mapped[int] = mapped_column(ForeignKey("works.id", ondelete="RESTRICT"))
     source_type: Mapped[str]
     sort_position: Mapped[int | None]
@@ -258,6 +277,10 @@ class MediaAsset(RowId, Base):
     __table_args__ = (
         UniqueConstraint("work_id", "role", "sort_order"),
         Index("idx_media_assets_status", "status", "work_id"),
+        Index(
+            "idx_media_assets_ready_sha256", "sha256",
+            sqlite_where=text("status = 'ready' AND sha256 IS NOT NULL"),
+        ),
         choices("role", ASSET_ROLES),
         choices("status", ASSET_STATUSES),
         CheckConstraint(
@@ -418,7 +441,7 @@ class SystemEvent(RowId, Base):
             sqlite_where=text("acknowledged_at IS NULL AND level IN ('warning', 'error')"),
         ),
         choices("level", ("info", "warning", "error")),
-        choices("category", ("auth", "verification", "sync", "download", "availability", "system")),
+        choices("category", ("auth", "verification", "sync", "download", "availability", "system", "import")),
         {"sqlite_autoincrement": True},
     )
 
@@ -480,3 +503,146 @@ class ChangeLog(Base):
     entity_id: Mapped[int]
     op: Mapped[str]
     changed_at: Mapped[str] = mapped_column(default=utc_now)
+
+
+IMPORT_MODES = ("upload", "directory")
+IMPORT_BATCH_STATUSES = (
+    "uploading", "scanning", "preview_ready", "queued", "running", "succeeded",
+    "partial_succeeded", "failed", "canceled", "expired",
+)
+IMPORT_FORMATS = (
+    "dy_vault", "douyin_raw", "ytdlp_info", "flat_json", "nfo_xml",
+    "sidecar_txt", "pure_media", "unknown",
+)
+IMPORT_MATCH_STATUSES = ("new", "merge_missing", "duplicate_skip", "conflict", "error")
+IMPORT_COMMIT_STATUSES = ("pending", "running", "imported", "merged", "skipped", "failed", "canceled")
+
+
+class ImportBatch(RowId, Base):
+    __tablename__ = "import_batches"
+    __table_args__ = (
+        CheckConstraint(f"mode IN {IMPORT_MODES!r}", name="ck_import_batches_mode"),
+        CheckConstraint(f"status IN {IMPORT_BATCH_STATUSES!r}", name="ck_import_batches_status"),
+        CheckConstraint(
+            "(mode = 'directory' AND source_subpath IS NOT NULL AND staging_rel_dir IS NULL) OR "
+            "(mode = 'upload' AND source_subpath IS NULL)",
+            name="ck_import_batches_mode_path",
+        ),
+        CheckConstraint("preview_truncated IN (0, 1)", name="ck_import_batches_truncated"),
+        CheckConstraint("recursive IN (0, 1)", name="ck_import_batches_recursive"),
+        Index("idx_import_batches_status_created", "status", text("created_at DESC")),
+        Index("idx_import_batches_expires", "expires_at", sqlite_where=text("expires_at IS NOT NULL")),
+        Index("uq_import_batches_active_scan", text("(1)"), unique=True,
+              sqlite_where=text("status = 'scanning'")),
+        Index("uq_import_batches_active_commit", text("(1)"), unique=True,
+              sqlite_where=text(ACTIVE_JOBS_SQL)),
+        {"sqlite_autoincrement": True},
+    )
+
+    mode: Mapped[str]
+    status: Mapped[str] = mapped_column(server_default="uploading")
+    source_subpath: Mapped[str | None]
+    recursive: Mapped[int] = mapped_column(server_default="1")
+    note: Mapped[str | None]
+    staging_rel_dir: Mapped[str | None]
+    uploaded_files: Mapped[int] = mapped_column(server_default="0")
+    uploaded_bytes: Mapped[int] = mapped_column(server_default="0")
+    scanned_entries: Mapped[int] = mapped_column(server_default="0")
+    scanned_files: Mapped[int] = mapped_column(server_default="0")
+    ignored_files: Mapped[int] = mapped_column(server_default="0")
+    preview_truncated: Mapped[int] = mapped_column(server_default="0")
+    truncation_reason: Mapped[str | None]
+    items_total: Mapped[int] = mapped_column(server_default="0")
+    items_new: Mapped[int] = mapped_column(server_default="0")
+    items_merge: Mapped[int] = mapped_column(server_default="0")
+    items_duplicate: Mapped[int] = mapped_column(server_default="0")
+    items_conflict: Mapped[int] = mapped_column(server_default="0")
+    items_error: Mapped[int] = mapped_column(server_default="0")
+    items_selected: Mapped[int] = mapped_column(server_default="0")
+    items_processed: Mapped[int] = mapped_column(server_default="0")
+    items_imported: Mapped[int] = mapped_column(server_default="0")
+    items_merged: Mapped[int] = mapped_column(server_default="0")
+    items_skipped: Mapped[int] = mapped_column(server_default="0")
+    items_failed: Mapped[int] = mapped_column(server_default="0")
+    bytes_total: Mapped[int] = mapped_column(server_default="0")
+    bytes_copied: Mapped[int] = mapped_column(server_default="0")
+    current_stage: Mapped[str | None]
+    current_label: Mapped[str | None]
+    error_code: Mapped[str | None]
+    error_message: Mapped[str | None]
+    warnings_json: Mapped[str] = mapped_column(server_default="[]")
+    expires_at: Mapped[str | None]
+    started_at: Mapped[str | None]
+    finished_at: Mapped[str | None]
+    created_at: Mapped[str] = mapped_column(default=utc_now)
+    updated_at: Mapped[str] = mapped_column(default=utc_now)
+
+
+class ImportStagingFile(RowId, Base):
+    __tablename__ = "import_staging_files"
+    __table_args__ = (
+        UniqueConstraint("batch_id", "blob_name"),
+        UniqueConstraint("batch_id", "rel_path"),
+        CheckConstraint("file_size_bytes >= 0", name="ck_import_staging_files_size"),
+        {"sqlite_autoincrement": True},
+    )
+
+    batch_id: Mapped[int] = mapped_column(ForeignKey("import_batches.id", ondelete="CASCADE"))
+    blob_name: Mapped[str]
+    rel_path: Mapped[str]
+    file_size_bytes: Mapped[int]
+    last_modified_ms: Mapped[int | None]
+    created_at: Mapped[str] = mapped_column(default=utc_now)
+
+
+class ImportItem(RowId, Base):
+    __tablename__ = "import_items"
+    __table_args__ = (
+        choices("detected_format", IMPORT_FORMATS),
+        choices("work_type", WORK_TYPES),
+        choices("match_status", IMPORT_MATCH_STATUSES),
+        choices("commit_status", IMPORT_COMMIT_STATUSES),
+        CheckConstraint("is_local_id IN (0, 1)", name="ck_import_items_local_id"),
+        CheckConstraint("confidence BETWEEN 0.0 AND 1.0", name="ck_import_items_confidence"),
+        CheckConstraint("selected IN (0, 1)", name="ck_import_items_selected"),
+        CheckConstraint(
+            "selected = 0 OR match_status NOT IN ('conflict', 'error')",
+            name="ck_import_items_selectable",
+        ),
+        Index("idx_import_items_batch_order", "batch_id", "id"),
+        Index("idx_import_items_batch_match", "batch_id", "match_status", "id"),
+        Index("idx_import_items_batch_commit", "batch_id", "selected", "commit_status", "id"),
+        Index("idx_import_items_batch_aweme", "batch_id", "effective_aweme_id",
+              sqlite_where=text("effective_aweme_id IS NOT NULL")),
+        {"sqlite_autoincrement": True},
+    )
+
+    batch_id: Mapped[int] = mapped_column(ForeignKey("import_batches.id", ondelete="CASCADE"))
+    group_key: Mapped[str]
+    detected_aweme_id: Mapped[str | None]
+    effective_aweme_id: Mapped[str | None]
+    id_source: Mapped[str | None]
+    is_local_id: Mapped[int] = mapped_column(server_default="0")
+    detected_format: Mapped[str]
+    confidence: Mapped[float] = mapped_column(REAL, server_default="0.0")
+    work_type: Mapped[str] = mapped_column(server_default="unknown")
+    match_status: Mapped[str]
+    match_reason: Mapped[str | None]
+    matched_work_id: Mapped[int | None] = mapped_column(ForeignKey("works.id", ondelete="SET NULL"))
+    selected: Mapped[int] = mapped_column(server_default="0")
+    commit_status: Mapped[str] = mapped_column(server_default="pending")
+    committed_work_id: Mapped[int | None] = mapped_column(ForeignKey("works.id", ondelete="SET NULL"))
+    display_title: Mapped[str] = mapped_column(server_default="")
+    author_nickname: Mapped[str] = mapped_column(server_default="")
+    published_at: Mapped[str | None]
+    total_source_bytes: Mapped[int] = mapped_column(server_default="0")
+    primary_sha256: Mapped[str | None]
+    parsed_metadata_json: Mapped[str] = mapped_column(server_default="{}")
+    overrides_json: Mapped[str | None]
+    files_json: Mapped[str] = mapped_column(server_default="[]")
+    diff_json: Mapped[str] = mapped_column(server_default="{}")
+    warnings_json: Mapped[str] = mapped_column(server_default="[]")
+    error_code: Mapped[str | None]
+    error_message: Mapped[str | None]
+    created_at: Mapped[str] = mapped_column(default=utc_now)
+    updated_at: Mapped[str] = mapped_column(default=utc_now)

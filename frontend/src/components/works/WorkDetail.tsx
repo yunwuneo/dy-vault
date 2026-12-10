@@ -2,7 +2,7 @@ import { ArrowDown, ArrowLeft, ArrowUp, X } from 'lucide-react'
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../../api/client'
-import type { WorkSummary } from '../../api/types'
+import type { RawVariant, WorkSummary } from '../../api/types'
 import { useAction } from '../../hooks/useAction'
 import { useResource } from '../../hooks/useResource'
 import { invalidate } from '../../stores/updates'
@@ -26,7 +26,7 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
   const work = data.data
   const action = useAction()
   const [tab, setTab] = useState<Tab>('overview')
-  const [preferredRaw, setPreferredRaw] = useState<'tombstone'>()
+  const [preferredRaw, setPreferredRaw] = useState<RawVariant>()
   const [index, setIndex] = useState(0)
   const [zoom, setZoom] = useState(false)
   const video = useRef<HTMLVideoElement>(null)
@@ -84,6 +84,7 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
     return () => window.removeEventListener('keydown', callback)
   }, [])
   function retry() {
+    if ((work ?? summary)?.is_local_id) return
     void action.run(async () => {
       const job = await api.retryWork(workId)
       updateJob(job)
@@ -92,9 +93,13 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
       notify(`重试任务 #${job.id} 已入队`)
     })
   }
+  function openRaw(variant: RawVariant) {
+    setPreferredRaw(variant)
+    setTab('raw')
+  }
   const content = <div ref={frame} className="detail-frame">
     <MediaStage summary={summary} work={work} index={validIndex} selectSlide={selectSlide} zoom={zoom} setZoom={setZoom}
-      video={video} audio={audio} retry={retry} openRaw={() => { setPreferredRaw('tombstone'); setTab('raw') }} />
+      video={video} audio={audio} retry={retry} openRaw={() => openRaw('tombstone')} />
     <div className="inspector">
       <header className="inspector-header" id={heading}>
         <div className="row">
@@ -123,11 +128,11 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
           <div className="skeleton skeleton-line" /><div className="skeleton skeleton-line short" />
         </div>}
         {work && <>
-          {tab === 'overview' && <Overview work={work} retry={retry} retrying={action.pending} error={action.error} />}
+          {tab === 'overview' && <Overview work={work} retry={retry} retrying={action.pending} error={action.error} openImportRaw={() => openRaw('import_source')} />}
           {tab === 'technical' && <>
             <ErrorNotice error={action.error} /><Technical work={work} retry={retry} retrying={action.pending} />
           </>}
-          <RawJson key={preferredRaw ? 'tombstone' : 'default'} work={work} active={tab === 'raw'} preferred={preferredRaw} />
+          <RawJson key={preferredRaw ?? 'default'} work={work} active={tab === 'raw'} preferred={preferredRaw} />
         </>}
       </div>
     </div>

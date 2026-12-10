@@ -3,6 +3,7 @@
 !.env.example
 data/
 library/
+import/
 *.db
 *.db-*
 *.sqlite*

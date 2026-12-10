@@ -1,6 +1,6 @@
 export type AuthMode = 'local' | 'password'
 export type AccountStatus = 'active' | 'unconfigured' | 'session_expired' | 'verification_required' | 'paused_manual' | 'error'
-export type Source = 'like' | 'bookmark' | 'manual_url'
+export type Source = 'like' | 'bookmark' | 'manual_url' | 'local_import'
 export type WorkType = 'video' | 'image_album' | 'live_album' | 'unknown'
 export type Availability = 'active' | 'missing_from_source' | 'deleted_upstream' | 'private_upstream' | 'story_25_filtered' | 'restricted_upstream' | 'unknown'
 export type ArchiveStatus = 'archived' | 'pending' | 'downloading' | 'partial' | 'metadata_only' | 'failed'
@@ -11,10 +11,10 @@ export type JobScope = 'all' | 'like' | 'bookmark' | 'collections' | 'single_col
 export type JobStatus = 'queued' | 'running' | 'paused_auth' | 'paused_verification' | 'succeeded' | 'partial_succeeded' | 'failed' | 'canceled'
 export type DownloadStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'url_expired' | 'canceled'
 export type EventLevel = 'info' | 'warning' | 'error'
-export type EventCategory = 'auth' | 'verification' | 'sync' | 'download' | 'availability' | 'system'
+export type EventCategory = 'auth' | 'verification' | 'sync' | 'download' | 'availability' | 'system' | 'import'
 export type SyncScope = 'like' | 'bookmark' | 'collections'
 export type Sort = 'first_seen_desc' | 'published_desc' | 'published_asc' | 'disappeared_desc' | 'size_desc' | 'source_order'
-export type RawVariant = 'initial' | 'latest' | 'tombstone'
+export type RawVariant = 'initial' | 'latest' | 'tombstone' | 'import_source'
 export type CookieFormat = 'auto' | 'header' | 'cookie_editor_json' | 'storage_state_json' | 'netscape_txt'
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 export type JsonObject = { [key: string]: Json }
@@ -180,6 +180,8 @@ export interface WorkSummary {
   availability: Availability
   archive_status: ArchiveStatus
   is_stub: boolean
+  is_local_id: boolean
+  has_import_source: boolean
   desc_text: string
   hashtags: string[]
   author_sec_uid: string | null
@@ -221,7 +223,7 @@ interface RelatedWork {
   removed_at: string | null
 }
 export interface WorkRelationView extends RelatedWork {
-  account_id: number
+  account_id: number | null
   source_type: Source
   source_input_url: string | null
 }
@@ -342,6 +344,191 @@ export interface StreamEvents {
   'work.archived': { id: number; work_id: number; aweme_id: string; archive_status: ArchiveStatus }
   'account.status_changed': Pick<AccountView, 'id' | 'auth_status' | 'auth_status_reason'> & { account_id: number }
   'event.created': EventView
+  'import.updated': ImportBatchView
+  'import.progress': ImportProgressEvent
   'resync.required': Record<string, never>
 }
 export type StreamEvent = { [K in keyof StreamEvents]: { name: K; data: StreamEvents[K] } }[keyof StreamEvents]
+
+export type ImportMode = 'upload' | 'directory'
+export type ImportBatchStatus = 'uploading' | 'scanning' | 'preview_ready' | 'queued' | 'running' | 'succeeded'
+  | 'partial_succeeded' | 'failed' | 'canceled' | 'expired'
+export type ImportFormat = 'dy_vault' | 'douyin_raw' | 'ytdlp_info' | 'flat_json' | 'nfo_xml' | 'sidecar_txt' | 'pure_media' | 'unknown'
+export type ImportMatchStatus = 'new' | 'merge_missing' | 'duplicate_skip' | 'conflict' | 'error'
+export type ImportMatchFilter = ImportMatchStatus | 'importable' | 'issue'
+export type ImportCommitStatus = 'pending' | 'running' | 'imported' | 'merged' | 'skipped' | 'failed' | 'canceled'
+
+export interface ImportConfig {
+  directory_scan_enabled: boolean
+  scan_root_display: '/import' | null
+  max_upload_file_mb: number
+  max_upload_batch_mb: number
+  max_upload_files: number
+  max_upload_chunk_files: number
+  scan_max_files: number
+  preview_ttl_hours: number
+  supported_extensions: string[]
+}
+
+export interface ImportDirectoryEntry {
+  name: string
+  subpath: string
+  direct_file_count: number
+  direct_subdir_count: number
+}
+
+export interface ImportDirectoryListing {
+  subpath: string
+  parent_subpath: string | null
+  entries: ImportDirectoryEntry[]
+}
+
+export interface ImportBatchView {
+  id: number
+  mode: ImportMode
+  status: ImportBatchStatus
+  source_subpath: string | null
+  recursive: boolean
+  note: string | null
+  uploaded_files: number
+  uploaded_bytes: number
+  scanned_entries: number
+  scanned_files: number
+  ignored_files: number
+  preview_truncated: boolean
+  truncation_reason: string | null
+  items_total: number
+  items_new: number
+  items_merge: number
+  items_duplicate: number
+  items_conflict: number
+  items_error: number
+  items_selected: number
+  items_processed: number
+  items_imported: number
+  items_merged: number
+  items_skipped: number
+  items_failed: number
+  bytes_total: number
+  bytes_copied: number
+  current_stage: string | null
+  current_label: string | null
+  error_code: string | null
+  error_message: string | null
+  warnings: string[]
+  expires_at: string | null
+  started_at: string | null
+  finished_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+type ImportAssetKey = { role: AssetRole; sort_order: number }
+
+export interface ImportItemFileView {
+  rel_path: string
+  role: AssetRole | null
+  sort_order: number
+  extension: string | null
+  mime_type: string | null
+  file_size_bytes: number
+}
+
+export interface ImportItemDiffView {
+  existing_work_id: number | null
+  existing_aweme_id: string | null
+  missing_assets: ImportAssetKey[]
+  existing_assets: ImportAssetKey[]
+  missing_fields: string[]
+  will_write_raw_initial: boolean
+  will_write_raw_latest: boolean
+  will_write_import_source: boolean
+}
+
+export interface ImportItemView {
+  id: number
+  batch_id: number
+  group_key: string
+  detected_aweme_id: string | null
+  effective_aweme_id: string | null
+  id_source: string | null
+  is_local_id: boolean
+  detected_format: ImportFormat
+  confidence: number
+  work_type: WorkType
+  match_status: ImportMatchStatus
+  match_reason: string | null
+  matched_work_id: number | null
+  selected: boolean
+  commit_status: ImportCommitStatus
+  committed_work_id: number | null
+  display_title: string
+  author_nickname: string
+  published_at: string | null
+  total_source_bytes: number
+  primary_sha256: string | null
+  parsed_metadata: JsonObject
+  metadata_only: boolean
+  overrides: JsonObject | null
+  files: ImportItemFileView[]
+  diff: ImportItemDiffView
+  warnings: string[]
+  error_code: string | null
+  error_message: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface ImportUploadResult {
+  batch_id: number
+  accepted_count: number
+  uploaded_files: number
+  uploaded_bytes: number
+}
+
+export interface ImportBulkSelectResult {
+  items_selected: number
+  batch: ImportBatchView
+}
+
+export type ImportProgressEvent = { id: number; batch_id: number } & (
+  | Pick<ImportBatchView, 'scanned_entries' | 'scanned_files'>
+    & Partial<Pick<ImportBatchView, 'ignored_files' | 'current_label'>> & { status: 'scanning'; current_stage: string }
+  | Pick<ImportBatchView, 'items_processed' | 'items_imported' | 'items_merged' | 'items_skipped' | 'items_failed' | 'bytes_copied'>
+    & { status: 'running'; current_stage: string; current_label: string }
+)
+
+export interface ImportBatchQuery extends PageParams {
+  status?: ImportBatchStatus
+  mode?: ImportMode
+}
+
+export interface ImportItemQuery extends PageParams {
+  match_status?: ImportMatchFilter
+  commit_status?: ImportCommitStatus
+  detected_format?: ImportFormat
+  selected?: boolean
+  edited_only?: boolean
+  q?: string
+}
+
+export interface ImportItemPatch {
+  selected?: boolean
+  reset_overrides?: boolean
+  overrides?: Partial<{
+    aweme_id: string | null
+    title: string | null
+    display_title: string | null
+    desc_text: string | null
+    author_nickname: string | null
+    published_at: string | null
+    share_url: string | null
+    hashtags: string[] | null
+    work_type: WorkType | null
+  }>
+}
+
+export interface ImportBulkSelectInput extends Pick<ImportItemQuery, 'match_status' | 'detected_format' | 'q'> {
+  action: 'select_all' | 'deselect_all' | 'select_new' | 'select_importable'
+  item_ids?: number[]
+}

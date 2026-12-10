@@ -34,6 +34,7 @@ from app.api.v1.schemas import (
 from app.db.models import Collection, CollectionItem, MediaAsset, Work, WorkRelation, WorkSnapshot
 from app.repositories.work_meta import statistics
 from app.services.archive_reader import has_tombstones, read_raw
+from app.storage.layout import is_local_work_id
 
 router = APIRouter(tags=["works"], dependencies=Protected)
 
@@ -97,6 +98,7 @@ async def _summaries(request: Request, works: list[Work]) -> list[WorkSummary]:
     result = []
     for work in works:
         view = WorkSummary.model_validate(work)
+        view.is_local_id = is_local_work_id(work.aweme_id)
         view.hashtags = json.loads(work.hashtags_json)
         view.cover_thumb_url = by_work.get((work.id, "cover_thumb"))
         view.cover_origin_url = by_work.get((work.id, "cover_origin"))
@@ -237,7 +239,7 @@ async def work_detail(request: Request, work_id: IdPath) -> WorkDetail:
 async def raw(
     request: Request,
     work_id: IdPath,
-    variant: Literal["initial", "latest", "tombstone"] = "latest",
+    variant: Literal["initial", "latest", "tombstone", "import_source"] = "latest",
 ) -> dict[str, Any]:
     state = request.app.state
     work = await state.works.get_work(work_id)

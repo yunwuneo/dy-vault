@@ -15,6 +15,7 @@ dependencies = [
     "httpcore>=1,<2",
     "cryptography",
     "argon2-cffi",
+    "python-multipart>=0.0.27",
     "f2 @ git+https://github.com/Johnserf-Seed/f2.git@f6be8c0ffba9a127075bbeafe4838716650b6325",
 ]
 

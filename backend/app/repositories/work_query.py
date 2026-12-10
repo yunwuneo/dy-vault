@@ -93,6 +93,8 @@ def _correlated_sources(
     if account_id is not None:
         relations = relations.where(WorkRelation.account_id == account_id)
         memberships = memberships.where(Collection.account_id == account_id)
+    if source == "local_import" and account_id is None:
+        relations = relations.where(WorkRelation.account_id.is_(None))
     if source != "all":
         relations = relations.where(WorkRelation.source_type == source)
     if collection_id is not None:

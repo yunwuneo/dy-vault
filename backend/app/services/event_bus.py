@@ -10,6 +10,8 @@ from uuid import uuid4
 
 from app.api.errors import AppError
 
+_TRANSIENT_EVENTS = frozenset({"download.progress", "import.progress"})
+
 
 @dataclass(frozen=True)
 class Event:
@@ -34,6 +36,8 @@ class EventBus:
         self.boot_id = uuid4().hex[:16]
         self.seq = 0
         self.live_progress: dict[int, tuple[int, int | None]] = {}
+        self.live_import_progress: dict[int, dict] = {}
+        self._last_import_progress: dict[int, float] = {}
         self._last_progress: dict[int, float] = {}
         self._history: deque[Event] = deque(maxlen=capacity)
         self._evicted = 0
@@ -112,26 +116,41 @@ class EventBus:
         self.live_progress.pop(task_id, None)
         self._last_progress.pop(task_id, None)
 
+    def import_progress(self, batch_id: int, data: dict[str, Any]) -> None:
+        progress = {"id": batch_id, "batch_id": batch_id, **data}
+        self.live_import_progress[batch_id] = progress
+        now = time.monotonic()
+        if now - self._last_import_progress.get(batch_id, float("-inf")) >= 0.5:
+            self._last_import_progress[batch_id] = now
+            self.publish("import.progress", progress)
+
     def publish(self, name: str, data: dict[str, Any]) -> None:
         if name == "download.updated":
             self.clear_progress(data["id"])
+        if name == "import.updated" and data["status"] not in {"scanning", "queued", "running"}:
+            self.live_import_progress.pop(data["id"], None)
+            self._last_import_progress.pop(data["id"], None)
         if self._closed:
             return
         event = self._event(name, data)
-        if name != "download.progress":
+        if name not in _TRANSIENT_EVENTS:
             if len(self._history) == self._history.maxlen:
                 self._evicted = int(self._history[0].id.split(":")[1])
             self._history.append(event)
         for subscriber in tuple(self._subscribers):
             queue = subscriber.queue
             if queue.full():
-                if name == "download.progress":
-                    continue
                 queued = [queue.get_nowait() for _ in range(queue.qsize())]
+                discard = next(
+                    (index for index, item in enumerate(queued) if item.name in _TRANSIENT_EVENTS),
+                    None,
+                )
+                if discard is not None:
+                    queued.pop(discard)
                 for item in queued:
-                    if item.name != "download.progress":
-                        queue.put_nowait(item)
+                    queue.put_nowait(item)
                 if queue.full():
-                    self._disconnect(subscriber)
+                    if name not in _TRANSIENT_EVENTS:
+                        self._disconnect(subscriber)
                     continue
             queue.put_nowait(event)

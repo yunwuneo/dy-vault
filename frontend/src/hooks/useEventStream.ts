@@ -49,6 +49,19 @@ function dispatch(event: StreamEvent) {
         for (const topic of ['stats', 'accounts', 'collections', 'library', 'downloads']) invalidateSoon(topic)
       }
       break
+    case 'import.updated':
+      emit(event.name, event.data)
+      invalidateSoon('imports')
+      invalidateSoon(`import:${event.data.id}`)
+      if (['succeeded', 'partial_succeeded', 'canceled'].includes(event.data.status)
+        && event.data.items_imported + event.data.items_merged > 0) {
+        invalidateSoon('library')
+        invalidateSoon('stats')
+      }
+      break
+    case 'import.progress':
+      emit(event.name, event.data)
+      break
     case 'work.archived':
       emit(event.name, event.data)
       invalidateSoon('stats')

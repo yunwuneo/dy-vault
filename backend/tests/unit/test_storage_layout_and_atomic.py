@@ -236,7 +236,7 @@ async def test_probe_uses_audio_duration_when_video_duration_is_unavailable(tmp_
 
 @pytest.mark.parametrize(("width", "thumbnail_width"), [(640, 480), (120, 120)])
 async def test_real_ffprobe_and_webp_thumbnail(tmp_path, monkeypatch, width, thumbnail_width):
-    library = LibraryLayout(tmp_path / "library")
+    library = LibraryLayout(tmp_path / "library:archive")
     work_dir = library.work_dir("works/unknown/123", aweme_id="123")
     work_dir.mkdir(parents=True)
     video = work_dir / "video.mp4"

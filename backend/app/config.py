@@ -31,10 +31,18 @@ class Settings(BaseSettings):
     session_ttl_days: int = Field(default=14, ge=1, le=365)
     data_dir: Path = Path("/data")
     library_dir: Path = Path("/library")
+    import_dir: Path | None = Path("/import")
+    import_max_upload_mb: int = Field(default=4096, ge=1)
+    import_max_upload_files: int = Field(default=500, ge=1, le=999999)
+    import_scan_max_depth: int = Field(default=16, ge=1, le=16)
+    import_scan_max_entries: int = Field(default=50000, ge=1)
+    import_scan_max_files: int = Field(default=20000, ge=1)
+    import_scan_timeout_seconds: int = Field(default=120, ge=1)
+    import_preview_ttl_hours: int = Field(default=24, ge=1, le=8760)
     frontend_dist_dir: Path | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
-    @field_validator("enable_docs", "frontend_dist_dir", "secret_key", mode="before")
+    @field_validator("enable_docs", "frontend_dist_dir", "secret_key", "import_dir", mode="before")
     @classmethod
     def empty_to_none(cls, value: object) -> object:
         return None if value == "" else value
@@ -79,6 +87,18 @@ class Settings(BaseSettings):
     def require_admin_password(self) -> "Settings":
         if self.auth_mode == "password" and not (self.admin_password_hash or self.admin_password):
             raise ValueError("Password mode requires an administrator password or password hash")
+        if self.import_dir is not None:
+            if not self.import_dir.is_absolute() or ".." in self.import_dir.parts:
+                raise ValueError("Import directory must be an absolute path without parent traversal")
+            for root in (self.import_dir, self.import_dir.resolve()):
+                if root == Path("/") or any(
+                    root.is_relative_to(Path("/") / name)
+                    for name in ("proc", "sys", "dev", "etc", "run", "root")
+                ):
+                    raise ValueError("Import directory is in a restricted location")
+                for private in (self.data_dir.resolve(), self.library_dir.resolve()):
+                    if root.is_relative_to(private) or private.is_relative_to(root):
+                        raise ValueError("Import, data and library directories must be separate")
         return self
 
     @property

@@ -22,6 +22,7 @@ from app.config import Settings
 from app.db.capabilities import assert_sqlite_capabilities
 from app.db.migrations import upgrade_database
 from app.db.session import DatabaseManager
+from app.importers.service import ImportService
 from app.repositories.auth_repo import SqlApiKeyStore, SqlSessionStore
 from app.repositories.jobs_repo import JobsRepository, recover_interrupted_tasks_on_startup
 from app.repositories.works_repo import WorksRepository
@@ -141,6 +142,9 @@ async def _lifespan(app: FastAPI):
             )
             cleanup.push_async_callback(scheduler.close)
             cleanup.callback(event_bus.shutdown)
+            importer = state.importer = ImportService(works, settings, runtime_settings, event_bus, notifier)
+            cleanup.push_async_callback(importer.close)
+            await importer.start()
             state.ingest = IngestService(works, accounts, coordinator, client=state.resolver_client)
             state.media = MediaStreaming(works)
             state.login_limiter = LoginLimiter()

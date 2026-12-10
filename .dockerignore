@@ -3,6 +3,7 @@
 .env.*
 data
 library
+import
 **/__pycache__
 **/.venv
 **/.pytest_cache

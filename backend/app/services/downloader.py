@@ -3,13 +3,11 @@ import errno
 import hashlib
 import json
 import os
-import shutil
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urljoin
-from weakref import WeakValueDictionary
 
 import httpx
 from sqlalchemy import select
@@ -27,6 +25,7 @@ from app.storage.atomic import (
     run_file_io,
     staged_file,
 )
+from app.storage.disk_space import DiskSpaceLowError, check_disk_space
 from app.storage.layout import asset_filename, media_extension
 from app.storage.media_probe import generate_cover_thumbnail, probe_media
 
@@ -35,10 +34,6 @@ _CHUNK = 64 * 1024
 _SPACE_CHECK_BYTES = 8 * _MIB
 _REDIRECTS = {301, 302, 303, 307, 308}
 _VIDEO_ROLES = {"video_primary", "live_photo_video"}
-
-
-class DiskSpaceLowError(Exception):
-    pass
 
 
 class DownloadCanceled(Exception):
@@ -101,7 +96,6 @@ class MediaDownloader:
             self.client = build_guarded_async_client(connect_timeout=15, read_timeout=60)
         self._slots = asyncio.Condition()
         self._running = 0
-        self._work_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     async def close(self) -> None:
         if self._owns_client:
@@ -126,11 +120,9 @@ class MediaDownloader:
                 self._slots.notify_all()
 
     async def _check_space(self) -> None:
-        required = self.settings.current.min_free_disk_mb * _MIB
-        for root in (self.layout.root, self.jobs.db.db_path.parent):
-            free = await run_file_io(shutil.disk_usage, root)
-            if free.free < required:
-                raise DiskSpaceLowError("Insufficient free space for archiving")
+        await check_disk_space(
+            self.layout.root, self.jobs.db.db_path.parent, self.settings.current.min_free_disk_mb,
+        )
 
     async def _assets(self, work_id: int) -> list[MediaAsset]:
         async with self.jobs.db.read_session() as session:
@@ -149,7 +141,7 @@ class MediaDownloader:
         *,
         failed_only: bool = False,
     ) -> tuple[int, int]:
-        async with self._work_locks.setdefault(work.aweme_id, asyncio.Lock()):
+        async with self.works.work_lock(work.aweme_id):
             if canceled():
                 return 0, 0
             original = await self._assets(work.id)

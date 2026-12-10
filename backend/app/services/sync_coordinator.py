@@ -45,6 +45,7 @@ from app.services.downloader import DiskSpaceLowError, MediaDownloader
 from app.services.event_bus import EventBus
 from app.services.notifier import Notifier
 from app.services.runtime_settings import SettingsStore
+from app.storage.layout import is_local_work_id
 
 logger = logging.getLogger(__name__)
 ACTIVE_JOB_STATUSES = ("queued", "running")
@@ -500,7 +501,7 @@ class SyncCoordinator:
         )
 
     async def _refresh(self, run: Run, work: Work, expired: set[int]) -> bool:
-        if work.aweme_id in run.refreshed or run.refresh_failures >= 5:
+        if is_local_work_id(work.aweme_id) or work.aweme_id in run.refreshed or run.refresh_failures >= 5:
             return False
         run.check_canceled()
         run.refreshed.add(work.aweme_id)
@@ -567,6 +568,8 @@ class SyncCoordinator:
     async def _manual(self, run: Run) -> None:
         aweme_id = run.job.target_ref
         run.check_canceled()
+        if is_local_work_id(aweme_id):
+            return
         existing = await self._lookup(aweme_id)
         if existing and existing.archive_status == "archived":
             return
@@ -631,7 +634,8 @@ class SyncCoordinator:
             works = list(await session.scalars(wanted.order_by(Work.id)))
         await self._change(run.job, current_stage="downloading")
         for work in works:
-            await self._download(run, work, failed_only=failed_only)
+            if not is_local_work_id(work.aweme_id):
+                await self._download(run, work, failed_only=failed_only)
 
     async def _sync(self, run: Run) -> None:
         job = run.job
