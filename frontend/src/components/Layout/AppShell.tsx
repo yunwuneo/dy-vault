@@ -1,17 +1,16 @@
-import { Archive, Bell, FolderOpen, FolderUp, Library, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, ShieldCheck, X } from 'lucide-react'
+import { Archive, Bell, FolderOpen, FolderUp, LayoutDashboard, Library, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, ShieldCheck, X } from 'lucide-react'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { MouseEvent, RefObject } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useCountdown } from '../../hooks/useCountdown'
 import { useAction } from '../../hooks/useAction'
 import { formatNumber } from '../../utils/format'
-import { accountLabels, statusTone } from '../../utils/labels'
+import { accountLabels, availabilityLabels, statusTone } from '../../utils/labels'
 import { editing, enumParam, readPreference, savePreference } from '../../utils/safety'
 import { unavailable } from '../works/WorkFilters'
-import { availabilityLabels } from '../../utils/labels'
-import { Dialog, Brand, ErrorNotice, Pill, Time } from '../ui'
+import { Dialog, Brand, ErrorNotice, Time } from '../ui'
 import { IngestModal } from '../IngestModal'
-import { accountLabel, accountSettingsLink, withAccountParam, worstAccountStatus } from '../../utils/accounts'
+import { accountLabel, accountSettingsLink, isAccountAlert, withAccountParam, worstAccountStatus } from '../../utils/accounts'
 import { useAccountScope } from '../../hooks/useAccountScope'
 import { AccountBadge } from '../AccountBadge'
 import { UnknownAccountNotice } from '../AccountSelect'
@@ -27,38 +26,44 @@ const isImportPath = (pathname: string) => /^\/import\/?$/i.test(pathname)
 function Navigation({ collapsed = false, close, toggle, confirmLeaveImport }: {
   collapsed?: boolean; close?: () => void; toggle?: () => void; confirmLeaveImport: () => boolean
 }) {
-  const { nonArchivedAccounts, selectedAccountId, showAccountContext, accountMap, runningSyncAccounts, auth, version,
+  const { nonArchivedAccounts, selectedAccountId, selectedAccount, showAccountContext, accountMap, runningSyncAccounts, auth, version,
     collections, stats, currentJob, activeImportStatus, logout, notify } = useVault()
   const soleAccount = nonArchivedAccounts.length === 1 ? nonArchivedAccounts[0] : undefined
   const scoped = (to: string) => withAccountParam(to, selectedAccountId)
   const { pathname, search } = useLocation()
   const lost = pathname === '/' && unavailable(enumParam(new URLSearchParams(search).get('availability'), { ...availabilityLabels, unavailable: '' }))
   const status = worstAccountStatus(nonArchivedAccounts)
-  const cooldown = useCountdown(Date.parse(soleAccount?.cooldown_until ?? '') || 0)
   const count = stats.data
+  const overviewAlert = (!selectedAccount?.is_archived && isAccountAlert(selectedAccount?.auth_status ?? status)) ||
+    Boolean(count?.unacknowledged_events || count?.pending_retry_downloads || count?.by_archive_status.failed)
+  const cooldown = useCountdown(Date.parse(soleAccount?.cooldown_until ?? '') || 0)
   const logoutAction = useAction()
   const importStatusLabel = activeImportStatus === 'preview_ready' ? '有导入批次待确认' : activeImportStatus ? '有导入批次进行中' : ''
   const items = [
+    { to: '/dashboard', title: '概览', icon: LayoutDashboard, active: pathname === '/dashboard',
+      extra: overviewAlert && <span className="status-dot tone-warn" role="img" aria-label="有事项待关注" /> },
     { to: '/', title: '作品库', icon: Library, active: (pathname === '/' && !lost) || pathname.startsWith('/works/'), extra: count && formatNumber(count.total_works) },
-    { to: '/?availability=unavailable', title: '已失效专区', icon: ShieldCheck, active: lost,
-      extra: count && count.unavailable_works > 0 && <Pill tone="preserved">{formatNumber(count.unavailable_works)}</Pill> },
+    { to: '/?availability=unavailable', title: '已失效', icon: ShieldCheck, active: lost,
+      extra: count && count.unavailable_works > 0 && formatNumber(count.unavailable_works) },
     { to: '/collections', title: '收藏夹', icon: FolderOpen, active: pathname === '/collections' || pathname.startsWith('/collections/'), extra: count && formatNumber(count.total_collections) },
     { to: '/import', title: '本地导入', icon: FolderUp, active: isImportPath(pathname),
       extra: activeImportStatus === 'preview_ready'
-        ? collapsed ? <span className="status-dot tone-warn import-ready-dot" aria-hidden="true" /> : <Pill tone="warn">待确认</Pill>
+        ? <span className="status-dot tone-warn" aria-hidden="true" />
         : activeImportStatus && <span className="status-dot pulse" aria-hidden="true" /> },
-    { to: '/jobs', title: '同步与任务', icon: RefreshCw, active: pathname === '/jobs',
-      extra: selectedAccountId === undefined && runningSyncAccounts > 1 ? <Pill tone="progress">{runningSyncAccounts} 个</Pill> : currentJob ? <span className="status-dot pulse" aria-label="有任务运行中" />
-        : count && count.unacknowledged_events > 0 && <Pill tone="warn">{count.unacknowledged_events}</Pill> },
-    { to: '/settings', title: '账号与设置', icon: Settings, active: pathname === '/settings',
-      extra: <span className={`status-dot tone-${statusTone(status)}`} title={accountLabels[status]} /> },
+    { to: '/jobs', title: '同步任务', icon: RefreshCw, active: pathname === '/jobs',
+      extra: selectedAccountId === undefined && runningSyncAccounts > 1 ? formatNumber(runningSyncAccounts)
+        : currentJob ? <span className="status-dot pulse" aria-label="有任务进行中" role="img" />
+          : count && count.unacknowledged_events > 0 && formatNumber(count.unacknowledged_events) },
+    { to: '/settings', title: '设置', icon: Settings, active: pathname === '/settings',
+      extra: status !== 'active' && <span className={`status-dot tone-${statusTone(status)}`} title={accountLabels[status]} /> },
   ]
   return <>
-    <Link className="sidebar-brand" to={scoped('/')} onClick={close} aria-label="dy-vault 作品库"><Brand version={version} compact={collapsed} /></Link>
+    <Link className="sidebar-brand" to={scoped('/dashboard')} onClick={close} aria-label="dy-vault 概览"><Brand version={version} compact={collapsed} /></Link>
     {showAccountContext && <AccountSwitcher collapsed={collapsed} inline={Boolean(close)} close={close} confirmLeaveImport={confirmLeaveImport} />}
     <nav className="nav-primary" aria-label="主导航">
       {items.map(({ to, title, icon: Icon, active, extra }) => {
-        const statusLabel = to === '/import' && importStatusLabel ? ` · ${importStatusLabel}` : ''
+        const statusLabel = to === '/import' && importStatusLabel ? ` · ${importStatusLabel}`
+          : to === '/dashboard' && overviewAlert ? ' · 有事项待关注' : ''
         return <Link key={to} to={to === '/settings' || to === '/import' ? to : scoped(to)} onClick={close} className={active ? 'active' : ''}
           title={collapsed ? `${title}${to === '/import' ? ' (I)' : ''}${statusLabel}` : undefined}
           aria-label={`${title}${statusLabel}`} aria-current={active ? 'page' : undefined}>
@@ -81,7 +86,8 @@ function Navigation({ collapsed = false, close, toggle, confirmLeaveImport }: {
       {!showAccountContext && <div className="account-foot-row">
         <Link className="account-link" to={soleAccount ? accountSettingsLink(soleAccount.id) : '/settings?action=new-account'}
           onClick={close} title={`${soleAccount ? accountLabel(soleAccount) : '未配置账号'} · ${accountLabels[status]}`}>
-          <span className={`status-dot tone-${statusTone(status)}`} />
+          {status !== 'active' && <span className={`status-dot tone-${statusTone(status)}`} />}
+          {collapsed && status === 'active' && <Settings size={16} />}
           {!collapsed && <span className="stack tight"><strong className="truncate">{soleAccount ? accountLabel(soleAccount) : '未配置账号'}</strong>
             <small>{accountLabels[status]}{cooldown > 0 && <> · 冷却至 <Time value={soleAccount?.cooldown_until} /></>}</small></span>}
         </Link>
@@ -89,6 +95,7 @@ function Navigation({ collapsed = false, close, toggle, confirmLeaveImport }: {
           title="新增抖音账号" aria-label="新增抖音账号" onClick={close}><Plus size={15} /></Link>}
       </div>}
       <div className="sidebar-tools">
+        <ThemeControl group={!collapsed} flat />
         {toggle && <button className="button icon-button flat" type="button" onClick={toggle} title="折叠或展开侧栏 ([)" aria-label={collapsed ? '展开侧栏' : '折叠侧栏'}>
           {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}</button>}
         {auth.auth_mode === 'password' && <button className="button icon-button flat" type="button" title="退出登录" aria-label="退出登录" disabled={logoutAction.pending}
@@ -135,10 +142,10 @@ function GlobalSearch({ field, confirmLeaveImport }: { field: RefObject<HTMLInpu
     setDraft({ base, value: '' })
     if (inLibrary) searchFor('')
   }
-  return <form className="search-box global-search" role="search" onSubmit={(event) => { event.preventDefault(); searchFor(value) }}>
+  return <form className="search-box global-search glass-pill" role="search" onSubmit={(event) => { event.preventDefault(); searchFor(value) }}>
     <Search size={16} />
     <input ref={field} type="search" maxLength={256} value={value} onChange={(event) => setDraft({ base, value: event.target.value })}
-      aria-label="全局作品搜索" placeholder="搜索文案、作者、话题、BGM 或 aweme_id…"
+      aria-label="全局作品搜索" placeholder="搜索文案、作者、话题或编号…"
       onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); clear(); event.currentTarget.blur() } }} />
     {value ? <button type="button" className="search-clear" aria-label="清空搜索" onClick={() => { clear(); field.current?.focus() }}><X size={15} /></button>
       : <kbd>/</kbd>}
@@ -150,9 +157,9 @@ function SyncStatus() {
   const count = downloadCount.data ?? 0
   const label = runningSyncAccounts > 1 ? `${runningSyncAccounts} 个账号同步中` : count ? `下载中 · ${count} 个任务` : currentJob ? (currentJob.status === 'queued' ? '同步任务已入队'
     : currentJob.pages_fetched ? `同步中 · 第 ${currentJob.pages_fetched} 页` : '同步中') : null
-  return <div className="sync-status">
-    <Link to={withAccountParam('/jobs', selectedAccountId)} title={label ?? '前往同步与任务'}>{label ? <><i className="status-dot pulse" />{label}</>
-      : stats.data?.last_sync_at ? <>上次同步 <Time value={stats.data.last_sync_at} mode="relative" /></> : '尚未同步'}</Link>
+  return <div className="sync-status glass-pill">
+    <Link to={withAccountParam('/jobs', selectedAccountId)} title={label ?? '前往同步任务'}>{label ? <><i className="status-dot pulse" />{label}</>
+      : stats.data?.last_sync_at ? <Time value={stats.data.last_sync_at} mode="relative" /> : '尚未同步'}</Link>
     <SyncMenu quick />
   </div>
 }
@@ -160,6 +167,7 @@ function SyncStatus() {
 export function AppShell() {
   const { stream, stats, importUploading, accounts } = useVault()
   const { selectedAccount, selectedAccountId, setAccountScope } = useAccountScope()
+  const accountScopeReady = selectedAccountId === undefined || selectedAccount !== undefined
   const scoped = (to: string) => withAccountParam(to, selectedAccountId)
   const location = useLocation()
   const navigate = useNavigate()
@@ -203,12 +211,12 @@ export function AppShell() {
     return () => window.removeEventListener('keydown', listener)
   }, [])
   useEffect(() => {
-    if (!location.hash) return
+    if (!location.hash || !accountScopeReady) return
     const target = location.hash.slice(1)
     document.getElementById(target)?.scrollIntoView()
-  }, [location])
+  }, [location, accountScopeReady])
 
-  const streamLabel = { connecting: '正在连接实时更新', connected: '实时连接正常', reconnecting: '实时连接重连中…', fallback: '已降级定时刷新' }[stream.status]
+  const streamInterrupted = stream.status === 'reconnecting' || stream.status === 'fallback'
   return <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`} onClickCapture={guardNavigation}>
     <aside className="sidebar"><Navigation collapsed={collapsed} toggle={toggle} confirmLeaveImport={confirmLeaveImport} /></aside>
     {drawer && <Dialog title="导航" className="nav-drawer drawer" onClose={() => setDrawerKey(undefined)}>
@@ -220,13 +228,13 @@ export function AppShell() {
           aria-expanded={drawer} onClick={() => setDrawerKey(location.key)}><Menu size={19} /></button>
         <GlobalSearch field={field} confirmLeaveImport={confirmLeaveImport} />
         <div className="topbar-actions">
-          {stream.status === 'reconnecting' || stream.status === 'fallback'
-            ? <button type="button" className="pill tone-warn stream-state" onClick={stream.reconnect} title={`${streamLabel} · 点击重连`} aria-label={`${streamLabel}，点击重连`}><i className="status-dot" /><span>{streamLabel}</span></button>
-            : <span className={`stream-indicator status-dot tone-${stream.status === 'connected' ? 'ok' : 'neutral'}`} aria-label={streamLabel} title={streamLabel} />}
-          <SyncStatus />
-          <Link className="button icon-button alert-link" to={scoped('/jobs?unacknowledged_only=true#events')} title={`系统事件 · ${alerts} 条未读告警`} aria-label={`系统事件，${alerts} 条未读告警`}>
+          <div className="topbar-sync">
+            {streamInterrupted && <button type="button" className="pill tone-warn stream-state" onClick={stream.reconnect}
+              title="连接中断 · 重连" aria-label="连接中断，点击重连"><i className="status-dot" /><span>连接中断 · 重连</span></button>}
+            <SyncStatus />
+          </div>
+          <Link className="button icon-button alert-link glass-pill" to={scoped('/jobs?unacknowledged_only=true#events')} title={`系统事件 · ${alerts} 条未读告警`} aria-label={`系统事件，${alerts} 条未读告警`}>
             <Bell size={17} />{alerts > 0 && <span>{alerts > 99 ? '99+' : alerts}</span>}</Link>
-          <ThemeControl />
           <button className="button primary ingest-launch" type="button" onClick={openIngest} title="单链归档 (N)" aria-label="单链归档" aria-haspopup="dialog">
             <Plus size={17} /><span>单链归档</span></button>
         </div>
@@ -244,6 +252,7 @@ export function AppShell() {
       </main>
       <nav className="bottom-nav" aria-label="快捷导航">
         {[
+          { to: '/dashboard', label: '概览', icon: LayoutDashboard, active: location.pathname === '/dashboard' },
           { to: '/', label: '作品库', icon: Library, active: location.pathname === '/' || location.pathname.startsWith('/works/') },
           { to: '/collections', label: '收藏夹', icon: FolderOpen, active: location.pathname.startsWith('/collections') },
           { to: '/jobs', label: '任务', icon: RefreshCw, active: location.pathname === '/jobs' },

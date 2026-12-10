@@ -4,6 +4,7 @@ import type { AccountView } from '../api/types'
 import { accountLabel, compareAccountStatus, isAccountAlert } from '../utils/accounts'
 import { accountLabels, statusTone } from '../utils/labels'
 import { positiveId } from '../utils/safety'
+import { Disclosure } from '../components/Disclosure'
 import { useVault } from '../components/Layout/VaultProvider'
 import { CreateAccountDialog } from '../components/settings/AccountDialogs'
 import { AccountsSection } from '../components/settings/AccountsSection'
@@ -60,9 +61,11 @@ export function SettingsPage() {
 
   return <section className="page settings-page">
     <div className="page-heading"><h1>账号与设置</h1></div>
-    <nav className="settings-nav" aria-label="设置分区">
-      <Link to="#account">账号管理</Link><Link to="#notifications">告警推送</Link>
-      <Link to="#download-settings">同步与下载</Link>{auth.auth_mode === 'password' && <Link to="#security">访问安全</Link>}
+    <nav className="settings-nav glass-pill" aria-label="设置分区">
+      <Link to="#account" aria-current={anchor === 'account' ? 'location' : undefined}>账号管理</Link>
+      <Link to="#notifications" aria-current={anchor === 'notifications' ? 'location' : undefined}>告警推送</Link>
+      <Link to="#download-settings" aria-current={anchor === 'download-settings' ? 'location' : undefined}>同步与下载</Link>
+      {auth.auth_mode === 'password' && <Link to="#security" aria-current={anchor === 'security' ? 'location' : undefined}>访问安全</Link>}
     </nav>
     {importRequested && targetId !== undefined && accounts.data && (!explicitTarget || explicitTarget.is_archived) &&
       <div className="notice tone-neutral row wrap">
@@ -81,7 +84,13 @@ export function SettingsPage() {
     <ErrorNotice error={settings.error} retry={settings.reload} />
     {settings.loading && <p className="muted" role="status">正在读取同步与下载设置…</p>}
     {settings.data && <DownloadSettings settings={settings.data} />}
-    {auth.auth_mode === 'password' ? <SecuritySettings /> : <p className="muted">当前访问模式为 <code>local</code>（免登录）。</p>}
+    {auth.auth_mode === 'password' ? <SecuritySettings /> : <footer className="settings-access">
+      <small className="subtle">访问模式：本机免登录</small>
+      <Disclosure variant="ghost" title="如何开启口令保护" lazy>
+        <p className="muted break-text">在部署配置中设置 <code>DY_VAULT_AUTH_MODE=password</code>，
+          配置 <code>DY_VAULT_ADMIN_PASSWORD_HASH</code> 或 <code>DY_VAULT_ADMIN_PASSWORD</code>，然后重建容器。</p>
+      </Disclosure>
+    </footer>}
     {createOpen && <CreateAccountDialog first={allAccounts.length === 0} close={closeCreate} created={(account, importCookie) => {
       updateAccount(account)
       closeCreate()

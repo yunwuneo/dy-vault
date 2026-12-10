@@ -37,6 +37,7 @@ export function ImportUpload({ config, onBatch, onStagedError }: {
   const invalidPaths = fileRows.filter(({ issue }) => issue === '路径不受支持').length
   const total = candidates.reduce((sum, entry) => sum + entry.file.size, 0)
   const exceedsBatch = total > config.max_upload_batch_mb * 1024 ** 2 || candidates.length > config.max_upload_files
+  const quota = `单文件 ≤ ${formatBytes(config.max_upload_file_mb * 1024 ** 2)} · 单批 ≤ ${formatNumber(config.max_upload_files)} 个 / ${formatBytes(config.max_upload_batch_mb * 1024 ** 2)}`
   const ratio = total ? progress.bytes / total : 0
   const disabled = upload.pending || read.pending
   const cannotUpload = disabled || !candidates.length || oversized > 0 || invalidPaths > 0 || exceedsBatch
@@ -178,6 +179,7 @@ export function ImportUpload({ config, onBatch, onStagedError }: {
       <input hidden ref={filePicker} type="file" multiple onChange={(event) => acceptPicked(event.currentTarget)} />
       <input hidden ref={folderPicker} type="file" multiple {...folderInput} onChange={(event) => acceptPicked(event.currentTarget)} />
     </div>
+    {!exceedsBatch && oversized === 0 && <small className="heading-meta">{quota}</small>}
     <ErrorNotice error={read.error}><span>可用「选择文件夹」重新选择无法读取的目录。</span></ErrorNotice>
     {(files.length > 0 || ignored > 0 || duplicates > 0) && <section className="stack tight" aria-label="已选择文件">
       <div className="spread wrap"><strong>已选择 {formatNumber(files.length)} 个文件</strong>
@@ -188,12 +190,15 @@ export function ImportUpload({ config, onBatch, onStagedError }: {
           <button type="button" className="button small" disabled={disabled} onClick={() => { setFiles([]); setIgnored(0); setDuplicates(0) }}>清空</button>
         </div>
       </div>
-      {(oversized > 0 || invalidPaths > 0) && <p className="notice tone-warn" role="alert">
-        {[
+      {(oversized > 0 || invalidPaths > 0 || exceedsBatch) && <div className="notice tone-warn" role="alert">
+        <div>{[
           oversized > 0 && `超出单文件上限 ${formatNumber(oversized)} 个`,
           invalidPaths > 0 && `路径不受支持 ${formatNumber(invalidPaths)} 个`,
-        ].filter(Boolean).join(' · ')}。请移除这些文件后再上传。
-      </p>}
+          exceedsBatch && '超出批次上限',
+        ].filter(Boolean).join(' · ')}。请移除相应文件后上传。
+          {(exceedsBatch || oversized > 0) && <div><small>{quota}</small></div>}
+        </div>
+      </div>}
       {(ignored > 0 || duplicates > 0) && <small className="muted">
         {[ignored > 0 && `已忽略 ${formatNumber(ignored)} 个系统文件`, duplicates > 0 && `已跳过 ${formatNumber(duplicates)} 个重复路径`].filter(Boolean).join(' · ')}
       </small>}
@@ -201,22 +206,17 @@ export function ImportUpload({ config, onBatch, onStagedError }: {
         {fileRows.map(({ entry, issue }) => <li key={entry.path} className="row">
           <span className="mono grow break-text">{entry.path}</span>
           <span className="nowrap"><Bytes value={entry.file.size} /></span>
-          <Pill tone={issue && issue !== '将忽略' ? 'warn' : 'neutral'}>
-            {issue ?? (entry.file.type || entry.file.name.split('.').at(-1)?.toUpperCase() || '文件')}
-          </Pill>
+          {issue === '超出单文件上限' || issue === '路径不受支持' ? <Pill tone="warn">{issue}</Pill>
+            : <small className="subtle nowrap">{issue ?? (/\.([^.]+)$/.exec(entry.file.name)?.[1]?.toUpperCase() || '文件')}</small>}
           <button type="button" className="button flat small icon-button" disabled={disabled} aria-label={`移除 ${entry.path}`}
             onClick={() => setFiles(files.filter(({ path }) => path !== entry.path))}><X size={15} /></button>
         </li>)}
       </ul>}
     </section>}
-    <p className={exceedsBatch ? 'notice tone-warn' : 'muted'} role={exceedsBatch ? 'alert' : undefined}>
-      单个文件最多 {formatBytes(config.max_upload_file_mb * 1024 ** 2)}，每批最多 {formatNumber(config.max_upload_files)} 个文件 / {formatBytes(config.max_upload_batch_mb * 1024 ** 2)}。
-      {exceedsBatch && ' 当前选择超出批次上限，请减少文件。'}
-    </p>
     <form className="stack" onSubmit={(event) => { event.preventDefault(); start() }}>
-      <label className="field">批次备注（可选）
+      {files.length > 0 && <label className="field">批次备注（可选）
         <input type="text" maxLength={1024} value={note} readOnly={upload.pending} onChange={(event) => setNote(event.target.value)} />
-      </label>
+      </label>}
       {!upload.pending && <div className="actions"><button className="button primary" type="submit"
         disabled={cannotUpload}><Upload size={16} />上传并智能识别 ({formatNumber(candidates.length)})</button></div>}
     </form>

@@ -10,7 +10,8 @@ import { accountCookieLink, accountLabel, accountSettingsLink, pickActiveAccount
 import { AccountSelect } from './AccountSelect'
 import { accountLabels, activeJob, errorText, jobLabels, statusTone } from '../utils/labels'
 import { refreshAfterJob, useVault } from './Layout/VaultProvider'
-import { Dialog, ErrorNotice, Pill, WorkProgress } from './ui'
+import { Disclosure } from './Disclosure'
+import { CopyButton, Dialog, ErrorNotice, Pill, WorkProgress } from './ui'
 
 const steps = ['已入队', '抓取元数据', '下载媒体', '归档完成']
 const settings = '/settings?action=import-cookie'
@@ -34,6 +35,9 @@ function IngestResult({ result, accountId, onClose, again }: { result: IngestVie
   const complete = !queued || archived || work.data?.archive_status === 'archived'
   const terminal = current && !activeJob(current.status)
   const problem = !complete && terminal && current.status !== 'succeeded'
+  const failureMessage = current?.error_message && /\p{Script=Han}/u.test(current.error_message)
+    && (!current.error_code || !current.error_message.includes(current.error_code))
+    ? current.error_message : current ? jobLabels[current.status] : ''
   const recoveryLink = current && (current.status === 'paused_verification' || accountSettingsErrors.has(current.error_code ?? '')
     ? accountSettingsLink(current.account_id) : current.status === 'paused_auth' ? accountCookieLink(current.account_id) : undefined)
   const stage = complete ? 3
@@ -53,9 +57,15 @@ function IngestResult({ result, accountId, onClose, again }: { result: IngestVie
         aria-current={index === stage ? 'step' : undefined}><span>{index < stage || complete ? <Check size={14} /> : index + 1}</span>{step}</li>)}</ol>
       <WorkProgress id={workId} />
       {problem && <div className={`notice tone-${statusTone(current.status)}`} role="alert">
-        {current.error_code ? errorText(current.error_code, current.error_message ?? jobLabels[current.status])
-          : current.error_message ?? jobLabels[current.status]}
-        {current.error_code && <code>{current.error_code}</code>}
+        <div>{current.error_code ? errorText(current.error_code, failureMessage) : failureMessage}</div>
+        {(current.error_code || (current.error_message && current.error_message !== failureMessage)) &&
+          <Disclosure key={current.error_code} variant="inline" title="详情" className="error-details" lazy>
+            <div className="stack tight">
+              {current.error_code && <div className="row wrap"><small className="mono error-code">错误码：{current.error_code}</small>
+                <CopyButton value={current.error_code} label="复制错误码" iconOnly /></div>}
+              {current.error_message && current.error_message !== failureMessage && <p className="break-text">{current.error_message}</p>}
+            </div>
+          </Disclosure>}
         {recoveryLink && <Link className="button small" to={recoveryLink} onClick={onClose}>处理账号状态</Link>}
         {current.error_code === 'DISK_SPACE_LOW' && <Link className="button small" to="/settings#download-settings" onClick={onClose}>查看存储设置</Link>}
       </div>}

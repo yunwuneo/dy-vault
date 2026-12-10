@@ -1,4 +1,4 @@
-import { Archive, HardDrive, ShieldCheck } from 'lucide-react'
+import { Archive } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api/client'
@@ -8,7 +8,7 @@ import { AccountScopeSelect } from '../components/AccountSelect'
 import { accountLabel, withAccountParam } from '../utils/accounts'
 import { useVault } from '../components/Layout/VaultProvider'
 import { SyncMenu } from '../components/SyncMenu'
-import { Bytes, EmptyState, ErrorNotice, Pagination, Pill, SkeletonGrid, Time } from '../components/ui'
+import { EmptyState, ErrorNotice, Pagination, SkeletonGrid, Time } from '../components/ui'
 import { WorkCard } from '../components/works/WorkCard'
 import { WorkDetailModal } from '../components/works/WorkDetail'
 import { unavailable, WorkFilterBar } from '../components/works/WorkFilters'
@@ -66,8 +66,8 @@ export function LibraryPage() {
   const results = useResource(badDates || localTrap || missingScope || (routeId && !collectionId) || (sort === 'source_order' && !collectionId && !accounts.data) ? null : queryKey, (signal) => api.works(query, signal), 'library')
   const collectionResult = useResource(collectionId ? String(collectionId) : null, (signal) => api.collection(collectionId!, signal), 'collections')
   const collection = collectionResult.data ?? collections.data?.find((item) => item.id === collectionId)
-  const unavailableTotal = collectionId ? collection?.unavailable_works : stats.data?.unavailable_works
-  const retained = useResource(!localTrap && unavailableTotal ? `retained:${collectionId ?? 'all'}:${selectedAccountId ?? 'all'}:${unavailableTotal}` : null, async (signal) => {
+  const unavailableTotal = collection?.unavailable_works
+  const retained = useResource(!localTrap && collectionId && unavailableTotal ? `retained:${collectionId ?? 'all'}:${selectedAccountId ?? 'all'}:${unavailableTotal}` : null, async (signal) => {
     const [complete, partial] = await Promise.all([
       api.works({ collection_id: collectionId, account_id: selectedAccountId, availability: 'unavailable', archive_status: 'archived', page_size: 1 }, signal),
       api.works({ collection_id: collectionId, account_id: selectedAccountId, availability: 'unavailable', archive_status: 'partial', page_size: 1 }, signal),
@@ -127,9 +127,10 @@ export function LibraryPage() {
   const hasLocalImportFilters = Boolean(availability || query.q || query.work_type || query.codec || query.archive_status
     || query.author_sec_uid || query.published_from || query.published_to || query.include_removed_relations === false)
   const statusCounts = stats.data?.by_archive_status
-  const activeCount = (statusCounts?.pending ?? 0) + (statusCounts?.downloading ?? 0) + (statusCounts?.partial ?? 0)
+  const processing = (['pending', 'downloading', 'partial'] as const).filter((status) => (statusCounts?.[status] ?? 0) > 0)
+  const activeCount = processing.reduce((total, status) => total + (statusCounts?.[status] ?? 0), 0)
   const failedCount = statusCounts?.failed ?? 0
-  const archivedTotal = collectionId ? collection?.archived_works : stats.data?.archived_works
+  const freeSpace = stats.data ? `/library 剩余 ${formatBytes(stats.data.library_free_bytes)} · /data 剩余 ${formatBytes(stats.data.data_free_bytes)}` : undefined
   const lost = unavailable(availability)
   const invalidCollection = Boolean(routeId && !collectionId)
   const needsNewAccount = nonArchivedAccounts.length === 0 && selectedAccountId === undefined
@@ -137,33 +138,40 @@ export function LibraryPage() {
     {routeId && <div className="breadcrumbs"><Link to={withAccountParam('/collections', collection?.account_id && allAccounts.length > 1 ? collection.account_id : undefined)}>收藏夹</Link><span>/</span><span>{collection?.name ?? '收藏夹详情'}</span></div>}
     <div className="page-heading">
       <div className="row wrap"><h1 id={heading}>{routeId ? collection?.name ?? '收藏夹详情' : '作品库'}</h1>
-        {selectedAccount && <Pill className="account-pill"><AccountBadge account={selectedAccount} label /></Pill>}
-        {collection?.account_archived_at && <Pill className="dashed">账号已归档 · 只读</Pill>}
-        {collection?.state === 'removed_from_source' && <Pill className="dashed"><Archive size={13} />只读快照 · 源夹已移除</Pill>}
+        {routeId ? collection && <span className="heading-meta tabular-nums" title={freeSpace}>{formatNumber(collection.archived_works)} 条</span>
+          : stats.data && <span className="heading-meta tabular-nums" title={freeSpace}>
+            {formatNumber(stats.data.total_works)} 条 · {formatBytes(stats.data.total_size_bytes)}
+          </span>}
+        {routeId && selectedAccount && <span className="muted"><AccountBadge account={selectedAccount} label /></span>}
+        {collection?.account_archived_at && <small className="muted">账号已归档 · 只读</small>}
+        {collection?.state === 'removed_from_source' && <small className="row muted"><Archive size={13} />源夹已移除 · 只读</small>}
       </div>
-      {!routeId && <div className="stats-strip">
-        {stats.data && <Pill tone="ok" dot title={Object.entries(stats.data.by_archive_status).map(([key, n]) => `${archiveLabels[key as keyof typeof archiveLabels] ?? key} ${n}`).join(' · ')}>
-          已归档 <strong>{formatNumber(archivedTotal)} / {formatNumber(stats.data.total_works)}</strong>
-        </Pill>}
-        <button type="button" className={`pill ${lost ? 'tone-preserved' : ''}`} onClick={() => change({ availability: lost ? undefined : 'unavailable' })}>
-          <ShieldCheck size={14} className="gold-icon" />已失效·已留存 <strong>{formatNumber(unavailableTotal === 0 ? 0 : retained.data)}</strong>
-        </button>
-        <Pill title={stats.data ? `按作品去重计算归档体积，同一作品仅计一次。 /library 剩余 ${formatBytes(stats.data.library_free_bytes)} · /data 剩余 ${formatBytes(stats.data.data_free_bytes)}` : undefined}>
-          <HardDrive size={14} /><Bytes value={stats.data?.total_size_bytes} />
-        </Pill>
-        {activeCount > 0 && <Pill tone="progress" dot>{activeCount} 项处理中</Pill>}
-        {failedCount > 0 && <button type="button" className="pill tone-danger" onClick={() => change({ archive_status: 'failed' })}>{failedCount} 项失败</button>}
+      {!routeId && (activeCount > 0 || failedCount > 0) && <div className="row wrap">
+        {activeCount > 0 && <details className="popover library-processing" onKeyDown={(event) => {
+          if (event.key !== 'Escape' || !event.currentTarget.open) return
+          event.preventDefault()
+          event.stopPropagation()
+          event.currentTarget.open = false
+          event.currentTarget.querySelector('summary')?.focus()
+        }}>
+          <summary className="pill tone-progress"><i className="status-dot" />{formatNumber(activeCount)} 项处理中</summary>
+          <div className="popover-panel">{processing.map((status) => <button type="button" className="button flat small" key={status}
+            onClick={(event) => {
+              const menu = event.currentTarget.closest('details')
+              if (menu) { menu.open = false; menu.querySelector('summary')?.focus() }
+              change({ archive_status: status })
+            }}>{archiveLabels[status]} · {formatNumber(statusCounts?.[status])}</button>)}</div>
+        </details>}
+        {failedCount > 0 && <button type="button" className="pill tone-danger" onClick={() => change({ archive_status: 'failed' })}>{formatNumber(failedCount)} 项失败</button>}
       </div>}
       {collection && <SyncMenu accountId={collection.account_id} collectionId={collection.id} removed={collection.state !== 'present'} />}
     </div>
-    {collection && <div className="collection-summary">
+    {collection && <div className={collection.description ? 'collection-summary' : undefined}>
       {collection.description && <p>{collection.description}</p>}
-      <div className="row wrap">
-        <Pill tone="ok">已归档 {collection.archived_works}</Pill>
-        <Pill>上游 {collection.reported_item_count ?? '—'}</Pill>
-        <Pill tone="preserved"><ShieldCheck size={13} />已失效·已留存 {formatNumber(unavailableTotal === 0 ? 0 : retained.data)}</Pill>
-        <Pill>最近同步 <Time value={collection.last_sync_at} mode="relative" /></Pill>
-      </div>
+      <p className="subtle tabular-nums">已归档 {formatNumber(collection.archived_works)} / 上游 {formatNumber(collection.reported_item_count)}
+        {!!unavailableTotal && <> · {formatNumber(retained.data)} 失效已留存</>}
+        {' · '}{collection.last_sync_at ? <>同步于 <Time value={collection.last_sync_at} mode="relative" /></> : '尚未同步'}
+      </p>
     </div>}
     {!invalidCollection && <WorkFilterBar filters={query} change={change} clear={clear} dateFrom={dateFrom} dateTo={dateTo}
       needsOrderAccount={needsOrderAccount} accountSelect={!routeId && <AccountScopeSelect />} />}
@@ -202,8 +210,8 @@ export function LibraryPage() {
                   <Link className="button" to={needsNewAccount ? '/settings?action=new-account' : withAccountParam('/settings?action=import-cookie', selectedAccountId)}>
                     {needsNewAccount ? '新增账号' : '配置账号'}
                   </Link></div>)}>
-        {source === 'local_import' ? '可上传文件或扫描服务器目录，归档后在这里查看。' : hasFilters ? '可组合关键词搜索文案、作者、话题或作品编号。' : lost ? '失效作品会在这里集中显示。'
-          : !collectionId && '归档本地媒体与元数据，或同步点赞和收藏。'}
+        {source === 'local_import' && !hasLocalImportFilters ? '导入作品后在此查看' : hasFilters ? '调整筛选或关键词后再试'
+          : !lost && !collectionId && '同步或导入作品后在此查看'}
       </EmptyState>)}
       {results.data && <Pagination page={page} pageSize={pageSize} total={results.data.total} onPage={goToPage} onSize={(size) => {
         savePreference(pageSizeKey, String(size))

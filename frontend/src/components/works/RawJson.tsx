@@ -5,6 +5,10 @@ import type { Json, RawVariant, WorkDetail } from '../../api/types'
 import { CopyButton, EmptyState, ErrorNotice } from '../ui'
 
 const labels: Record<RawVariant, string> = { latest: '最新', initial: '首次', tombstone: '失效存根', import_source: '导入原文' }
+const descriptions: Record<RawVariant, string> = {
+  latest: '最近一次有效快照', initial: '首次快照只写入一次',
+  tombstone: '独立保存的失效存根', import_source: '导入时保留的原始元数据',
+}
 const variants: RawVariant[] = ['latest', 'initial', 'tombstone', 'import_source']
 const jsonLimit = 512 * 1024
 const indentLimit = 100
@@ -45,15 +49,17 @@ function downloadRaw(text: string, awemeId: string, variant: RawVariant) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export function RawJson({ work, active, preferred }: { work: WorkDetail; active: boolean; preferred?: RawVariant }) {
+type RawRequest = { variant: RawVariant }
+
+export function RawJson({ work, active, request }: { work: WorkDetail; active: boolean; request?: RawRequest }) {
   const available = { latest: work.has_raw_latest, initial: work.has_raw_initial, tombstone: work.has_raw_tombstone, import_source: work.has_import_source }
-  const [selection, setSelection] = useState<RawVariant>()
+  const [selection, setSelection] = useState<{ variant: RawVariant; request?: RawRequest }>()
   const [cache, setCache] = useState<Partial<Record<RawVariant, string>>>({})
   const [failure, setFailure] = useState<{ variant: RawVariant; error: unknown }>()
   const [retry, setRetry] = useState(0)
   const [plain, setPlain] = useState(false)
   const [expansion, setExpansion] = useState({ expanded: false, revision: 0 })
-  const requested = selection ?? preferred
+  const requested = selection && selection.request === request ? selection.variant : request?.variant
   const variant = requested && available[requested] ? requested : variants.find((item) => available[item])
   const source = variant ? cache[variant] : undefined
   const id = work.id
@@ -82,8 +88,8 @@ export function RawJson({ work, active, preferred }: { work: WorkDetail; active:
   return <div className="stack" hidden={!active}>
     <div className="segmented options" role="group" aria-label="原始 JSON 变体">
       {variants.filter((value) => value !== 'import_source' || work.has_import_source).map((value) => <button type="button" key={value} disabled={!available[value]} className={value === variant ? 'selected' : ''}
-        aria-pressed={value === variant} title={!available[value] ? '此快照暂无文件' : undefined}
-        onClick={() => { setSelection(value); setPlain(false) }}>{labels[value]}</button>)}
+        aria-pressed={value === variant} title={available[value] ? descriptions[value] : '此快照暂无文件'}
+        onClick={() => { setSelection({ variant: value, request }); setPlain(false) }}>{labels[value]}</button>)}
     </div>
     {!variant || missing ? <EmptyState title={variant ? `当前作品没有${labels[variant]} JSON` : '暂无原始 JSON 快照'} />
       : error && source === undefined ? <ErrorNotice error={error} retry={() => { setFailure(undefined); setRetry(retry + 1) }} />
@@ -106,6 +112,5 @@ export function RawJson({ work, active, preferred }: { work: WorkDetail; active:
               : <div className="json-view mono"><JsonNode key={`${variant}:${expansion.revision}`} value={decoded.tree}
                 depth={0} expanded={expansion.expanded} /></div>}
           </>}
-    <p className="muted">首次快照只写入一次。失效存根与最近一次有效快照分别保存。</p>
   </div>
 }

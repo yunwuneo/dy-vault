@@ -176,7 +176,14 @@ async def test_local_validation_credentials_limit_and_contract(tmp_path):
         for query in ("page=1&cursor=garbage", "q=" + "word+" * 13, "sort=source_order"):
             assert (await client.get(f"{API}/works?{query}")).status_code == 422
         spec = (await client.get("/api/openapi.json")).json()
-        assert len(spec["paths"]) == 52
+        assert len(spec["paths"]) == 53
+        dashboard = spec["paths"][f"{API}/system/dashboard"]["get"]
+        assert {item["name"] for item in dashboard["parameters"]} == {
+            "account_id", "days", "tz_offset_minutes",
+        }
+        assert dashboard["responses"]["200"]["content"]["application/json"]["schema"] == {
+            "$ref": "#/components/schemas/DashboardResponse",
+        }
         assert {"get", "head"} <= spec["paths"][f"{API}/media/{{asset_id}}"].keys()
         assert {"get", "delete"} <= spec["paths"][f"{API}/imports/batches/{{batch_id}}"].keys()
         assert "WorksPage" in spec["components"]["schemas"]

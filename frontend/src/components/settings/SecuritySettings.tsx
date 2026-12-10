@@ -5,7 +5,7 @@ import type { ApiKeyView } from '../../api/types'
 import { useAction } from '../../hooks/useAction'
 import { useResource } from '../../hooks/useResource'
 import { useVault } from '../Layout/VaultProvider'
-import { CopyButton, Dialog, ErrorNotice, Pill, Time } from '../ui'
+import { CopyButton, Dialog, ErrorNotice, Time } from '../ui'
 
 function CreateKey({ close, refresh }: { close: () => void; refresh: () => void }) {
   const [name, setName] = useState('')
@@ -61,8 +61,8 @@ export function SecuritySettings() {
   const [creating, setCreating] = useState(false)
   const [revoking, setRevoking] = useState<ApiKeyView>()
   return <section className="panel stack" id="security" aria-labelledby="security-title">
-    <div className="panel-heading"><h2 id="security-title">访问安全</h2><Pill>password</Pill></div>
-    <div className="spread wrap"><p className="muted">管理员登录使用 HttpOnly 会话 Cookie。</p>
+    <div className="panel-heading"><h2 id="security-title">访问安全</h2></div>
+    <div className="spread wrap"><p className="muted">已启用管理员口令登录。</p>
       <button type="button" className="button" disabled={logoutAction.pending} onClick={() => void logoutAction.run(logout)}><LogOut size={15} />退出登录</button></div>
     <ErrorNotice error={logoutAction.error} />
     <div className="panel-heading"><h3>API Key</h3>
@@ -72,9 +72,9 @@ export function SecuritySettings() {
     {keys.data?.length === 0 && <p className="panel-empty">尚未创建 API Key。</p>}
     {!!keys.data?.length && <div className="table-scroll"><table className="data-table">
       <thead><tr>{['名称', '前缀', '最近使用', '状态', '操作'].map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
-      <tbody>{keys.data.map((item) => <tr key={item.id}>
+      <tbody>{keys.data.map((item) => <tr key={item.id} className={item.revoked_at ? 'revoked-key' : undefined}>
         <td>{item.name}</td><td><code>{item.key_prefix}••••</code></td><td><Time value={item.last_used_at} fallback="尚未使用" /></td>
-        <td><Pill tone={item.revoked_at ? 'neutral' : 'ok'} dot>{item.revoked_at ? '已吊销' : '有效'}</Pill></td>
+        <td><span className={`row nowrap tone-${item.revoked_at ? 'neutral' : 'ok'}`}><i className="status-dot" aria-hidden="true" />{item.revoked_at ? '已吊销' : '有效'}</span></td>
         <td>{!item.revoked_at && <button type="button" className="button small" onClick={() => { revoke.setError(undefined); setRevoking(item) }}>吊销</button>}</td>
       </tr>)}</tbody>
     </table></div>}

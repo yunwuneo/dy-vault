@@ -3,6 +3,7 @@ import { useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api, ApiError } from '../api/client'
 import type { AuthView } from '../api/types'
+import { Disclosure } from '../components/Disclosure'
 import { Brand } from '../components/ui'
 import { ThemeControl } from '../components/Layout/Theme'
 import { useAction } from '../hooks/useAction'
@@ -31,10 +32,10 @@ export function LoginPage({ onLogin, version }: { onLogin: (auth: AuthView) => v
   })
   return <main className="login-page">
     <div className="login-theme"><ThemeControl /></div>
-    <section className="panel login-card">
+    <section className="panel login-card glass-elevated">
       <Brand compact />
       <h1>dy-vault</h1>
-      <p className="muted">个人抖音防失效档案库</p>
+      <p className="muted">个人抖音归档库</p>
       <form className="stack" onSubmit={(event) => { event.preventDefault(); void submit() }}>
         <label className="field">管理员口令
           <span className="password-field">
@@ -44,14 +45,19 @@ export function LoginPage({ onLogin, version }: { onLogin: (auth: AuthView) => v
               onClick={() => setVisible(!visible)}>{visible ? <EyeOff size={16} /> : <Eye size={16} />}</button>
           </span>
         </label>
-        {action.error != null && <p className={`notice tone-${status === 429 ? 'warn' : 'danger'}`} role="alert">
-          {status === 401 ? '管理员口令错误，请重试。' : status === 429 ? '登录失败次数过多，请稍后再试。'
-            : status === 403 ? '同源校验未通过，请核对访问地址、反代协议与 DY_VAULT_TRUSTED_PROXIES。' : '登录请求失败，请稍后重试。'}
-        </p>}
+        {action.error != null && <div className={`notice tone-${status === 429 ? 'warn' : 'danger'}`}>
+          <p role="alert">{status === 401 ? '管理员口令错误，请重试。' : status === 429 ? '登录失败次数过多，请稍后再试。'
+            : status === 403 ? '同源校验未通过，请核对访问地址与反向代理配置。' : '登录请求失败，请稍后重试。'}</p>
+          {status === 403 && <Disclosure title="详情" variant="inline" className="error-details" lazy>
+            <p className="break-text">经反向代理访问时，请核对转发协议与 <code>DY_VAULT_TRUSTED_PROXIES</code>。</p>
+          </Disclosure>}
+        </div>}
         <button className="button primary" disabled={action.pending || !password} type="submit"><LogIn size={16} />{action.pending ? '正在登录…' : '登录'}</button>
       </form>
-      <small className="muted">忘记口令时，请更新 <code>DY_VAULT_ADMIN_PASSWORD_HASH</code> 后重启容器。</small>
-      {version && <small className="muted mono">v{version}</small>}
+      <Disclosure variant="inline" title="忘记口令？" className="login-reset" lazy>
+        <p className="muted break-text">请在部署配置中更新 <code>DY_VAULT_ADMIN_PASSWORD_HASH</code>，然后重建容器。</p>
+      </Disclosure>
     </section>
+    {version && <small className="subtle mono">v{version}</small>}
   </main>
 }

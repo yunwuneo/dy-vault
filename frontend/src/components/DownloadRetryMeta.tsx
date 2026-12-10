@@ -3,7 +3,7 @@ import { useEffect } from 'react'
 import type { AssetView, DownloadView } from '../api/types'
 import { useCountdown } from '../hooks/useCountdown'
 import { invalidateSoon } from '../stores/updates'
-import { formatFutureCountdown } from '../utils/format'
+import { formatDuration, formatFutureCountdown } from '../utils/format'
 import { assetStatusLabels, downloadLabels, statusTone } from '../utils/labels'
 import { Pill } from './ui'
 
@@ -22,7 +22,7 @@ export function getDownloadVisualState(item: RetryData, now = Date.now()) {
 export function DownloadRetryMeta({ item, workId }: { item: RetryData; workId: number }) {
   const state = getDownloadVisualState(item)
   const until = state === 'scheduled' ? Date.parse(item.next_retry_at ?? '') || 0 : 0
-  const remaining = useCountdown(until)
+  const remaining = useCountdown(until, true)
   useEffect(() => {
     if (until && remaining === 0) {
       invalidateSoon('downloads', 2000)
@@ -31,11 +31,17 @@ export function DownloadRetryMeta({ item, workId }: { item: RetryData; workId: n
   }, [remaining, until, workId])
   const expired = item.status === 'url_expired' || item.error_code === 'DOWNLOAD_URL_EXPIRED'
   const attempts = item.attempt_count != null && item.max_attempts != null
+    && (item.attempt_count > 1 || !['queued', 'succeeded', 'ready', 'running', 'pending', 'canceled'].includes(state))
     ? <small className="muted tabular-nums">第 {item.attempt_count}/{item.max_attempts} 次</small> : null
-  if (state === 'scheduled') return <div className="row wrap retry-meta">
-    <Pill tone="warn" className="dashed"><Clock size={13} />等待自动重试</Pill>{attempts}
-    <small className="muted">{formatFutureCountdown(remaining)}{expired && ' · 届时自动刷新链接'}</small>
-  </div>
+  if (state === 'scheduled') {
+    const duration = formatDuration(remaining * 1000) || '00:00'
+    const countdown = remaining >= 3600 ? duration.padStart(8, '0') : duration
+    return <div className="row wrap retry-meta">
+      <Pill tone="warn" title={`${formatFutureCountdown(remaining)}${expired ? '，届时会刷新链接' : ''}`}>
+        <Clock size={13} />待重试{until > 0 && ` · ${countdown}`}
+      </Pill>{attempts}
+    </div>
+  }
   if (state === 'paused_account') return <div className="row wrap retry-meta"><Pill className="dashed">等待账号恢复</Pill>{attempts}</div>
   if (state === 'exhausted') return <div className="row wrap retry-meta"><Pill tone="danger">已耗尽重试</Pill>{attempts}</div>
   if (state === 'running') return <div className="row wrap retry-meta">

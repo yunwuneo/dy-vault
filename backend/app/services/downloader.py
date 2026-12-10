@@ -21,6 +21,7 @@ from app.collectors.errors import RateLimitedError
 from app.db.models import Account, DownloadTask, MediaAsset, Work, format_utc, utc_now
 from app.repositories.jobs_repo import JobsRepository
 from app.repositories.works_repo import WorksRepository, clear_asset_retries
+from app.security.redaction import redact_text
 from app.security.url_guard import build_guarded_async_client, sanitize_and_validate_url
 from app.services.download_retry import (
     FAILED_DOWNLOAD_STATUSES,
@@ -614,7 +615,7 @@ class MediaDownloader:
             account = await session.get(Account, row.account_id) if row.account_id is not None else None
             row.status = status
             row.updated_at = utc_now()
-            row.last_error = message
+            row.last_error = redact_text(message) if message is not None else None
             row.error_code = error_code
             row.next_retry_at = None
             row.bytes_downloaded, row.bytes_total = self.bus.live_progress.get(task.id, (0, None))
@@ -624,7 +625,7 @@ class MediaDownloader:
             work = await session.get(Work, task.work_id)
             was_archived = work.archive_status == "archived"
             await self.works.update_asset_in_transaction(
-                session, affected, task.asset_id, asset_status, last_error=message, **asset_fields,
+                session, affected, task.asset_id, asset_status, last_error=row.last_error, **asset_fields,
             )
             row.finished_at = None if status == "queued" else utc_now()
             if status in FAILED_DOWNLOAD_STATUSES and not defer_refresh:

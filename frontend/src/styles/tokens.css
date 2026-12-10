@@ -5,7 +5,13 @@
   color-scheme: light;
 
   /* ── 背景层级 ── */
-  --bg-canvas: #f6f7f8;           /* 侧边栏与全局外底 */
+  --bg-canvas: #eef2f7;
+  --bg-ambient: radial-gradient(ellipse at 12% 4%, rgba(110, 174, 255, .22), transparent 45%),
+    radial-gradient(ellipse at 86% 8%, rgba(164, 148, 255, .16), transparent 42%),
+    radial-gradient(ellipse at 76% 88%, rgba(102, 218, 194, .14), transparent 47%),
+    linear-gradient(180deg, #f3f6fb 0%, #eaf0f6 100%);
+  --bg-card: rgba(255, 255, 255, .86);
+  --bg-card-hover: rgba(255, 255, 255, .96);
   --bg-surface: #ffffff;          /* 主工作区、表单卡片、详情检视栏 */
   --bg-surface-subtle: #f0f2f5;   /* 分段轨道、次级芯片、表头、只读块 */
   --bg-surface-hover: #e7ebf0;    /* 控件悬停态 */
@@ -23,22 +29,22 @@
   --border-inset: transparent;
 
   /* ── 文字层级 ── */
-  --text-primary: #111318;
-  --text-secondary: #4a5260;
-  --text-tertiary: #687082;
+  --text-primary: #1d1d1f;
+  --text-secondary: #515662;
+  --text-tertiary: #5f6777;
   --text-inverse: #ffffff;
 
-  /* ── 主强调色（克制档案靛蓝） ── */
-  --accent: #3b5bdb;
-  --accent-hover: #314cc2;
+  /* ── 主强调色 ── */
+  --accent: #0071e3;
+  --accent-hover: #005ec2;
   --accent-fg: #ffffff;
-  --accent-text: #2f4ac4;
-  --accent-soft: rgba(59, 91, 219, 0.09);
-  --accent-border: rgba(59, 91, 219, 0.26);
+  --accent-text: #005bb8;
+  --accent-soft: rgba(0, 113, 227, .10);
+  --accent-border: rgba(0, 113, 227, .24);
 
   /* ── 语义：健康 / 已归档（active / archived / ready / succeeded） ── */
-  --ok-dot: #0d9488;
-  --ok-text: #0f766e;
+  --ok-dot: #16856e;
+  --ok-text: #14675a;
   --ok-bg: rgba(13, 148, 136, 0.1);
   --ok-border: rgba(13, 148, 136, 0.26);
 
@@ -49,15 +55,15 @@
   --preserved-border: rgba(217, 119, 6, 0.34);
 
   /* ── 语义：进行中（downloading / running） ── */
-  --progress-dot: #2563eb;
-  --progress-text: #1d4ed8;
+  --progress-dot: #0071e3;
+  --progress-text: #1756aa;
   --progress-bg: rgba(37, 99, 235, 0.1);
   --progress-border: rgba(37, 99, 235, 0.26);
 
   /* ── 语义：告警 / 登录过期（session_expired / paused_auth / partial / url_expired / warning） ── */
   --warn-dot: #d97706;
   --warn-text: #8a4b08;
-  --warn-bg: #fef7e6;
+  --warn-bg: rgba(222, 146, 26, .13);
   --warn-border: rgba(217, 119, 6, 0.38);
 
   /* ── 语义：失败 / 风控熔断（verification_required / paused_verification / failed / error） ── */
@@ -66,14 +72,58 @@
   --danger-solid-hover: #b42318;
   --danger-fg: #ffffff;
   --danger-text: #b42318;
-  --danger-bg: #fef3f2;
+  --danger-bg: rgba(226, 78, 70, .10);
   --danger-border: rgba(217, 45, 32, 0.32);
 
   /* ── 语义：中性静态（pending / queued / paused_manual / unconfigured / canceled / stub） ── */
   --neutral-dot: #687082;
   --neutral-text: #4a5260;
-  --neutral-bg: #eff1f4;
+  --neutral-bg: rgba(87, 105, 129, .10);
   --neutral-border: rgba(15, 23, 42, 0.14);
+
+  --chart-video: #0071e3;
+  --chart-image: #8b68d4;
+  --chart-live: #137f72;
+  --chart-audio: #d28032;
+  --chart-cover: #c65d91;
+  --chart-other: #7b879e;
+  --chart-discovered: #7da7d6;
+  --chart-track: rgba(87, 105, 129, .16);
+
+  --glass-canvas-bg: rgba(249, 252, 255, .72);
+  --glass-canvas-blur: blur(28px) saturate(185%);
+  --glass-canvas-border: rgba(255, 255, 255, .82);
+  --glass-canvas-outer-ring: rgba(61, 83, 116, .13);
+  --glass-canvas-highlight: inset 0 1px 0 rgba(255, 255, 255, .75);
+  --glass-canvas-shadow: 0 8px 28px rgba(39, 65, 102, .08);
+  --glass-canvas-solid: #f4f7fb;
+
+  --glass-surface-bg: rgba(255, 255, 255, .69);
+  --glass-surface-blur: blur(20px) saturate(165%);
+  --glass-surface-border: rgba(255, 255, 255, .88);
+  --glass-surface-outer-ring: rgba(71, 97, 130, .12);
+  --glass-surface-highlight: inset 0 1px 0 rgba(255, 255, 255, .85);
+  --glass-surface-shadow: 0 7px 24px rgba(39, 65, 102, .08);
+  --glass-surface-solid: #f9fbfd;
+
+  --glass-elevated-bg: rgba(251, 253, 255, .87);
+  --glass-elevated-blur: blur(32px) saturate(195%);
+  --glass-elevated-border: rgba(255, 255, 255, .9);
+  --glass-elevated-outer-ring: rgba(64, 84, 112, .14);
+  --glass-elevated-highlight: inset 0 1px 0 rgba(255, 255, 255, .87);
+  --glass-elevated-shadow: 0 14px 44px rgba(38, 56, 84, .15);
+  --glass-elevated-solid: #fcfdff;
+
+  --glass-pill-bg: rgba(255, 255, 255, .59);
+  --glass-pill-blur: blur(12px) saturate(150%);
+  --glass-pill-border: rgba(255, 255, 255, .77);
+  --glass-pill-outer-ring: rgba(62, 83, 110, .12);
+  --glass-pill-highlight: inset 0 1px 0 rgba(255, 255, 255, .65);
+  --glass-pill-shadow: 0 2px 5px rgba(39, 65, 102, .07);
+  --glass-pill-solid: #eef3f8;
+
+  --glass-pill-active-bg: rgba(255, 255, 255, .92);
+  --glass-pill-hover-bg: rgba(231, 240, 251, .83);
 
   /* 账号身份 */
   --acct-0-bg: #e0e6f6;
@@ -117,17 +167,19 @@
   --focus-ring: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--accent);
 
   /* ── 圆角 ── */
-  --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 11px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+  --radius-2xl: 24px;
   --radius-full: 9999px;
 
   /* ── 布局尺寸 ── */
-  --sidebar-width: 220px;
-  --sidebar-collapsed-width: 64px;
+  --sidebar-width: 232px;
+  --sidebar-collapsed-width: 76px;
   --topbar-height: 56px;
+  --mobile-nav-clearance: calc(80px + env(safe-area-inset-bottom));
   --inspector-width: 400px;
 
   /* ── 层级（Z-Index） ── */
@@ -144,6 +196,8 @@
   --z-toast: 70;
 
   /* ── 动效 ── */
+  --font-display: "SF Pro Display", var(--font-sans);
+  --ease-glass: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --duration-fast: 120ms;
   --duration-base: 180ms;
@@ -153,7 +207,13 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --bg-canvas: #0c0d10;
+  --bg-canvas: #080b10;
+  --bg-ambient: radial-gradient(ellipse at 12% 4%, rgba(35, 79, 147, .24), transparent 45%),
+    radial-gradient(ellipse at 86% 8%, rgba(80, 60, 130, .18), transparent 42%),
+    radial-gradient(ellipse at 76% 88%, rgba(31, 99, 93, .13), transparent 47%),
+    linear-gradient(180deg, #0b0f16 0%, #07090e 100%);
+  --bg-card: rgba(23, 27, 36, .84);
+  --bg-card-hover: rgba(30, 35, 47, .94);
   --bg-surface: #121418;
   --bg-surface-subtle: #191c22;
   --bg-surface-hover: #22262f;
@@ -169,25 +229,26 @@
   --border-strong: rgba(255, 255, 255, 0.24);
   --border-inset: rgba(255, 255, 255, 0.04);
 
-  --text-primary: #f2f4f7;
-  --text-secondary: #a6aebd;
-  --text-tertiary: #7e8696;
+  --text-primary: #f5f5f7;
+  --text-secondary: #a8b0be;
+  --text-tertiary: #8891a3;
   --text-inverse: #0e1014;
 
-  --accent: #6b8aff;
-  --accent-hover: #829dff;
-  --accent-fg: #0b1020;
-  --accent-text: #95acff;
-  --accent-soft: rgba(107, 138, 255, 0.14);
-  --accent-border: rgba(107, 138, 255, 0.34);
+  --accent: #0a6fe0;
+  --accent-hover: #085ec0;
+  --accent-hover-fg: #ffffff;
+  --accent-fg: #ffffff;
+  --accent-text: #66b2ff;
+  --accent-soft: rgba(56, 155, 255, .15);
+  --accent-border: rgba(56, 155, 255, .32);
 
   --ok-dot: #2dd4bf;
-  --ok-text: #5eead4;
+  --ok-text: #78dcc7;
   --ok-bg: rgba(45, 212, 191, 0.13);
   --ok-border: rgba(45, 212, 191, 0.3);
 
   --preserved-dot: #f59e0b;
-  --preserved-text: #fcd34d;
+  --preserved-text: #f2cd82;
   --preserved-bg: rgba(245, 158, 11, 0.16);
   --preserved-border: rgba(245, 158, 11, 0.36);
 
@@ -197,21 +258,65 @@
   --progress-border: rgba(96, 165, 250, 0.3);
 
   --warn-dot: #f59e0b;
-  --warn-text: #fde68a;
+  --warn-text: #f7d497;
   --warn-bg: rgba(217, 119, 6, 0.18);
   --warn-border: rgba(245, 158, 11, 0.42);
 
   --danger-dot: #f97066;
   --danger-solid: #cf3438;
   --danger-solid-hover: #b82b2f;
-  --danger-text: #fda29b;
+  --danger-text: #ffb4ac;
   --danger-bg: rgba(217, 45, 32, 0.18);
   --danger-border: rgba(249, 112, 102, 0.42);
 
   --neutral-dot: #7e8696;
   --neutral-text: #a6aebd;
-  --neutral-bg: #1d2129;
+  --neutral-bg: rgba(164, 180, 207, .12);
   --neutral-border: rgba(255, 255, 255, 0.12);
+
+  --chart-video: #66b2ff;
+  --chart-image: #b393f0;
+  --chart-live: #50c6ae;
+  --chart-audio: #e6a664;
+  --chart-cover: #e88ab8;
+  --chart-other: #8d9ab1;
+  --chart-discovered: #517cab;
+  --chart-track: var(--neutral-bg);
+
+  --glass-canvas-bg: rgba(20, 25, 35, .75);
+  --glass-canvas-blur: blur(28px) saturate(180%);
+  --glass-canvas-border: rgba(242, 248, 255, .12);
+  --glass-canvas-outer-ring: rgba(0, 0, 0, .32);
+  --glass-canvas-highlight: inset 0 1px 0 rgba(255, 255, 255, .08);
+  --glass-canvas-shadow: 0 8px 30px rgba(0, 0, 0, .23);
+  --glass-canvas-solid: #171c26;
+
+  --glass-surface-bg: rgba(25, 30, 41, .76);
+  --glass-surface-blur: blur(20px) saturate(160%);
+  --glass-surface-border: rgba(230, 240, 255, .12);
+  --glass-surface-outer-ring: rgba(0, 0, 0, .4);
+  --glass-surface-highlight: inset 0 1px 0 rgba(255, 255, 255, .06);
+  --glass-surface-shadow: 0 8px 28px rgba(0, 0, 0, .24);
+  --glass-surface-solid: #1a202a;
+
+  --glass-elevated-bg: rgba(31, 36, 48, .9);
+  --glass-elevated-blur: blur(32px) saturate(190%);
+  --glass-elevated-border: rgba(237, 245, 255, .17);
+  --glass-elevated-outer-ring: rgba(0, 0, 0, .42);
+  --glass-elevated-highlight: inset 0 1px 0 rgba(255, 255, 255, .08);
+  --glass-elevated-shadow: 0 14px 44px rgba(0, 0, 0, .48);
+  --glass-elevated-solid: #222835;
+
+  --glass-pill-bg: rgba(43, 50, 64, .62);
+  --glass-pill-blur: blur(12px) saturate(150%);
+  --glass-pill-border: rgba(226, 238, 255, .13);
+  --glass-pill-outer-ring: rgba(0, 0, 0, .28);
+  --glass-pill-highlight: inset 0 1px 0 rgba(255, 255, 255, .06);
+  --glass-pill-shadow: 0 2px 5px rgba(0, 0, 0, .19);
+  --glass-pill-solid: #2a3140;
+
+  --glass-pill-active-bg: rgba(85, 109, 146, .3);
+  --glass-pill-hover-bg: rgba(78, 100, 131, .29);
 
   /* 账号身份 */
   --acct-0-bg: #303b57;
@@ -310,5 +415,36 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root, :root[data-theme] {
+    --glass-canvas-bg: var(--glass-canvas-solid);
+    --glass-surface-bg: var(--glass-surface-solid);
+    --glass-elevated-bg: var(--glass-elevated-solid);
+    --glass-pill-bg: var(--glass-pill-solid);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root, :root[data-theme] {
+    --bg-ambient: none;
+    --bg-card: var(--bg-surface);
+    --bg-card-hover: var(--bg-surface-elevated);
+    --glass-canvas-bg: var(--glass-canvas-solid);
+    --glass-surface-bg: var(--glass-surface-solid);
+    --glass-elevated-bg: var(--glass-elevated-solid);
+    --glass-pill-bg: var(--glass-pill-solid);
+    --glass-pill-active-bg: #ffffff;
+    --glass-pill-hover-bg: #e7f0fb;
+    --glass-canvas-blur: none;
+    --glass-surface-blur: none;
+    --glass-elevated-blur: none;
+    --glass-pill-blur: none;
+  }
+  :root[data-theme="dark"] {
+    --glass-pill-active-bg: #303d53;
+    --glass-pill-hover-bg: #2d394d;
   }
 }

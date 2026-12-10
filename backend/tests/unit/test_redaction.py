@@ -36,6 +36,10 @@ from app.security.redaction import (
         "request={'cookie': {'value': 'private-value'}}",
         "key dyv_private-value",
         "https://example.com/?%73essionid=private-value",
+        "/path?x-signature=private-value",
+        "/path?Signature=private-value",
+        "/path?X-Bogus=private-value",
+        "/path?a%5Fbogus=private-value",
     ],
 )
 def test_header_and_token_redaction(text):

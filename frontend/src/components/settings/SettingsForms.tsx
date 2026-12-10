@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { api, ApiError } from '../../api/client'
 import type { AccountView, RuntimeSettings, SyncScope } from '../../api/types'
@@ -6,11 +6,14 @@ import { useAction } from '../../hooks/useAction'
 import { invalidate } from '../../stores/updates'
 import { accountSettingsLink } from '../../utils/accounts'
 import { accountLabels, scopeLabels } from '../../utils/labels'
+import { Disclosure } from '../Disclosure'
 import { useVault } from '../Layout/VaultProvider'
-import { Bytes, ErrorNotice, Pill } from '../ui'
+import { Bytes, ErrorNotice } from '../ui'
 
 type SyncDraft = { secUid?: string; label?: string; enabled?: boolean; scopes?: SyncScope[]; poll?: string; deep?: string }
 const scopeOptions = ['like', 'bookmark', 'collections'] as const
+const recommendedPoll = 120
+const recommendedDeep = 7
 
 export function AccountPolicyForm({ account, busy }: { account: AccountView; busy: boolean }) {
   const [draft, setDraft] = useState<SyncDraft>({})
@@ -47,16 +50,20 @@ export function AccountPolicyForm({ account, busy }: { account: AccountView; bus
       notify('同步策略已保存')
     })
   }}>
-    <div className="row wrap"><h3>定时同步策略</h3>{changed && <Pill tone="warn">未保存</Pill>}</div>
+    <div className="panel-heading">
+      <div className="row wrap"><h3>定时同步策略</h3>{changed && <small className="text-warn">未保存</small>}</div>
+      <button type="button" className="button small flat" disabled={action.pending || busy}
+        onClick={() => setDraft({ ...draft, poll: String(recommendedPoll), deep: String(recommendedDeep) })}>恢复推荐值</button>
+    </div>
     <fieldset className="stack" disabled={action.pending || busy}>
       <label className="field">账号展示名<input value={label} required maxLength={128} onChange={(event) => setDraft({ ...draft, label: event.target.value })} /></label>
-      <details className="inline-details"><summary>高级选项 · 手工兜底 sec_uid</summary>
+      <Disclosure variant="ghost" title="手动指定 sec_uid">
         <label className="field">sec_uid<input className="mono" maxLength={2048} value={secUid}
           onChange={(event) => setDraft({ ...draft, secUid: event.target.value })} />
           <small className="muted">读取点赞列表需要 sec_uid。登录态探测通常会自动获取该字段。</small>
         </label>
-      </details>
-      <label className="checkbox"><input type="checkbox" checked={enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />启用定时同步</label>
+      </Disclosure>
+      <label className="row fit"><input className="switch" type="checkbox" role="switch" checked={enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />启用定时同步</label>
       {account.auth_status !== 'active' && <p className="muted">账号当前为「{accountLabels[account.auth_status]}」。恢复正常后，定时同步按此设置执行。</p>}
       <fieldset className="stack tight"><legend>同步维度</legend>
         <div className="row wrap">{scopeOptions.map((scope) => <label className="checkbox" key={scope}>
@@ -67,9 +74,11 @@ export function AccountPolicyForm({ account, busy }: { account: AccountView; bus
       {scopes.length === 0 && <p className="notice tone-warn" role="alert">至少启用一个维度，定时同步才会抓取新作品。</p>}
       <div className="field-grid">
         <label className="field">增量轮询周期（分钟）<input type="number" min={15} max={43200} step={1} required value={poll}
-          onChange={(event) => setDraft({ ...draft, poll: event.target.value })} /><small className="muted">低风控推荐值 120 分钟</small></label>
+          placeholder={String(recommendedPoll)} title={`推荐值 ${recommendedPoll} 分钟`}
+          onChange={(event) => setDraft({ ...draft, poll: event.target.value })} /></label>
         <label className="field">深度对账周期（天）<input type="number" min={1} max={365} step={1} required value={deep}
-          onChange={(event) => setDraft({ ...draft, deep: event.target.value })} /><small className="muted">低风控推荐值 7 天</small></label>
+          placeholder={String(recommendedDeep)} title={`推荐值 ${recommendedDeep} 天`}
+          onChange={(event) => setDraft({ ...draft, deep: event.target.value })} /></label>
       </div>
       {Number(poll) >= 15 && Number(poll) < 30 && <p className="notice tone-warn">频繁请求可能增加触发验证的概率，建议间隔至少 60 分钟。</p>}
     </fieldset>
@@ -100,28 +109,34 @@ const groups: { title: string; fields: Field[] }[] = [
     { key: 'global_request_delay_min_sec', label: '全局最小请求延迟', unit: '秒', min: 0, max: 300, recommended: 2, decimal: true },
     { key: 'global_request_delay_max_sec', label: '全局最大请求延迟', unit: '秒', min: 0, max: 300, recommended: 4, decimal: true },
   ] },
-  { title: '下载并发与磁盘保护', fields: [
-    { key: 'download_concurrency', label: '最大下载并发', min: 1, max: 4, recommended: 2 },
-    { key: 'max_video_size_mb', label: '单视频体积上限', unit: 'MB', min: 1, max: maxMb, recommended: 2048 },
+  { title: '其他资产', fields: [
     { key: 'max_other_asset_size_mb', label: '其他单资产体积上限', unit: 'MB', min: 1, max: maxMb, recommended: 100 },
-    { key: 'min_free_disk_mb', label: '最低预留磁盘空间', unit: 'MB', min: 64, max: maxMb, recommended: 1024 },
   ] },
+]
+const commonFields: Field[] = [
+  { key: 'download_concurrency', label: '最大下载并发', min: 1, max: 4, recommended: 2 },
+  { key: 'max_video_size_mb', label: '单视频体积上限', unit: 'MB', min: 1, max: maxMb, recommended: 2048 },
+  { key: 'min_free_disk_mb', label: '最低预留磁盘空间', unit: 'MB', min: 64, max: maxMb, recommended: 1024 },
 ]
 const retryFields: Field[] = [
   { key: 'download_max_attempts', label: '最大尝试次数', min: 1, max: 10, recommended: 3 },
   { key: 'download_retry_base_delay_sec', label: '初始退避', unit: '秒', min: 10, max: 86400, recommended: 60 },
   { key: 'download_retry_max_delay_sec', label: '最大退避', unit: '秒', min: 10, max: 604800, recommended: 3600 },
 ]
-const fields = [...groups, { fields: retryFields }].flatMap((group) => group.fields)
+const advancedFields = [...groups.flatMap((group) => group.fields), ...retryFields]
+const fields = [...commonFields, ...advancedFields]
 const switches = [
+  { key: 'download_auto_retry_enabled', title: '下载失败自动重试', recommended: true },
   { key: 'download_author_avatar', title: '保存作者头像快照', recommended: true },
-  { key: 'download_video_audio_track', title: '为视频额外保存独立音轨', recommended: false },
+  { key: 'download_video_audio_track', title: '额外保存独立音轨', recommended: false },
 ] as const
-type SettingsDraft = Partial<Record<NumericKey, string> & Pick<RuntimeSettings, typeof switches[number]['key'] | 'download_auto_retry_enabled'>>
+type SettingsDraft = Partial<Record<NumericKey, string> & Pick<RuntimeSettings, typeof switches[number]['key']>>
 
 export function DownloadSettings({ settings }: { settings: RuntimeSettings }) {
   const { settings: resource, stats, notify } = useVault()
   const [draft, setDraft] = useState<SettingsDraft>({})
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const fieldId = useId()
   const action = useAction()
   const numericValue = (key: NumericKey) => draft[key] ?? String(settings[key])
   const patch: Partial<RuntimeSettings> = {}
@@ -132,8 +147,8 @@ export function DownloadSettings({ settings }: { settings: RuntimeSettings }) {
     if (draft[key] !== undefined && draft[key] !== settings[key]) patch[key] = draft[key]
   }
   const autoRetry = draft.download_auto_retry_enabled ?? settings.download_auto_retry_enabled
-  if (autoRetry !== settings.download_auto_retry_enabled) patch.download_auto_retry_enabled = autoRetry
   const dirty = Object.keys(patch).length > 0 || fields.some(({ key }) => draft[key] === '')
+  const advancedDirtyCount = advancedFields.filter(({ key }) => key in patch || draft[key] === '').length
   const ordered = Number(numericValue('request_delay_max_sec')) >= Number(numericValue('request_delay_min_sec'))
   const globalOrdered = Number(numericValue('global_request_delay_max_sec')) >= Number(numericValue('global_request_delay_min_sec'))
   const retryOrdered = Number(numericValue('download_retry_max_delay_sec')) >= Number(numericValue('download_retry_base_delay_sec'))
@@ -143,24 +158,49 @@ export function DownloadSettings({ settings }: { settings: RuntimeSettings }) {
     return Boolean(input) && (decimal ? Number.isFinite(value) : Number.isSafeInteger(value)) && value >= min && (max === undefined || value <= max)
   }
   const retryValid = retryOrdered && retryFields.every(validNumber)
-  const valid = ordered && globalOrdered && retryValid && groups.every((group) => group.fields.every(validNumber))
+  const advancedValid = ordered && globalOrdered && retryValid && groups.every(({ fields }) => fields.every(validNumber))
+  const valid = advancedValid && commonFields.every(validNumber)
+  if (!advancedValid && !advancedOpen) setAdvancedOpen(true)
+  const advancedMeta = !advancedValid ? ' · 存在无效项' : advancedDirtyCount > 0 ? ` · 已改 ${advancedDirtyCount} 项` : ''
   function recommend() {
     const values: SettingsDraft = {}
     for (const { key, recommended } of fields) values[key] = String(recommended)
     for (const { key, recommended } of switches) values[key] = recommended
-    values.download_auto_retry_enabled = true
     setDraft(values)
   }
   const retries = retryValid ? Number(numericValue('download_max_attempts')) - 1 : 0
   const example = Array.from({ length: retries }, (_, index) =>
     Math.min(Number(numericValue('download_retry_max_delay_sec')), Number(numericValue('download_retry_base_delay_sec')) * 2 ** index)
   ).map((seconds) => seconds % 60 === 0 ? `${seconds / 60} 分钟` : `${seconds} 秒`).join(' → ')
-  function numberField({ key, label, unit, min, max, decimal, recommended }: Field) {
-    return <label className="field" key={key}>{label}{unit && `（${unit}）`}
+  function numberField(field: Field, hint?: ReactNode) {
+    const { key, label, unit, min, max, decimal, recommended } = field
+    const invalid = !validNumber(field)
+    const errorId = `${fieldId}-${key}-error`
+    return <label className="field" key={key}>
+      <span className="row wrap">{label}{unit && `（${unit}）`}{hint}</span>
       <input type="number" required value={numericValue(key)} min={min} max={max} step={decimal ? 'any' : 1}
+        placeholder={String(recommended)} title={`推荐值 ${recommended}${unit ? ` ${unit}` : ''}`}
+        aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined}
         onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} />
-      <small className="muted">低风控推荐值 {recommended}{unit && ` ${unit}`}</small>
+      {invalid && <small id={errorId} className="text-warn">请输入{max === undefined ? `至少为 ${min} 的` : `${min} 至 ${max} 之间的`}{decimal ? '数值' : '整数'}。</small>}
     </label>
+  }
+  function renderNumberField(field: Field) {
+    const { key, label, recommended } = field
+    if (key === 'download_concurrency' || key === 'max_concurrent_sync_accounts') {
+      return <div className="field" key={key}><span>{label}</span>
+        <div className="segmented options fit" role="group" aria-label={label}>
+          {[1, 2, 3, 4].map((count) => <button key={count} type="button" aria-pressed={numericValue(key) === String(count)}
+            title={count === recommended ? `推荐值 ${recommended}` : undefined}
+            className={numericValue(key) === String(count) ? 'selected' : ''}
+            onClick={() => setDraft({ ...draft, [key]: String(count) })}>{count}</button>)}
+        </div>
+      </div>
+    }
+    const freeSpace = key === 'min_free_disk_mb' && stats.data && <small className="subtle settings-free-space">
+      可用 /library <Bytes value={stats.data.library_free_bytes} /> · /data <Bytes value={stats.data.data_free_bytes} />
+    </small>
+    return numberField(field, freeSpace)
   }
   return <form className="panel stack" id="download-settings" aria-labelledby="download-settings-title" onSubmit={(event) => {
     event.preventDefault()
@@ -173,46 +213,44 @@ export function DownloadSettings({ settings }: { settings: RuntimeSettings }) {
       notify('全局设置已保存')
     })
   }}>
-    <h2 id="download-settings-title">同步与下载</h2>
-    {groups.map((group) => <fieldset className="stack settings-group" key={group.title} disabled={action.pending}>
-      <legend>{group.title}</legend>
-      <div className="field-grid">
-        {group.fields.map((field) => {
-          const { key, label, recommended } = field
-          return key === 'download_concurrency' || key === 'max_concurrent_sync_accounts'
-          ? <div className="field" key={key}><span>{label}</span>
-            <div className="segmented options fit" role="group" aria-label={label}>
-              {[1, 2, 3, 4].map((count) => <button key={count} type="button" aria-pressed={numericValue(key) === String(count)}
-                className={numericValue(key) === String(count) ? 'selected' : ''}
-                onClick={() => setDraft({ ...draft, [key]: String(count) })}>{count}{count === recommended && '（推荐）'}</button>)}</div>
-          </div> : numberField(field)
-        })}
+    <div className="panel-heading">
+      <div className="row wrap"><h2 id="download-settings-title">同步与下载</h2>{dirty && <small className="text-warn">未保存</small>}</div>
+      <button className="button small flat" type="button" onClick={recommend} disabled={action.pending}>恢复推荐值</button>
+    </div>
+    <fieldset className="stack settings-common" disabled={action.pending}>
+      <legend>常用设置</legend>
+      <div className="field-grid">{commonFields.map(renderNumberField)}</div>
+      <div className="row wrap settings-switches">{switches.map(({ key, title, recommended }) =>
+        <label className="row" key={key} title={`推荐值 ${recommended ? '开启' : '关闭'}`}>
+          <input className="switch" type="checkbox" role="switch" checked={draft[key] ?? settings[key]}
+            onChange={(event) => setDraft({ ...draft, [key]: event.target.checked })} />{title}
+        </label>)}
       </div>
-      {group === groups[0] && !ordered && <p className="notice tone-warn" role="alert">最大请求延迟必须大于或等于最小请求延迟。</p>}
-      {group === groups[1] && Number(numericValue('max_concurrent_sync_accounts')) >= 2 &&
-        <p className="notice tone-warn">并行同步会增加请求密度，建议保留账号错峰和全局延迟。</p>}
-      {group === groups[1] && !globalOrdered && <p className="notice tone-warn" role="alert">全局最大请求延迟必须大于或等于最小值。</p>}
-      {group === groups[2] && stats.data && <p className="muted">可用空间 · /library <Bytes value={stats.data.library_free_bytes} /> · /data <Bytes value={stats.data.data_free_bytes} /></p>}
-    </fieldset>)}
-    <fieldset className="stack settings-group" disabled={action.pending}><legend>下载自动退避重试</legend>
-      <label className="row"><input className="switch" type="checkbox" role="switch" checked={autoRetry}
-        onChange={(event) => setDraft({ ...draft, download_auto_retry_enabled: event.target.checked })} />启用自动重试</label>
-      <div className="field-grid">{retryFields.map(numberField)}</div>
-      {!retryOrdered && <p className="notice tone-warn" role="alert">最大退避必须大于或等于初始退避。</p>}
-      {retryOrdered && !retryValid && <p className="notice tone-warn" role="alert">请填写有效的尝试次数与退避间隔。</p>}
-      {autoRetry ? retryValid && <small className="muted">{retries > 0 ? `退避示例 · ${example}（实际时间含抖动）`
-        : '仅尝试一次，无自动重试。'}</small> : <small className="muted">自动重试已关闭。</small>}
     </fieldset>
-    <fieldset className="stack tight settings-group" disabled={action.pending}><legend>附加归档资产</legend>
-      {switches.map(({ key, title }) => <label className="checkbox" key={key}>
-        <input type="checkbox" checked={draft[key] ?? settings[key]} onChange={(event) => setDraft({ ...draft, [key]: event.target.checked })} />{title}</label>)}
-      <small className="muted">图文与实况的背景音乐始终随作品归档。</small>
-    </fieldset>
+    <Disclosure variant="surface" title="高级采集与风控参数" meta={`${advancedFields.length} 项${advancedMeta}`}
+      open={advancedOpen} onOpenChange={(open) => { if (open || advancedValid) setAdvancedOpen(open) }} lazy>
+      <div className="stack">
+        {groups.map((group) => <fieldset className="stack settings-group" key={group.title} disabled={action.pending}>
+          <legend>{group.title}</legend>
+          <div className="field-grid">{group.fields.map(renderNumberField)}</div>
+          {group === groups[0] && !ordered && <p className="text-warn" role="alert">最大请求延迟必须大于或等于最小请求延迟。</p>}
+          {group === groups[1] && !globalOrdered && <p className="text-warn" role="alert">全局最大请求延迟必须大于或等于最小值。</p>}
+          {group === groups[1] && Number(numericValue('max_concurrent_sync_accounts')) >= 2 &&
+            <p className="text-warn">并行同步会增加请求密度，建议保留账号错峰和全局延迟。</p>}
+        </fieldset>)}
+        <fieldset className="stack settings-group" disabled={action.pending}>
+          <legend>下载退避</legend>
+          <div className="field-grid">{retryFields.map((field) => numberField(field))}</div>
+          {!retryOrdered && <p className="text-warn" role="alert">最大退避必须大于或等于初始退避。</p>}
+          {autoRetry && retryValid && <small className="muted">{retries > 0 ? `退避示例 · ${example}（实际时间含抖动）`
+            : '仅尝试一次，无自动重试。'}</small>}
+        </fieldset>
+      </div>
+    </Disclosure>
     <ErrorNotice error={action.error} />
-    <div className="spread wrap"><button className="button" type="button" onClick={recommend} disabled={action.pending}>填入低风控推荐值</button>
-      <div className="actions"><button className="button" type="button" disabled={!dirty || action.pending}
-        onClick={() => { setDraft({}); action.setError(undefined) }}>还原更改</button>
-        <button className="button primary" type="submit" disabled={!dirty || !valid || action.pending}>保存全局设置</button></div>
+    <div className="actions"><button className="button" type="button" disabled={!dirty || action.pending}
+      onClick={() => { setDraft({}); action.setError(undefined) }}>还原更改</button>
+      <button className="button primary" type="submit" disabled={!dirty || !valid || action.pending}>保存全局设置</button>
     </div>
   </form>
 }

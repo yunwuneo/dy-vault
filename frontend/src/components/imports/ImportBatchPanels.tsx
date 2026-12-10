@@ -1,4 +1,4 @@
-import { Check, FileVideo, Images, Image, File, ShieldCheck } from 'lucide-react'
+import { Check, FileVideo, Images, Image, File } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { listImportBatches } from '../../api/endpoints'
@@ -8,7 +8,8 @@ import { useResource } from '../../hooks/useResource'
 import { onStream } from '../../stores/updates'
 import { formatNumber } from '../../utils/format'
 import { errorText, importBatchLabels, importFinished, importModeLabels, statusTone } from '../../utils/labels'
-import { Bytes, Dialog, ErrorNotice, Pill, Time } from '../ui'
+import { Disclosure } from '../Disclosure'
+import { Bytes, CopyButton, Dialog, ErrorNotice, Pill, Time } from '../ui'
 
 const steps = ['选择来源', '预检审阅', '导入与结果']
 const typeIcons = { video: FileVideo, image_album: Images, live_album: Image, unknown: File }
@@ -48,14 +49,22 @@ export function BatchIdentity({ batch, title }: { batch: ImportBatchView; title?
 export function ImportMessages({ warnings, errorCode, errorMessage }: {
   warnings: string[]; errorCode?: string | null; errorMessage?: string | null
 }) {
+  const readable = errorMessage && /\p{Script=Han}/u.test(errorMessage) && (!errorCode || !errorMessage.includes(errorCode))
+  const message = errorCode ? errorText(errorCode, readable ? errorMessage : '导入遇到问题，请查看详情。') : errorMessage
   return <>
-    {(errorCode || errorMessage) && <div className="notice tone-danger" role="alert">
-      <div>{errorCode ? errorText(errorCode, errorMessage ?? errorCode) : errorMessage}
-        {errorCode && <small className="mono error-code">{errorCode}</small>}</div>
+    {message && <div className="notice tone-danger">
+      <div role="alert">{message}</div>
+      {errorCode && <Disclosure key={errorCode} title="详情" variant="inline" className="error-details" lazy>
+        <div className="stack tight">
+          <div className="row wrap"><small className="mono error-code">错误码：{errorCode}</small>
+            <CopyButton value={errorCode} label="复制错误码" iconOnly /></div>
+          {errorMessage && errorMessage !== message && <p className="break-text">{errorMessage}</p>}
+        </div>
+      </Disclosure>}
     </div>}
-    {warnings.length > 0 && <details className="import-warnings"><summary>告警 ({formatNumber(warnings.length)})</summary>
-      <ul>{warnings.map((warning) => <li key={warning} className="break-text">{errorText(warning, warning)}</li>)}</ul>
-    </details>}
+    {warnings.length > 0 && <Disclosure variant="subtle" tone="warn" title="告警" meta={`${formatNumber(warnings.length)} 条`} lazy>
+      <ul className="import-warnings">{warnings.map((warning, index) => <li key={`${index}:${warning}`} className="break-text">{errorText(warning, warning)}</li>)}</ul>
+    </Disclosure>}
   </>
 }
 
@@ -84,8 +93,7 @@ export function ImportHistoryPanel({ batchId, collapsed, disabled }: {
   const [page, setPage] = useState(1)
   const history = useResource(`import-history:${page}`, (signal) => listImportBatches({ page, page_size: 12 }, signal), 'imports')
   const last = history.data ? Math.max(1, Math.ceil(history.data.total / history.data.page_size)) : 1
-  return <details className="panel import-history" open={!collapsed}>
-    <summary><strong>最近导入批次</strong></summary>
+  return <Disclosure variant="panel" title="最近导入批次" className="import-history" defaultOpen={!collapsed} lazy>
     <div className="stack">
       <ErrorNotice error={history.error} retry={history.reload} />
       {history.loading && <p className="muted" role="status">正在读取最近批次…</p>}
@@ -113,11 +121,11 @@ export function ImportHistoryPanel({ batchId, collapsed, disabled }: {
         </div>
       </nav>}
     </div>
-  </details>
+  </Disclosure>
 }
 
 export function ImportSafetyNote() {
-  return <span className="row muted import-safety-note"><ShieldCheck size={16} />保留已归档的媒体和有效快照，仅补全缺失内容。</span>
+  return <small className="subtle">仅补全缺失内容，不覆盖已有归档</small>
 }
 
 export function useImportProgress(batch: ImportBatchView) {

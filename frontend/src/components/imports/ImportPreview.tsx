@@ -9,6 +9,7 @@ import { useResource } from '../../hooks/useResource'
 import { invalidate } from '../../stores/updates'
 import { formatNumber } from '../../utils/format'
 import { errorText, importFormatLabels } from '../../utils/labels'
+import { Disclosure } from '../Disclosure'
 import { useVault } from '../Layout/VaultProvider'
 import { Bytes, EmptyState, ErrorNotice, Pagination, Time } from '../ui'
 import { BatchIdentity, ImportConfirmation, ImportMessages, ImportSafetyNote } from './ImportBatchPanels'
@@ -157,9 +158,9 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
       </div>
       <p className="muted tabular-nums">扫描 {formatNumber(batch.scanned_entries)} 项 · 识别 {formatNumber(batch.scanned_files)} 个文件 · 忽略 {formatNumber(batch.ignored_files)} 个 · {formatNumber(batch.items_total)} 个候选
         {batch.expires_at && <> · 暂存至 <Time value={batch.expires_at} /></>}</p>
-      {batch.preview_truncated && <p className="notice tone-warn" role="status">
-        本次预检仅包含已扫描到的文件。{batch.truncation_reason && errorText(batch.truncation_reason, batch.truncation_reason)}
-      </p>}
+      {batch.preview_truncated && <Disclosure variant="subtle" tone="warn" title="预检只包含已扫描到的文件" lazy>
+        <p>{batch.truncation_reason ? errorText(batch.truncation_reason, batch.truncation_reason) : '其余文件未纳入本次预检。'}</p>
+      </Disclosure>}
       <ImportMessages warnings={batch.warnings} errorCode={batch.error_code} errorMessage={batch.error_message} />
     </div>
     <div className="panel stack import-review-controls">
@@ -201,7 +202,7 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
     </EmptyState>)}
     {list.data && page <= last && <Pagination page={page} pageSize={pageSize} total={list.data.total} sizes={pageSizes}
       onPage={setPage} onSize={(size) => { setPageSize(size); setPage(1) }} />}
-    <div className="import-sticky-bar">
+    <div className="import-sticky-bar glass-elevated">
       <div className="stack tight">
         <strong className="tabular-nums">已选 {formatNumber(batch.items_selected)} 个 · 新建 {formatNumber(stats?.created)} · 合并 {formatNumber(stats?.merged)}
           {!!stats?.duplicate && ` · 重复 ${formatNumber(stats.duplicate)}`} · <Bytes value={batch.bytes_total} /></strong>

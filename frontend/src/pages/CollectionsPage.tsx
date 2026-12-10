@@ -7,7 +7,7 @@ import { AccountScopeSelect } from '../components/AccountSelect'
 import { readPreference, savePreference } from '../utils/safety'
 import { useVault } from '../components/Layout/VaultProvider'
 import { SyncMenu } from '../components/SyncMenu'
-import { EmptyState, ErrorNotice, MediaImage, Pill, Placeholder, SkeletonGrid, Time } from '../components/ui'
+import { EmptyState, ErrorNotice, MediaImage, Placeholder, SkeletonGrid, Time } from '../components/ui'
 
 const states = { all: '全部', present: '源站存在', removed_from_source: '已移除快照' }
 
@@ -34,7 +34,7 @@ function CollectionCard({ item, showAccount }: { item: CollectionView; showAccou
       <h2 className="truncate" title={item.name}>{item.name}</h2>
       {showAccount && <AccountBadge account={collectionAccount(item)} label />}
       <div className="spread muted" title={reported !== item.archived_works ? '本地归档数包含已移除作品。上游统计也可能包含尚未回填或不可见的条目。' : undefined}>
-        <span>已归档 {item.archived_works}</span><span>上游 {reported ?? '—'}</span>
+        <span>{item.archived_works} / {reported ?? '—'} 已归档</span>
       </div>
       {ratio !== undefined && <div className={`coverage ${ratio === 1 && !removed ? 'covered' : ''}`}><i style={{ transform: `scaleX(${ratio})` }} /></div>}
       <p className="subtle">{removed ? <>源夹移除于 <Time value={item.removed_at} mode="relative" /></>
@@ -60,7 +60,7 @@ export function CollectionsPage() {
       groups.set(item.account_id, list)
     }
   }
-  const removedCount = collections.data?.filter((item) => item.state === 'removed_from_source').length
+  const readOnlyCount = collections.data?.filter((item) => item.state === 'removed_from_source' || item.account_archived_at).length
   function change(key: string, value: string) {
     const next = new URLSearchParams(params)
     if (!value || value === 'all') next.delete(key)
@@ -68,8 +68,8 @@ export function CollectionsPage() {
     void setParams(next, { replace: true })
   }
   return <section className="page">
-    <div className="page-heading"><div className="row wrap"><h1>自定义收藏夹</h1>
-      {collections.data && <Pill>{collections.data.length} 个{removedCount ? ` · 含 ${removedCount} 个只读快照` : ''}</Pill>}
+    <div className="page-heading"><div className="row wrap"><h1>收藏夹</h1>
+      {collections.data && <span className="heading-meta tabular-nums">{collections.data.length} 个{readOnlyCount ? ` · ${readOnlyCount} 只读` : ''}</span>}
     </div><SyncMenu /></div>
     <div className="toolbar collection-toolbar">
       <AccountScopeSelect />
@@ -93,7 +93,7 @@ export function CollectionsPage() {
       : <EmptyState title={collections.data?.length ? '当前筛选无结果' : selectedAccount?.is_archived ? '该归档账号没有收藏夹快照' : '尚未同步收藏夹'}
         action={collections.data?.length ? <button type="button" className="button" onClick={() => void setParams(selectedAccountId === undefined ? {} : { account_id: String(selectedAccountId) })}>清除筛选</button>
           : !selectedAccount?.is_archived && <SyncMenu />}>
-        收藏夹同步完成后，会在这里显示可离线浏览的本地快照。
+        同步后在此查看收藏夹
       </EmptyState>)}
   </section>
 }

@@ -1,6 +1,6 @@
 import type {
   AccountCreate, AccountPatch, AccountView, ApiKeyView, AuthorAggregate, AuthMode, AuthView, CollectionView, CredentialsInput,
-  DownloadQuery, DownloadView, EventQuery, EventView, Health, IngestView, IssuedKey, JobInput, JobQuery, JobView,
+  DashboardResponse, DownloadQuery, DownloadView, EventQuery, EventView, Health, IngestView, IssuedKey, JobInput, JobQuery, JobView,
   Json, Page, PageParams, RawVariant, RuntimeSettings, Stats, WorkDetail, WorksPage, WorksQuery,
 } from './types'
 
@@ -104,6 +104,11 @@ export const api = {
   logout: () => request<void>('/auth/logout', undefined, 'POST'),
   health: (signal?: AbortSignal) => request<Health>('/system/health', signal),
   stats: (account_id?: number, signal?: AbortSignal) => request<Stats>(path('/system/stats', { account_id }), signal),
+  dashboard: ({ account_id, days = 14, tz_offset_minutes = -new Date().getTimezoneOffset() }: {
+    account_id?: number | null; days?: number; tz_offset_minutes?: number
+  }, signal?: AbortSignal) => request<DashboardResponse>(path('/system/dashboard', {
+    account_id: account_id ?? undefined, days, tz_offset_minutes,
+  }), signal),
   accounts: (signal?: AbortSignal) => request<AccountView[]>('/accounts?include_archived=true', signal),
   createAccount: (data: AccountCreate) => request<AccountView>('/accounts', undefined, 'POST', data),
   deleteAccount: (id: number) => request<void>(`/accounts/${id}`, undefined, 'DELETE'),

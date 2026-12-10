@@ -7,6 +7,7 @@ import type { Tone } from '../utils/labels'
 import { formatBytes, formatNumber, formatTime, isoDate, shortHash } from '../utils/format'
 import { mediaUrl } from '../utils/safety'
 import { useWorkProgress } from '../stores/downloadProgressStore'
+import { Disclosure } from './Disclosure'
 
 export function Brand({ version, compact = false }: { version?: string; compact?: boolean }) {
   return <div className={`brand ${compact ? 'brand-compact' : ''}`}>
@@ -43,10 +44,18 @@ export function ErrorNotice({ error, retry, children, formatError = errorText }:
   error: unknown; retry?: () => void; children?: ReactNode; formatError?: (code: string, fallback: string) => string
 }) {
   if (!error) return null
-  const message = error instanceof ApiError ? formatError(error.code, error.message) : '无法连接服务，请稍后重试。'
-  return <div className="notice tone-danger" role="alert">
-    <div>{message}{error instanceof ApiError && <small className="mono error-code">{error.code}</small>}</div>
+  const message = error instanceof ApiError
+    ? formatError(error.code, /\p{Script=Han}/u.test(error.message) ? error.message : `请求失败（HTTP ${error.status}），请稍后重试。`)
+    : '无法连接服务，请稍后重试。'
+  const detail = error instanceof ApiError && error.message !== message ? error.message : ''
+  return <div className="notice tone-danger error-notice">
+    <div role="alert">{message}</div>
     {children}{retry && <button type="button" className="button small" onClick={retry}>重试</button>}
+    {error instanceof ApiError && (error.code || detail) && <Disclosure key={error.code} title="详情" variant="inline" className="error-details" lazy>
+      {error.code && <div className="row wrap"><small className="mono error-code">错误码：{error.code}</small>
+        <CopyButton value={error.code} label="复制错误码" iconOnly /></div>}
+      {detail && <p className="break-text">{detail}</p>}
+    </Disclosure>}
   </div>
 }
 

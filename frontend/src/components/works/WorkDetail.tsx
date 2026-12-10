@@ -10,6 +10,7 @@ import { pickRetryAccount, withAccountParam } from '../../utils/accounts'
 import { AccountSelect } from '../AccountSelect'
 import { editing, positiveId } from '../../utils/safety'
 import { refreshAfterJob, useVault } from '../Layout/VaultProvider'
+import { Disclosure } from '../Disclosure'
 import { Dialog, EmptyState, ErrorNotice } from '../ui'
 import { FullscreenButton, MediaStage, orderedSlides, toggleFullscreen } from './MediaStage'
 import { RawJson } from './RawJson'
@@ -18,8 +19,8 @@ import { ExternalWorkLink, Overview, Technical } from './WorkInspector'
 type DetailProps = {
   workId: number; summary?: WorkSummary; close: () => void; previous?: () => void; next?: () => void; position?: string
 }
-type Tab = 'overview' | 'technical' | 'raw'
-const tabs: Record<Tab, string> = { overview: '概览', technical: '技术参数', raw: '原始 JSON' }
+type Tab = 'overview' | 'technical'
+const tabs: Record<Tab, string> = { overview: '概览', technical: '文件与详情' }
 
 function DetailContent({ workId, summary, close, previous, next, position, modal = false }: DetailProps & { modal?: boolean }) {
   const { activeAccounts, selectedAccount, selectedAccountId, updateJob, notify } = useVault()
@@ -39,7 +40,25 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
     ? <AccountSelect accounts={activeAccounts} value={retryAccount?.id} onChange={setChosenRetryId}
       label="重试账号" disabled={action.pending} /> : undefined
   const [tab, setTab] = useState<Tab>('overview')
-  const [preferredRaw, setPreferredRaw] = useState<RawVariant>()
+  const [rawOpen, setRawOpen] = useState(false)
+  const [rawRequest, setRawRequest] = useState<{ variant: RawVariant }>()
+  const [technicalVisited, setTechnicalVisited] = useState(false)
+  const rawId = useId()
+  const inspector = useRef<HTMLDivElement>(null)
+  const workReady = Boolean(work)
+  useEffect(() => {
+    if (!rawRequest || !workReady || tab !== 'technical') return
+    const section = document.getElementById(rawId)
+    section?.querySelector('button')?.focus({ preventScroll: true })
+    section?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' })
+  }, [rawId, rawRequest, workReady, tab])
+  function selectTab(nextTab: Tab) {
+    if (nextTab === tab) return
+    if (nextTab === 'technical') setTechnicalVisited(true)
+    setRawRequest(undefined)
+    setTab(nextTab)
+    inspector.current?.scrollTo({ top: 0 })
+  }
   const [index, setIndex] = useState(0)
   const [zoom, setZoom] = useState(false)
   const video = useRef<HTMLVideoElement>(null)
@@ -107,8 +126,10 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
     })
   }
   function openRaw(variant: RawVariant) {
-    setPreferredRaw(variant)
-    setTab('raw')
+    setRawRequest({ variant })
+    setTechnicalVisited(true)
+    setTab('technical')
+    setRawOpen(true)
   }
   const content = <div ref={frame} className="detail-frame">
     <MediaStage summary={summary} work={work} index={validIndex} selectSlide={selectSlide} zoom={zoom} setZoom={setZoom}
@@ -124,17 +145,19 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
         </div>
         <div className="row">
           {work?.media_assets.some((asset) => asset.role === 'video_primary' && asset.status === 'ready') && <FullscreenButton video={video} />}
-          <ExternalWorkLink value={(work ?? summary)?.share_url ?? null} iconOnly />
+          <ExternalWorkLink value={(work ?? summary)?.share_url ?? null} />
           {modal && <button type="button" className="button small icon-button" onClick={close} aria-label="关闭作品详情" title="关闭 (Esc)"><X size={19} /></button>}
         </div>
       </header>
-      <div className="inspector-tabs" role="group" aria-label="作品详情视图">
-        {Object.entries(tabs).map(([key, label]) => <button type="button" key={key} onClick={() => { setPreferredRaw(undefined); setTab(key as Tab) }}
-          className={key === tab ? 'selected' : ''} aria-pressed={key === tab}>{label}
-          {key === 'technical' && work?.media_assets.some((item) => item.status === 'failed') && <i className="danger-dot" />}
-        </button>)}
+      <div className="inspector-tabs">
+        <div className="segmented" role="group" aria-label="作品详情视图">
+          {(Object.entries(tabs) as [Tab, string][]).map(([key, label]) => <button type="button" key={key} onClick={() => selectTab(key)}
+            className={key === tab ? 'selected' : ''} aria-pressed={key === tab}>{label}
+            {key === 'technical' && work?.media_assets.some((item) => item.status === 'failed') && <i className="danger-dot" aria-label="有文件下载失败" />}
+          </button>)}
+        </div>
       </div>
-      <div className="inspector-body">
+      <div ref={inspector} className="inspector-body">
         <ErrorNotice error={data.error} retry={data.reload} />
         {!work && data.loading && <div className="stack" aria-busy="true">
           {summary && <p className="work-description">{summary.desc_text || summary.author_nickname}</p>}
@@ -142,10 +165,13 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
         </div>}
         {work && <>
           {tab === 'overview' && <Overview work={work} retry={retry} retryDisabled={retryDisabled} retrySelector={retrySelector} error={action.error} openImportRaw={() => openRaw('import_source')} />}
-          {tab === 'technical' && <>
-            <ErrorNotice error={action.error} /><Technical work={work} retry={retry} retryDisabled={retryDisabled} retrySelector={retrySelector} />
-          </>}
-          <RawJson key={preferredRaw ?? 'default'} work={work} active={tab === 'raw'} preferred={preferredRaw} />
+          {technicalVisited && <div className="stack" hidden={tab !== 'technical'}>
+            <ErrorNotice error={action.error} />
+            <Technical work={work} retry={retry} retryDisabled={retryDisabled} retrySelector={retrySelector} />
+            <Disclosure id={rawId} className="raw-snapshot" variant="surface" title="原始快照 JSON" open={rawOpen} onOpenChange={setRawOpen} lazy>
+              <RawJson work={work} active={tab === 'technical' && rawOpen} request={rawRequest} />
+            </Disclosure>
+          </div>}
         </>}
       </div>
     </div>

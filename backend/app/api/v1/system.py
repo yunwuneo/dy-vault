@@ -1,26 +1,27 @@
-import asyncio
-import shutil
+from typing import Annotated
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel
-from sqlalchemy import case, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import __version__
 from app.api.v1.common import Protected, not_found
-from app.api.v1.schemas import AuthMode, RecordId, WorkType
-from app.db.models import (
-    ARCHIVE_STATUSES,
-    WORK_TYPES,
-    Account,
-    Collection,
-    DownloadTask,
-    MediaAsset,
-    SyncJob,
-    SystemEvent,
-    Work,
+from app.api.v1.schemas import (
+    AuthMode,
+    DashboardDistributions,
+    DashboardDownloads,
+    DashboardJobItem,
+    DashboardQuery,
+    DashboardResponse,
+    DashboardStorage,
+    DashboardSummary,
+    DashboardTrend,
+    RecordId,
+    WorkType,
 )
-from app.repositories.work_query import work_belongs_to_account
-from app.services.download_retry import pending_retry_condition
+from app.db.models import Account, parse_utc, utc_now
+from app.repositories import system_stats
+from app.repositories.jobs_repo import account_fields
 
 router = APIRouter(prefix="/system", tags=["system"])
 
@@ -53,84 +54,90 @@ async def health(request: Request) -> Health:
     return Health(status="ok", version=__version__, auth_mode=request.app.state.settings.auth_mode)
 
 
+async def _check_account(session: AsyncSession, account_id: int | None) -> None:
+    if account_id is not None and await session.get(Account, account_id) is None:
+        raise not_found("Account not found")
+
+
 @router.get("/stats", dependencies=Protected)
 async def stats(request: Request, account_id: RecordId | None = None) -> Stats:
     state = request.app.state
-    def account_filter(model):
-        return () if account_id is None else (model.account_id == account_id,)
-
     async with state.db_manager.read_session() as session:
-        if account_id is not None and await session.get(Account, account_id) is None:
-            raise not_found("Account not found")
-        work_filter = () if account_id is None else (work_belongs_to_account(account_id),)
-        count, unavailable, size = (
-            await session.execute(
-                select(
-                    func.count(Work.id),
-                    func.sum(case((Work.availability != "active", 1), else_=0)),
-                    func.sum(Work.total_size_bytes),
-                ).where(*work_filter)
-            )
-        ).one()
-        by_type = dict.fromkeys(WORK_TYPES, 0)
-        by_type.update(
-            (
-                await session.execute(
-                    select(
-                        Work.work_type,
-                        func.count(Work.id),
-                    ).where(*work_filter).group_by(Work.work_type)
-                )
-            ).all()
-        )
-        by_archive = dict.fromkeys(ARCHIVE_STATUSES, 0)
-        by_archive.update(
-            (
-                await session.execute(
-                    select(Work.archive_status, func.count(Work.id)).where(*work_filter).group_by(Work.archive_status)
-                )
-            ).all()
-        )
-        collections = await session.scalar(select(func.count(Collection.id)).where(*account_filter(Collection)))
-        last_sync = await session.scalar(
-            select(func.max(SyncJob.finished_at)).where(
-                *account_filter(SyncJob),
-                SyncJob.status.in_(("succeeded", "partial_succeeded")),
-                SyncJob.mode.in_(("deep", "incremental")),
-            )
-        )
-        events = await session.scalar(
-            select(func.count(SystemEvent.id)).where(
-                *account_filter(SystemEvent),
-                SystemEvent.acknowledged_at.is_(None),
-                SystemEvent.level.in_(("warning", "error")),
-            )
-        )
-        pending_retries = await session.scalar(
-            select(func.count(DownloadTask.id))
-            .join(MediaAsset, MediaAsset.id == DownloadTask.asset_id)
-            .join(Work, Work.id == DownloadTask.work_id)
-            .where(*account_filter(DownloadTask), pending_retry_condition())
-        )
-    data, library = await asyncio.gather(
-        asyncio.to_thread(shutil.disk_usage, state.settings.data_dir),
-        asyncio.to_thread(shutil.disk_usage, state.settings.library_dir),
-    )
+        await _check_account(session, account_id)
+        totals = await system_stats.read_work_totals(session, system_stats.scoped_works(account_id))
+        activity = await system_stats.read_activity_totals(session, account_id)
+        downloads = await system_stats.read_download_totals(session, account_id)
+    disk = await system_stats.read_disk_usage(state.settings.data_dir, state.settings.library_dir)
     return Stats(
         account_id=account_id,
-        pending_retry_downloads=pending_retries,
-        total_works=count,
-        archived_works=by_archive["archived"],
-        pending_or_failed_works=sum(
-            by_archive[status] for status in ("pending", "downloading", "partial", "failed")
+        pending_retry_downloads=downloads.pending_retry,
+        total_works=totals.total_works,
+        archived_works=totals.archived_works,
+        pending_or_failed_works=totals.pending_or_failed_works,
+        unavailable_works=totals.unavailable_works,
+        by_work_type=totals.by_work_type,
+        by_archive_status=totals.by_archive_status,
+        total_size_bytes=totals.total_size_bytes,
+        data_free_bytes=disk["data_free_bytes"] or 0,
+        library_free_bytes=disk["library_free_bytes"] or 0,
+        **activity,
+    )
+
+
+@router.get("/dashboard", dependencies=Protected)
+async def dashboard(
+    request: Request, response: Response, query: Annotated[DashboardQuery, Query()],
+) -> DashboardResponse:
+    state = request.app.state
+    account_id = query.account_id
+    generated_at = utc_now()
+    async with state.db_manager.read_session() as session:
+        await _check_account(session, account_id)
+        works = system_stats.scoped_works(account_id)
+        totals = await system_stats.read_work_totals(session, works)
+        activity = await system_stats.read_activity_totals(session, account_id)
+        sources = await system_stats.read_sources(session, account_id)
+        downloads = await system_stats.read_download_totals(
+            session, account_id, include_attention=True,
+        )
+        points = await system_stats.read_trend(
+            session, works, now=parse_utc(generated_at), days=query.days,
+            tz_offset_minutes=query.tz_offset_minutes,
+        )
+        recent_jobs = [
+            DashboardJobItem.model_validate(job).model_copy(update={
+                **account_fields(account, empty_label=True),
+                "error_message": system_stats.sanitize_summary_error(job.error_message),
+            })
+            for job, account in await system_stats.read_recent_jobs(session, account_id)
+        ]
+    disk = await system_stats.read_disk_usage(state.settings.data_dir, state.settings.library_dir)
+    response.headers["Cache-Control"] = "no-store"
+    return DashboardResponse(
+        generated_at=generated_at,
+        account_id=account_id,
+        summary=DashboardSummary(
+            total_works=totals.total_works,
+            archived_works=totals.archived_works,
+            pending_or_failed_works=totals.pending_or_failed_works,
+            metadata_only_works=totals.by_archive_status["metadata_only"],
+            unavailable_works=totals.unavailable_works,
+            unavailable_retained_works=totals.unavailable_retained_works,
+            **activity,
         ),
-        unavailable_works=unavailable or 0,
-        by_work_type=by_type,
-        by_archive_status=by_archive,
-        total_collections=collections,
-        total_size_bytes=size or 0,
-        data_free_bytes=data.free,
-        library_free_bytes=library.free,
-        last_sync_at=last_sync,
-        unacknowledged_events=events,
+        downloads=DashboardDownloads.model_validate(downloads, from_attributes=True),
+        storage=DashboardStorage(
+            total_size_bytes=totals.total_size_bytes, by_work_type=totals.size_by_work_type, **disk,
+        ),
+        distributions=DashboardDistributions(
+            by_archive_status=totals.by_archive_status,
+            by_work_type=totals.by_work_type,
+            by_source=sources,
+            by_availability=totals.by_availability,
+            by_codec=totals.by_codec,
+        ),
+        trend=DashboardTrend(
+            days=query.days, tz_offset_minutes=query.tz_offset_minutes, points=points,
+        ),
+        recent_jobs=recent_jobs,
     )

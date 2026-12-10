@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-export function useCountdown(until: number) {
+export function useCountdown(until: number, precise = false) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (!until) return
@@ -11,7 +11,7 @@ export function useCountdown(until: number) {
       setNow(time)
       const remaining = until - time
       if (remaining > 0) {
-        const delay = remaining > 60_000 ? Math.min(15_000, remaining - 60_000) : Math.min(1000, remaining)
+        const delay = !precise && remaining > 60_000 ? Math.min(15_000, remaining - 60_000) : Math.min(1000, remaining)
         timer = setTimeout(tick, delay)
       }
     }
@@ -21,6 +21,6 @@ export function useCountdown(until: number) {
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', tick)
     }
-  }, [until])
+  }, [until, precise])
   return until ? Math.max(0, Math.ceil((until - now) / 1000)) : 0
 }

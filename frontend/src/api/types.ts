@@ -47,6 +47,67 @@ export interface Stats {
   unacknowledged_events: number
 }
 
+export type SourceBucket = Source | 'collection'
+export type CodecBucket = 'h264' | 'hevc' | 'other' | 'unknown'
+export type DashboardJobItem = Omit<JobView, 'pages_fetched'>
+
+export interface DashboardAttentionDownload extends Pick<DownloadView,
+  'id' | 'job_id' | 'work_id' | 'aweme_id' | 'work_desc' | 'asset_id' | 'asset_sort_order' |
+  'account_id' | 'account_label' | 'account_nickname' | 'account_archived_at' | 'error_code' |
+  'last_error' | 'attempt_count' | 'max_attempts' | 'next_retry_at' | 'finished_at' | 'updated_at'> {
+  asset_role: AssetRole
+  status: 'failed' | 'url_expired'
+  retry_state: Extract<RetryState, 'exhausted' | 'non_retryable' | 'paused_account'>
+}
+
+export interface DashboardTrendPoint {
+  date: string
+  discovered: number
+  archived: number
+}
+
+export interface DashboardResponse {
+  generated_at: string
+  account_id: number | null
+  summary: Pick<Stats, 'total_works' | 'archived_works' | 'pending_or_failed_works' | 'unavailable_works' |
+    'total_collections' | 'last_sync_at' | 'unacknowledged_events'> & {
+    metadata_only_works: number
+    unavailable_retained_works: number
+  }
+  downloads: {
+    queued: number
+    running: number
+    pending_retry: number
+    scheduled_retry: number
+    paused_account_retry: number
+    exhausted: number
+    non_retryable: number
+    manual_attention: number
+    attention_total: number
+    attention_items: DashboardAttentionDownload[]
+  }
+  storage: {
+    total_size_bytes: number
+    by_work_type: Record<WorkType, number>
+    library_total_bytes: number | null
+    library_used_bytes: number | null
+    library_free_bytes: number | null
+    data_total_bytes: number | null
+    data_used_bytes: number | null
+    data_free_bytes: number | null
+    same_filesystem: boolean | null
+  }
+  distributions: {
+    by_archive_status: Record<ArchiveStatus, number>
+    by_work_type: Record<WorkType, number>
+    by_source: Record<SourceBucket, number>
+    by_availability: Record<Availability, number>
+    by_codec: Record<CodecBucket, number>
+  }
+  trend: { days: number; tz_offset_minutes: number; points: DashboardTrendPoint[] }
+  recent_jobs: DashboardJobItem[]
+}
+
 export interface PageParams { page?: number; page_size?: number }
 export interface Page<T> { items: T[]; total: number; page: number; page_size: number }
 export interface CursorSummary {

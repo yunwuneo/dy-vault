@@ -1,8 +1,9 @@
 import type {
-  AccountStatus, ArchiveStatus, AssetRole, AssetStatus, Availability, DownloadStatus, EventCategory,
+  AccountStatus, ArchiveStatus, AssetRole, AssetStatus, Availability, DashboardJobItem, DownloadStatus, EventCategory,
   EventLevel, ImportBatchStatus, ImportCommitStatus, ImportFormat, ImportMatchStatus, ImportMode,
-  JobScope, JobStatus, Sort, Source, WorkType,
+  JobScope, JobStatus, JobView, Sort, Source, WorkType,
 } from '../api/types'
+import { formatNumber } from './format'
 
 export const accountLabels: Record<AccountStatus, string> = {
   active: '正常', unconfigured: '待配置', paused_manual: '已暂停',
@@ -30,6 +31,44 @@ export const jobLabels: Record<JobStatus, string> = {
 export const scopeLabels: Record<JobScope, string> = {
   all: '全部已启用维度', like: '点赞', bookmark: '默认收藏', collections: '全部收藏夹',
   single_collection: '单个收藏夹', manual_url: '单链归档', retry_downloads: '失败重试',
+}
+
+const jobStages: Record<string, string> = {
+  starting: '正在准备', downloading: '正在下载媒体', canceling: '正在取消',
+  like: '正在同步点赞', bookmark: '正在同步默认收藏', collections: '正在同步收藏夹',
+  single_collection: '正在同步收藏夹', retry_failed: '正在准备重试', auto_retry: '正在准备自动重试',
+}
+
+export function formatJobStage(stage: string | null | undefined): string {
+  if (stage?.startsWith('collection:')) return '正在同步收藏夹'
+  if (stage?.startsWith('retry_work:')) return '正在准备重试作品'
+  const label = stage && Object.hasOwn(jobStages, stage) ? jobStages[stage] : undefined
+  return label ?? '正在处理'
+}
+
+export function formatJobSummary(job: Pick<JobView, 'status' | 'pages_fetched' | 'works_seen' | 'works_created' |
+  'works_updated' | 'works_disappeared' | 'assets_downloaded' | 'assets_failed' | 'current_stage' | 'error_code'> | DashboardJobItem): string {
+  if (job.status === 'queued') return '等待执行'
+  if (job.status === 'running') {
+    const pages = 'pages_fetched' in job ? job.pages_fetched : 0
+    const progress = pages > 0 ? `已读取 ${formatNumber(pages)} 页` : job.works_seen > 0 ? `已检查 ${formatNumber(job.works_seen)} 件作品` : ''
+    return [formatJobStage(job.current_stage), progress].filter(Boolean).join(' · ')
+  }
+  if (job.status === 'paused_auth') return '账号登录态需要处理，同步已暂停'
+  if (job.status === 'paused_verification') return '等待人工验证，同步已暂停'
+  if (job.status === 'canceled') return '任务已取消'
+  const details = [
+    job.works_created > 0 && `新发现 ${formatNumber(job.works_created)} 件`,
+    job.works_updated > 0 && `更新 ${formatNumber(job.works_updated)} 件`,
+    job.works_disappeared > 0 && `${formatNumber(job.works_disappeared)} 件从来源消失`,
+    job.assets_downloaded > 0 && `下载 ${formatNumber(job.assets_downloaded)} 个媒体`,
+    job.assets_failed > 0 && `${formatNumber(job.assets_failed)} 个媒体下载失败`,
+  ].filter(Boolean)
+  if (job.status === 'failed' || job.status === 'partial_succeeded') {
+    const status = job.error_code ? errorText(job.error_code, jobLabels[job.status]).split('。')[0] : jobLabels[job.status]
+    return [status, ...details].join(' · ')
+  }
+  return details.length ? details.join(' · ') : '已完成，未发现新变更'
 }
 export const sourceLabels: Record<Source, string> = { like: '点赞', bookmark: '默认收藏', manual_url: '手动入库', local_import: '本地导入' }
 export const modeLabels = { incremental: '增量', deep: '深扫', single: '单次' }

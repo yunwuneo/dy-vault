@@ -10,7 +10,7 @@ export function ProbeButton({ account, compact = false, disabled = false }: { ac
   const upstreamUntil = Date.parse(account.cooldown_until ?? '')
   const seconds = useCountdown(Math.max(probeUntilById.get(account.id) ?? 0, Number.isFinite(checkedAt) ? checkedAt + 10_000 : 0, upstreamUntil || 0))
   const remaining = seconds >= 60 ? `${Math.ceil(seconds / 60)}m` : `${seconds}s`
-  return <button className={compact ? 'button small' : 'button'} type="button"
+  return <button className={compact ? 'button small flat' : 'button'} type="button"
     disabled={disabled || account.is_archived || !account.credentials_updated_at || pending || seconds > 0}
     onClick={() => void probeAccount(account.id)}>
     {!compact && <Activity size={15} />}{pending ? '正在探测…' : compact ? '重新探测' : '探测登录态'}{seconds > 0 && ` (${remaining})`}

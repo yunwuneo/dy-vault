@@ -1,4 +1,3 @@
-import { FolderUp, HardDrive } from 'lucide-react'
 import { useEffect } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ApiError } from '../api/client'
@@ -65,22 +64,20 @@ export function ImportPage() {
     <header className="page-heading">
       <div className="stack tight">
         <h1>本地导入</h1>
-        <p className="muted">从本机文件或服务器目录识别作品，审阅后保存到档案库。</p>
+        <p className="muted">上传文件或扫描挂载目录导入作品</p>
       </div>
-      <div className="row wrap">
-        <span className="pill tone-neutral"><HardDrive size={15} /><code>/library</code> 剩余 <Bytes value={stats.data?.library_free_bytes} /></span>
-        <button className={`pill tone-${config.data?.directory_scan_enabled ? 'ok' : 'neutral'}`} type="button" disabled={uploading}
-          onClick={() => source('scan')}>
-          <FolderUp size={15} />{config.data ? (config.data.directory_scan_enabled ? '/import 已就绪' : '/import 未挂载') : '/import 状态'}
-        </button>
-      </div>
+      {stats.data && <span className="heading-meta tabular-nums">/library 剩余 <Bytes value={stats.data.library_free_bytes} /></span>}
     </header>
     <ImportSteps step={step} />
     {batchParam === null && <div className="segmented import-source-tabs" role="group" aria-label="导入来源">
       <button type="button" className={mode === 'upload' ? 'selected' : ''} aria-pressed={mode === 'upload'} disabled={uploading}
         onClick={() => source('upload')}>上传文件 / 文件夹</button>
       <button type="button" className={mode === 'scan' ? 'selected' : ''} aria-pressed={mode === 'scan'} disabled={uploading}
-        onClick={() => source('scan')}>扫描服务器目录</button>
+        title={config.data ? (config.data.directory_scan_enabled ? '/import 已就绪' : '/import 未挂载') : undefined}
+        onClick={() => source('scan')}>扫描服务器目录
+        {config.data && <><i className={`status-dot tone-${config.data.directory_scan_enabled ? 'ok' : 'warn'}`} aria-hidden="true" />
+          <span className="sr-only">{config.data.directory_scan_enabled ? '，已就绪' : '，未挂载'}</span></>}
+      </button>
     </div>}
     {batchParam === null && <ErrorNotice error={config.error} retry={config.reload} />}
     {batchParam === null && config.loading && <p className="muted" role="status">正在读取导入配置…</p>}

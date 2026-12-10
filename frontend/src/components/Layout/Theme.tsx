@@ -32,7 +32,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   </ThemeContext.Provider>
 }
 
-export function ThemeControl({ group = false }: { group?: boolean }) {
+export function ThemeControl({ group = false, flat = false }: { group?: boolean; flat?: boolean }) {
   const context = useContext(ThemeContext)
   if (!context) return null
   if (group) return <div className="segmented options" role="group" aria-label="主题">
@@ -44,7 +44,7 @@ export function ThemeControl({ group = false }: { group?: boolean }) {
     })}
   </div>
   const Icon = icons[context.theme]
-  return <label className="theme-control button icon-button" title={`主题 · ${labels[context.theme]}`}>
+  return <label className={`theme-control button icon-button${flat ? ' flat' : ''}`} title={`主题 · ${labels[context.theme]}`}>
     <Icon size={17} />
     <select aria-label="主题" value={context.theme} onChange={(event) => context.select(event.target.value as Preference)}>
       {options.map((value) => <option value={value} key={value}>{labels[value]}</option>)}

@@ -52,6 +52,7 @@
 |---|---|---|
 | `GET` | `/api/v1/system/health` | 轻量健康检查（Docker `HEALTHCHECK` 用）：返回 `status`、`version`、`auth_mode` |
 | `GET` | `/api/v1/system/stats` | 档案库总览统计（需鉴权）：作品总数、已归档数、待处理/失败数、已失效/消失数、按类型分布、收藏夹数、已占用磁盘字节、`data_free_bytes` 与 `library_free_bytes`、最近同步时间、未确认告警数 |
+| `GET` | `/api/v1/system/dashboard` | 只读仪表盘聚合（需鉴权），支持按账号筛选，包含档案摘要、下载重试、存储、作品分布、每日趋势和最近任务 |
 | `POST` | `/api/v1/auth/login` | `password` 模式下校验口令并在 `auth_sessions` 建记录、下发 `HttpOnly` 会话 Cookie（失败超限返回 `429 AUTH_RATE_LIMITED`） |
 | `POST` | `/api/v1/auth/logout` | 将当前 `auth_sessions` 行标记 `revoked_at` 并清除会话 Cookie |
 | `GET` | `/api/v1/auth/me` | 免鉴权探测端点：未登录时仅返回 `{ "auth_mode": "password", "authenticated": false }`；已登录或 `local` 模式额外返回非回环无鉴权安全提示标志 |
@@ -146,3 +147,46 @@
 | `v0.3` | `GET /api/v1/sync/changes?since_seq={n}&limit=500` | 基于 `change_log.seq` 的无时钟漂移增量变更流，支撑 iOS/macOS/Windows/Android 本地 SQLite 缓存同步 |
 | `v0.3` | `GET /api/v1/media/{asset_id}/stream/h264` | 按需转码并缓存的 H.264 兼容流 |
 | `v0.3` | `POST /api/v1/maintenance/scrub`、`POST /api/v1/maintenance/rebuild-index` | SHA-256 盘面完整性巡检与脱库索引重建 |
+
+## 4. `GET /api/v1/system/dashboard`
+
+成功返回 `200 OK` 和 `Cache-Control: no-store`。`password` 模式接受会话 Cookie 或 Bearer Token，未认证返回 `401 UNAUTHORIZED`。数据库字段来自同一 SQLite 只读事务快照，文件系统容量在事务退出后探测。
+
+| 查询参数 | 范围与默认值 |
+|---|---|
+| `account_id` | 可选，`1..9223372036854775807`。省略时统计全库，已软归档的账号仍可查询。账号不存在时返回 `404 NOT_FOUND`，消息为 `Account not found` |
+| `days` | `7..90`，默认 `30`，包含本地当天 |
+| `tz_offset_minutes` | `-720..840`，默认 `0`。使用 `local - UTC` 的固定分钟偏移，例如 UTC+8 传 `480`，UTC-5 传 `-300`。显式正号在 URL 中写为 `%2B` |
+
+参数值接受可带 `+` 或 `-` 的 ASCII 十进制整数。布尔值、小数、超出范围的整数和未知参数均返回 `422 VALIDATION_ERROR`。响应顶层包含 UTC 时间 `generated_at`、当前 `account_id`（全库为 `null`）和下列分组。
+
+### 4.1 档案摘要与分布
+
+- `summary` 返回 `total_works`、`archived_works`、`pending_or_failed_works`、`metadata_only_works`、`unavailable_works`、`unavailable_retained_works`、`total_collections`、`last_sync_at`、`unacknowledged_events`。
+- 全库直接统计作品。按账号查询时合并作品关系和收藏夹成员，按作品去重。`present` 与 `removed_from_source` 均纳入统计。收藏夹数包含该范围内所有收藏夹记录。`pending_or_failed_works` 等于 `pending`、`downloading`、`partial`、`failed` 之和。`unavailable_works` 统计所有非 `active` 作品，其中 `archived` 或 `partial` 的作品同时计入 `unavailable_retained_works`。
+- `last_sync_at` 为最近一次 `succeeded` 或 `partial_succeeded` 的 `deep` 或 `incremental` 同步的结束时间，缺省为 `null`。`unacknowledged_events` 统计未确认的 `warning` 和 `error` 事件。按账号查询时，两项均按记录所属账号筛选。
+- `distributions` 返回 `by_archive_status`、`by_work_type`、`by_source`、`by_availability`、`by_codec`。所有枚举键均返回，无记录时为 `0`。同一作品可计入多个来源，每个来源分别按作品去重。`by_source` 的键为 `like`、`bookmark`、`collection`、`manual_url`、`local_import`，其中 `collection` 按收藏夹成员统计，账号查询中的 `local_import` 恒为 `0`。
+- `by_codec` 包含 `h264`、`hevc`、`other`、`unknown`。`other` 统计有编码值且属于其他编码的作品，`unknown` 仅统计无编码值的 `video`。
+
+### 4.2 下载与待处理项
+
+`downloads.queued` 与 `downloads.running` 按任务数统计。其余下载状态按资产统计，仅纳入远端且仍为 `active` 的作品中状态为 `pending` 或 `failed` 的资产。同一资产有排队或运行任务时跳过失败历史。全局先为每个资产选出一个 `failed` 或 `url_expired` 任务，优先选取有 `next_retry_at` 的任务，同优先级取最大任务 ID。账号筛选使用代表任务的所属账号。
+
+| 字段 | 计数口径 |
+|---|---|
+| `scheduled_retry` | 有 `next_retry_at`，所属账号有效且未归档 |
+| `paused_account_retry` | 有 `next_retry_at`，所属账号无效、缺失或已归档 |
+| `pending_retry` | `scheduled_retry + paused_account_retry`，与 `/system/stats` 的 `pending_retry_downloads` 同口径 |
+| `exhausted` | 无 `next_retry_at`，错误可重试且已用完尝试次数 |
+| `non_retryable` | 其余无 `next_retry_at` 的代表任务 |
+| `manual_attention` | `exhausted + non_retryable` |
+| `attention_total` | `manual_attention + paused_account_retry`，包含超出列表上限的记录 |
+
+`attention_items` 最多返回 10 条，依次列出 `exhausted`、`non_retryable`、`paused_account`。同类按 `finished_at`、`updated_at`、`created_at` 中首个非空时间倒序，再按任务 ID 倒序。每项包含 `id`、`job_id`、`work_id`、`aweme_id`、`work_desc`、`asset_id`、`asset_role`、`asset_sort_order`、`account_id`、`account_label`、`account_nickname`、`account_archived_at`、`status`、`retry_state`、`error_code`、`last_error`、`attempt_count`、`max_attempts`、`next_retry_at`、`finished_at`、`updated_at`。仅 `paused_account` 保留 `next_retry_at`，其余项为 `null`。`work_desc` 合并空白后最多 120 字符。
+
+### 4.3 存储、趋势与近期同步任务
+
+- `storage.total_size_bytes` 与 `storage.by_work_type` 汇总统计范围内 `works.total_size_bytes`，各作品类型均返回。`data_total_bytes`、`data_used_bytes`、`data_free_bytes` 和对应的 `library_*` 为目录所在文件系统的容量，与账号筛选无关。目录探测失败时该组容量均为 `null`，任一探测失败时 `same_filesystem` 为 `null`，否则按两目录的设备号判定。`/system/stats` 的可用容量字段仍为整数，探测失败时为 `0`。
+- `trend` 返回 `days`、`tz_offset_minutes` 及 `points`。`points` 按本地日期升序，每天返回 `{ "date": "YYYY-MM-DD", "discovered": 0, "archived": 0 }`，空日期补零。窗口从首日本地零点起，到本地当天次日零点止，含起点。`discovered` 按 `first_seen_at` 计数。`archived` 仅计入当前为 `archived` 且 `archived_at` 在窗口内的作品。
+- `recent_jobs` 按任务 ID 倒序返回最多 8 项。每项包含 `id`、`account_id`、`account_label`、`account_nickname`、`account_archived_at`、`scope`、`target_ref`、`mode`、`trigger`、`status`、`works_seen`、`works_created`、`works_updated`、`works_disappeared`、`assets_downloaded`、`assets_failed`、`current_stage`、`error_code`、`error_message`、`started_at`、`finished_at`、`created_at`。
+- `recent_jobs[].error_message` 与 `attention_items[].last_error` 会遮蔽凭据及 HTTP(S) URL，合并连续空白，超出 240 字符时以 `…` 结尾。

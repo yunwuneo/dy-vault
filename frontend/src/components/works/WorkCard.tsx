@@ -1,10 +1,12 @@
 import { Archive, CircleDot, Images, ShieldCheck } from 'lucide-react'
 import { memo } from 'react'
 import { Link } from 'react-router-dom'
-import type { WorkSummary } from '../../api/types'
+import type { ArchiveStatus, WorkSummary } from '../../api/types'
 import { formatDuration } from '../../utils/format'
-import { archiveLabels, formatCodecLabel, statusTone } from '../../utils/labels'
+import { statusTone } from '../../utils/labels'
 import { Avatar, MediaImage, Placeholder, Time, WorkProgress } from '../ui'
+
+const coverStatuses: Partial<Record<ArchiveStatus, string>> = { pending: '排队', downloading: '下载中', partial: '部分', failed: '失败' }
 
 export const WorkCard = memo(function WorkCard({ work, href, overlay }: {
   work: WorkSummary; href: string; overlay: boolean
@@ -13,9 +15,9 @@ export const WorkCard = memo(function WorkCard({ work, href, overlay }: {
   const coverFallback = work.cover_origin_url === cover ? null : work.cover_origin_url
   const wide = Boolean(work.primary_width && work.primary_height && work.primary_width / work.primary_height > 1.25)
   const preserved = work.availability !== 'active' && ['archived', 'partial'].includes(work.archive_status)
-  const stub = work.availability !== 'active' && (work.is_stub || work.archive_status === 'metadata_only')
-  const codec = formatCodecLabel(work.primary_codec, work.is_h265, true)
-  const state = ['pending', 'downloading', 'failed', 'partial'].includes(work.archive_status)
+  const stub = work.is_stub || work.archive_status === 'metadata_only'
+  const status = work.archive_status
+  const state = coverStatuses[status]
   const title = work.desc_text || (work.is_stub ? '上游已失效（无正文快照）' : '无文案作品')
   const duration = formatDuration(work.duration_ms)
   return <Link className="work-card" to={href} state={overlay ? { workOverlay: true } : undefined} preventScrollReset>
@@ -27,17 +29,14 @@ export const WorkCard = memo(function WorkCard({ work, href, overlay }: {
         <MediaImage url={coverFallback} className="cover-image"
           fallback={<Placeholder text={state ? '封面等待下载' : '暂无封面快照'} />} />
       } />
-      {preserved ? <span className="cover-pill cover-top-left cover-preserved"><ShieldCheck size={12} />
-        <span className="preserved-long">已失效·已留存</span><span className="preserved-short">已留存</span>
-      </span> : stub && <span className="cover-pill cover-top-left cover-stub" title="仅元数据存根"><Archive size={12} />仅元数据</span>}
-      {state ? <span className={`cover-pill cover-top-right status-${statusTone(work.archive_status)}`}>
-        <i className={work.archive_status === 'downloading' ? 'status-dot pulse' : 'status-dot'} />
-        {work.archive_status === 'partial' ? '部分' : archiveLabels[work.archive_status]}
-      </span> : codec && codec !== 'H264' && codec !== 'H.264' &&
-        <span className="cover-pill cover-top-right cover-codec mono">{codec}</span>}
-      {(duration || work.work_type.endsWith('_album')) && <div className="cover-bottom" aria-hidden="true">
+      {preserved ? <span className="cover-pill cover-top-left cover-preserved" title="原作品已失效，本地已留存"><ShieldCheck size={12} />已留存</span>
+        : stub && <span className="cover-pill cover-top-left cover-stub" title="仅元数据存根"><Archive size={12} />仅元数据</span>}
+      {state && <span className={`cover-pill cover-top-right status-${statusTone(status)}`}>
+        <i className={status === 'downloading' ? 'status-dot pulse' : 'status-dot'} />{state}
+      </span>}
+      {!(state && (preserved || stub)) && (duration || work.work_type.endsWith('_album')) && <div className="cover-bottom" aria-hidden="true">
         <span className="cover-pill">
-          {work.work_type === 'live_album' ? <><CircleDot size={12} />实况 · {work.image_count}</>
+          {work.work_type === 'live_album' ? <><CircleDot size={12} />{work.image_count}</>
             : work.work_type === 'image_album' ? <><Images size={12} />{work.image_count}</> : duration}
         </span>
       </div>}

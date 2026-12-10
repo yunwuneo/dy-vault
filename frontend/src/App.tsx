@@ -16,6 +16,7 @@ import { LoginPage } from './pages/LoginPage'
 import { safeRedirect } from './utils/safety'
 
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(({ SettingsPage }) => ({ default: SettingsPage })))
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then(({ DashboardPage }) => ({ default: DashboardPage })))
 
 function VaultRoutes() {
   const location = useLocation()
@@ -53,6 +54,9 @@ function VaultRoutes() {
     <Route path="/login" element={<Navigate replace to={safeRedirect(new URLSearchParams(location.search).get('redirect'))} />} />
     <Route element={<VaultProvider auth={session} version={health.data?.version} onExpired={expire}><AppShell /></VaultProvider>}>
       <Route index element={<LibraryPage />} />
+      <Route path="dashboard" element={<Suspense fallback={<p className="page muted" role="status">正在加载概览…</p>}>
+        <DashboardPage />
+      </Suspense>} />
       <Route path="collections" element={<CollectionsPage />} />
       <Route path="collections/:collectionId" element={<LibraryPage />} />
       <Route path="works/:workId" element={<WorkDetailPage />} />

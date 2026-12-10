@@ -1,11 +1,17 @@
-import { ChevronRight, FolderOpen, FolderSearch, ShieldCheck } from 'lucide-react'
+import { ChevronRight, FolderOpen, FolderSearch } from 'lucide-react'
 import { useState } from 'react'
 import { listImportDirectories, startDirectoryScan } from '../../api/endpoints'
 import type { ImportBatchView, ImportConfig } from '../../api/types'
 import { useAction } from '../../hooks/useAction'
 import { useResource } from '../../hooks/useResource'
 import { formatNumber } from '../../utils/format'
-import { EmptyState, ErrorNotice } from '../ui'
+import { Disclosure } from '../Disclosure'
+import { CopyButton, EmptyState, ErrorNotice } from '../ui'
+
+const readOnlyMount = `services:
+  dy-vault:
+    volumes:
+      - ./import:/import:ro`
 
 export function ImportDirectory({ config, reloadConfig, useUpload, onBatch }: {
   config: ImportConfig; reloadConfig: () => void; useUpload: () => void; onBatch: (batch: ImportBatchView) => void
@@ -31,15 +37,17 @@ export function ImportDirectory({ config, reloadConfig, useUpload, onBatch }: {
         <button type="button" className="button primary" onClick={useUpload}>改用上传文件</button></div>}>
       将来源目录以只读方式挂载到容器后，再检测挂载状态。
     </EmptyState>
-    <pre className="import-compose mono"><code>{`services:
-  dy-vault:
-    volumes:
-      - ./import:/import:ro`}</code></pre>
+    <Disclosure variant="subtle" title="Docker 只读挂载配置指引" lazy>
+      <div className="stack tight">
+        <div className="spread wrap"><code>docker-compose.yml</code><CopyButton value={readOnlyMount} label="复制挂载配置" /></div>
+        <pre className="import-compose mono"><code>{readOnlyMount}</code></pre>
+      </div>
+    </Disclosure>
   </section>
   const root = config.scan_root_display ?? '/import'
   const segments = (browse.data?.subpath ?? '').split('/').filter(Boolean)
   return <section className="panel stack import-source-panel" aria-label="扫描服务器目录">
-    <p className="notice tone-neutral"><ShieldCheck size={17} /><span>服务仅读取挂载于 <code>{root}</code> 的来源文件，确认导入后将可用媒体复制到归档目录。</span></p>
+    <p className="subtle">只读扫描 {root}，确认后复制到归档库。</p>
     <form className="stack" onSubmit={(event) => {
       event.preventDefault()
       void scan.run(async () => onBatch(await startDirectoryScan({ subpath: subpath.trim(), recursive, note: note.trim() || null })))

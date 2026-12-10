@@ -94,7 +94,7 @@ export function AccountSwitcher({ collapsed, inline, close, confirmLeaveImport }
       <button data-scope-option type="button" className={`button flat ${selectedAccountId === account.id ? 'selected' : ''}`}
         aria-pressed={selectedAccountId === account.id} onClick={() => change(account.id)}>
         <AccountBadge account={account} size="sm" label />
-        {!account.is_archived && <span className={`status-dot tone-${statusTone(account.auth_status)}`} title={accountLabels[account.auth_status]} />}
+        {!account.is_archived && account.auth_status !== 'active' && <span className={`status-dot tone-${statusTone(account.auth_status)}`} title={accountLabels[account.auth_status]} />}
       </button>
       {!account.is_archived && isAccountAlert(account.auth_status) &&
         <Link className="button flat small" to={accountSettingsLink(account.id)} onClick={closeSwitcher}>处理</Link>}

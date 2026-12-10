@@ -1,6 +1,7 @@
+import re
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.db.models import ACCOUNT_AUTH_STATUSES, DOWNLOAD_STATUSES, EVENT_CATEGORIES, EVENT_LEVELS
 from app.services.download_retry import RetryState
@@ -49,6 +50,9 @@ type DownloadStatus = Literal[*DOWNLOAD_STATUSES]
 type EventLevel = Literal[*EVENT_LEVELS]
 type EventCategory = Literal[*EVENT_CATEGORIES]
 type RecordId = Annotated[int, Field(ge=1, lt=2**63)]
+type SourceBucket = Literal["like", "bookmark", "collection", "manual_url", "local_import"]
+type CodecBucket = Literal["h264", "hevc", "other", "unknown"]
+type AttentionRetryState = Literal["exhausted", "non_retryable", "paused_account"]
 
 
 class RowModel(BaseModel):
@@ -57,6 +61,138 @@ class RowModel(BaseModel):
 
 class InputModel(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+
+class DashboardQuery(InputModel):
+    account_id: RecordId | None = None
+    days: Annotated[int, Field(ge=7, le=90)] = 30
+    tz_offset_minutes: Annotated[int, Field(ge=-720, le=840)] = 0
+
+    @field_validator("account_id", "days", "tz_offset_minutes", mode="before")
+    @classmethod
+    def validate_integer(cls, value: Any) -> Any:
+        if isinstance(value, (bool, float)) or (
+            isinstance(value, str) and not re.fullmatch(r"[+-]?[0-9]{1,20}", value)
+        ):
+            raise ValueError("Expected a decimal integer")
+        return value
+
+
+class DashboardSummary(BaseModel):
+    total_works: int
+    archived_works: int
+    pending_or_failed_works: int
+    metadata_only_works: int
+    unavailable_works: int
+    unavailable_retained_works: int
+    total_collections: int
+    last_sync_at: str | None
+    unacknowledged_events: int
+
+
+class DashboardAttentionDownload(BaseModel):
+    id: int
+    job_id: int | None
+    work_id: int
+    aweme_id: str
+    work_desc: str
+    asset_id: int
+    asset_role: AssetRole
+    asset_sort_order: int
+    account_id: int | None
+    account_label: str | None = None
+    account_nickname: str | None = None
+    account_archived_at: str | None = None
+    status: Literal["failed", "url_expired"]
+    retry_state: AttentionRetryState
+    error_code: str | None
+    last_error: str | None
+    attempt_count: int
+    max_attempts: int
+    next_retry_at: str | None
+    finished_at: str | None
+    updated_at: str
+
+
+class DashboardDownloads(BaseModel):
+    queued: int
+    running: int
+    pending_retry: int
+    scheduled_retry: int
+    paused_account_retry: int
+    exhausted: int
+    non_retryable: int
+    manual_attention: int
+    attention_total: int
+    attention_items: list[DashboardAttentionDownload]
+
+
+class DashboardStorage(BaseModel):
+    total_size_bytes: int
+    by_work_type: dict[WorkType, int]
+    library_total_bytes: int | None
+    library_used_bytes: int | None
+    library_free_bytes: int | None
+    data_total_bytes: int | None
+    data_used_bytes: int | None
+    data_free_bytes: int | None
+    same_filesystem: bool | None
+
+
+class DashboardDistributions(BaseModel):
+    by_archive_status: dict[ArchiveStatus, int]
+    by_work_type: dict[WorkType, int]
+    by_source: dict[SourceBucket, int]
+    by_availability: dict[Availability, int]
+    by_codec: dict[CodecBucket, int]
+
+
+class DashboardTrendPoint(BaseModel):
+    date: str
+    discovered: int
+    archived: int
+
+
+class DashboardTrend(BaseModel):
+    days: int
+    tz_offset_minutes: int
+    points: list[DashboardTrendPoint]
+
+
+class DashboardJobItem(RowModel):
+    id: int
+    account_id: int
+    account_label: str = ""
+    account_nickname: str | None = None
+    account_archived_at: str | None = None
+    scope: JobScope
+    target_ref: str | None
+    mode: Literal["incremental", "deep", "single"]
+    trigger: Literal["scheduled", "manual", "startup_recovery"]
+    status: JobStatus
+    works_seen: int
+    works_created: int
+    works_updated: int
+    works_disappeared: int
+    assets_downloaded: int
+    assets_failed: int
+    current_stage: str | None
+    error_code: str | None
+    error_message: str | None
+    started_at: str | None
+    finished_at: str | None
+    created_at: str
+
+
+class DashboardResponse(BaseModel):
+    generated_at: str
+    account_id: int | None = None
+    summary: DashboardSummary
+    downloads: DashboardDownloads
+    storage: DashboardStorage
+    distributions: DashboardDistributions
+    trend: DashboardTrend
+    recent_jobs: list[DashboardJobItem]
 
 
 class RetryInput(InputModel):

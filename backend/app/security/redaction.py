@@ -84,7 +84,7 @@ _QUERY_PAIR = re.compile(
     rf"(?P<key>[?&][^=?&#\s]+=)(?P<value>{_QUOTED_VALUE}|{_UNQUOTED_VALUE})"
 )
 _BEARER = re.compile(r"(?P<prefix>\bBearer[ \t\r\n]+)\S+", re.IGNORECASE)
-_QUERY_SECRETS = _SENSITIVE | {"key", "secret", "sign"}
+_QUERY_SECRETS = _SENSITIVE | {"key", "secret", "sign", "x-signature", "signature", "x-bogus", "a_bogus"}
 _NOTIFICATION_URL_SECRETS = (
     re.compile(r"(/bot)[0-9]{5,20}(?::|%3a)[A-Za-z0-9_-]+", re.IGNORECASE),
     re.compile(r"""(/open-apis/bot/v2/hook/)[^/?#\s"']+""", re.IGNORECASE),

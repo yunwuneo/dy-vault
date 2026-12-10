@@ -8,7 +8,8 @@ import { useAction } from '../../hooks/useAction'
 import { accountSettingsLink } from '../../utils/accounts'
 import { accountLabels, enumCookieFormats, errorText } from '../../utils/labels'
 import { AccountBadge } from '../AccountBadge'
-import { Dialog } from '../ui'
+import { Disclosure } from '../Disclosure'
+import { CopyButton, Dialog } from '../ui'
 
 const limit = 512 * 1024
 
@@ -26,10 +27,13 @@ function CookieError({ error, close }: { error: unknown; close: () => void }) {
   const message = error.status === 413 ? '请求体超过 512 KiB。' : code === 'VALIDATION_ERROR'
     ? '无法解析 Cookie 或可选字段无效，请核对格式后重新导入。'
     : errorText(code, '凭据提交失败，请检查账号状态或稍后重试。')
-  return <div className="notice tone-danger" role="alert">
-    <span>{message}{format && ` · ${enumCookieFormats[format as CookieFormat]}`}{line && ` · 第 ${line} 行`}</span><code>{code}</code>
+  return <div className="notice tone-danger error-notice">
+    <div role="alert">{message}{format && ` · ${enumCookieFormats[format as CookieFormat]}`}{line && ` · 第 ${line} 行`}</div>
     {typeof existingId === 'number' && Number.isSafeInteger(existingId) && existingId > 0 &&
       <Link className="button small" to={accountSettingsLink(existingId)} onClick={close}>查看已有账号</Link>}
+    <Disclosure key={code} variant="inline" title="详情" className="error-details" lazy>
+      <div className="row wrap"><code>{code}</code><CopyButton value={code} label="复制错误码" iconOnly /></div>
+    </Disclosure>
   </div>
 }
 

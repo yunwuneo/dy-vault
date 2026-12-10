@@ -1,8 +1,9 @@
-import { ChevronDown, ChevronUp, ExternalLink } from 'lucide-react'
+import { ChevronDown, ExternalLink } from 'lucide-react'
 import { useId, useState } from 'react'
 import type { ImportItemPatch, ImportItemView, JsonObject } from '../../api/types'
 import { formatNumber } from '../../utils/format'
 import { assetLabels, errorText, importFormatLabels, importIdSourceLabels, importMatchLabels, statusTone, workLabels } from '../../utils/labels'
+import { Disclosure } from '../Disclosure'
 import { Bytes, ErrorNotice, Pill, Time } from '../ui'
 import { ImportMessages, ImportWorkIcon } from './ImportBatchPanels'
 
@@ -61,7 +62,6 @@ function CandidateEditor({ item, draft, onDraft, onPatch, disabled, patchError }
   const validDate = publishedAt === null || !Number.isNaN(publishedAt.getTime())
   const tagErrorId = useId()
   const publishedHintId = useId()
-  const source = item.overrides?.aweme_id ? 'override' : item.id_source
   function field(name: keyof CandidateDraft, value: string) {
     const next = { ...current, [name]: value }
     onDraft(JSON.stringify(next) === JSON.stringify(initial) ? undefined : next)
@@ -79,12 +79,12 @@ function CandidateEditor({ item, draft, onDraft, onPatch, disabled, patchError }
     if (current.hashtags !== initial.hashtags) overrides.hashtags = tags
     onPatch({ overrides })
   }}>
-    <div className="row wrap"><h3>修正元数据</h3>{draft && <Pill tone="warn">未保存</Pill>}</div>
+    <div className="row wrap"><h3>修正元数据</h3>{draft && <small className="text-warn">未保存</small>}</div>
     <label className="field">作品 ID
       <input value={current.aweme_id} onChange={(event) => field('aweme_id', event.target.value)}
         inputMode="numeric" pattern="[0-9]{1,32}" maxLength={32} readOnly={disabled}
         title="请输入 1 至 32 位数字，或留空恢复识别值" />
-      <small className="muted">ID 来源 · {source ? importIdSourceLabels[source] ?? source : '未识别'}。留空使用识别值。</small>
+      <small className="muted">{item.is_local_id && item.effective_aweme_id ? <>本地编号：<code>{item.effective_aweme_id}</code> · </> : null}留空使用识别值。</small>
     </label>
     <label className="field">标题 / 描述
       <textarea rows={3} maxLength={4096} readOnly={disabled} value={current.desc_text} onChange={(event) => field('desc_text', event.target.value)} />
@@ -124,6 +124,14 @@ function CandidateFiles({ item }: { item: ImportItemView }) {
   function assets(values: typeof diff.missing_assets) {
     return values.map(({ role, sort_order }) => `${assetLabels[role]}${sort_order ? ` #${sort_order}` : ''}`).join('、')
   }
+  const source = item.overrides?.aweme_id ? 'override' : item.id_source
+  const files = <ul className="import-file-list">
+    {item.files.map((file) => <li key={file.rel_path} className="row wrap">
+      <code className="grow break-text">{file.rel_path}</code>
+      <small className="subtle">{file.role ? assetLabels[file.role] : '元数据 / 附属文件'}</small>
+      <span className="nowrap"><Bytes value={file.file_size_bytes} /></span>
+    </li>)}
+  </ul>
   return <div className="stack">
     {item.matched_work_id !== null && <section className="stack tight">
       <div className="spread wrap"><h3>匹配对比</h3>
@@ -136,16 +144,20 @@ function CandidateFiles({ item }: { item: ImportItemView }) {
         <div><dt>本次补全</dt><dd>{[assets(diff.missing_assets), fields.join('、')].filter(Boolean).join(' · ') || '无缺失内容'}</dd></div>
       </dl>
     </section>}
-    <section className="stack tight"><h3>配对文件</h3>
-      {item.files.length > 0 ? <ul className="import-file-list">
-        {item.files.map((file) => <li key={file.rel_path} className="row wrap">
-          <code className="grow break-text">{file.rel_path}</code>
-          <Pill>{file.role ? assetLabels[file.role] : '元数据 / 附属文件'}</Pill>
-          <span className="nowrap"><Bytes value={file.file_size_bytes} /></span>
-        </li>)}
-      </ul> : <p className="muted">没有配对文件。</p>}
-    </section>
-    {item.match_reason && item.match_reason !== item.error_code && <p className="muted">{errorText(item.match_reason, item.match_reason)}</p>}
+    {item.files.length > 4
+      ? <Disclosure variant="subtle" title="配对文件" meta={`${formatNumber(item.files.length)} 个`} lazy>{files}</Disclosure>
+      : <section className="stack tight"><h3>配对文件</h3>
+        {item.files.length ? files : <p className="muted">没有配对文件。</p>}
+      </section>}
+    {item.match_reason && item.match_reason !== item.error_code && <p className="muted">{errorText(item.match_reason, '请查看识别信息。')}</p>}
+    <Disclosure variant="ghost" title="识别信息" lazy>
+      <dl className="facts">
+        <div><dt>ID 来源</dt><dd>{source ? importIdSourceLabels[source] ?? source : '未识别'}</dd></div>
+        <div><dt>置信度</dt><dd>{item.confidence ?? '—'}</dd></div>
+        {item.primary_sha256 && <div><dt>主媒体 SHA-256</dt><dd><code>{item.primary_sha256}</code></dd></div>}
+        {item.match_reason && item.match_reason !== item.error_code && <div><dt>匹配原因</dt><dd><code>{item.match_reason}</code></dd></div>}
+      </dl>
+    </Disclosure>
     <ImportMessages warnings={item.warnings} errorCode={item.error_code} errorMessage={item.error_message} />
   </div>
 }
@@ -156,35 +168,32 @@ export function ImportCandidate({ item, draft, onDraft, onPatch, disabled, patch
 }) {
   const [expanded, setExpanded] = useState(false)
   const canSelect = selectableCandidate(item)
-  const title = item.display_title || item.group_key
+  const detailsId = useId()
+  const rawTitle = item.display_title || item.group_key
+  const title = rawTitle === item.effective_aweme_id || /^\d{19}$/.test(rawTitle) ? '无标题作品' : rawTitle
   const toggleSelected = (selected: boolean) => onPatch({ selected })
   return <li className="import-candidate">
     <div className="import-candidate-row">
       <input type="checkbox" checked={item.selected} disabled={!canSelect || disabled} onChange={(event) => toggleSelected(event.target.checked)}
         aria-label={`选择 ${title}`} />
-      <ImportWorkIcon type={item.work_type} />
-      <div className="stack tight import-candidate-title">
-        <strong className="break-text">{title}</strong>
-        <small className="muted">{item.author_nickname || '未知作者'} · <Time value={item.published_at} mode="short" /></small>
-        <div className="row wrap">
-          {item.is_local_id || !item.effective_aweme_id ? <Pill className="dashed">将生成本地 ID</Pill>
-            : <code className="break-text">{item.effective_aweme_id}</code>}
-          {item.overrides && <Pill>已修正</Pill>}{draft && <Pill tone="warn">未保存</Pill>}
-        </div>
-      </div>
-      <div className="row wrap import-candidate-tags">
+      <button type="button" className="import-candidate-toggle" aria-expanded={expanded} aria-controls={detailsId}
+        onClick={() => setExpanded(!expanded)}>
+        <ImportWorkIcon type={item.work_type} />
+        <span className="stack tight">
+          <strong className="break-text">{title}</strong>
+          <small className="subtle truncate">
+            {item.author_nickname || '未知作者'} · <Time value={item.published_at} mode="short" />
+            {' · '}{importFormatLabels[item.detected_format]} · {formatNumber(item.files.length)} 个文件 · <Bytes value={item.total_source_bytes} />
+            {(item.is_local_id || !item.effective_aweme_id) && ' · 本地编号'}
+            {item.metadata_only && ' · 仅元数据'}{item.overrides && ' · 已修正'}
+          </small>
+        </span>
         <Pill tone={item.match_status === 'merge_missing' ? 'progress' : statusTone(item.match_status)}>{importMatchLabels[item.match_status]}</Pill>
-        <Pill>{importFormatLabels[item.detected_format]}</Pill>
-        {item.metadata_only && <Pill>仅元数据</Pill>}
-      </div>
-      <small className="muted nowrap import-file-count">{formatNumber(item.files.length)} 个文件 · <Bytes value={item.total_source_bytes} /></small>
-      <div className="row import-candidate-actions">
-        {canSelect && <button type="button" className="button small" disabled={disabled} onClick={() => toggleSelected(!item.selected)}>{item.selected ? '忽略' : '恢复'}</button>}
-        <button type="button" className="button small icon-button" aria-label={expanded ? '收起候选详情' : '展开候选详情'} aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}>{expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}</button>
-      </div>
+        {draft && <small className="text-warn nowrap">未保存</small>}
+        <ChevronDown size={16} className="import-candidate-chevron" aria-hidden="true" />
+      </button>
     </div>
-    {expanded && <div className="import-candidate-details">
+    {expanded && <div id={detailsId} className="import-candidate-details">
       <CandidateEditor {...{ item, draft, onDraft, onPatch, disabled, patchError }} />
       <CandidateFiles item={item} />
     </div>}

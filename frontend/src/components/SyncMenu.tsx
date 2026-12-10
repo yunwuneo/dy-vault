@@ -8,8 +8,8 @@ import { errorText } from '../utils/labels'
 import { AccountBadge } from './AccountBadge'
 import { refreshAfterJob, useVault } from './Layout/VaultProvider'
 
-export function SyncMenu({ collectionId, accountId, removed, quick }: {
-  collectionId?: number; accountId?: number; removed?: boolean; quick?: boolean
+export function SyncMenu({ collectionId, accountId, removed, quick, quickLabel }: {
+  collectionId?: number; accountId?: number; removed?: boolean; quick?: boolean; quickLabel?: string
 }) {
   const { nonArchivedAccounts, selectedAccountId, accountMap, listJobForAccount, updateJob, notify } = useVault()
   const action = useAction()
@@ -43,9 +43,9 @@ export function SyncMenu({ collectionId, accountId, removed, quick }: {
       refreshAfterJob()
     })
   }
-  const label = quick ? '立即执行增量同步' : collectionId ? '同步此夹' : '同步收藏夹'
-  const trigger = <><RefreshCw size={quick ? 15 : 14} />{!quick && label}</>
-  const className = quick ? 'button icon-button flat' : 'button'
+  const label = quick ? quickLabel ?? '立即执行增量同步' : collectionId ? '同步此夹' : '同步收藏夹'
+  const trigger = <><RefreshCw size={quick ? 15 : 14} />{(!quick || quickLabel) && label}</>
+  const className = quick ? quickLabel ? 'button glass-pill' : 'button icon-button flat' : 'button'
   const reason = disabledReason(targets[0])
   if (!aggregate && (quick || Boolean(reason) || action.pending)) {
     return <button className={className} type="button" aria-label={label} title={reason ?? label} disabled={Boolean(reason) || action.pending}

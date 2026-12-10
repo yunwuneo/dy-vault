@@ -8,12 +8,13 @@ import { useResource } from '../../hooks/useResource'
 import { useTaskProgress } from '../../stores/downloadProgressStore'
 import { invalidate, onStream } from '../../stores/updates'
 import { formatDuration, formatRate } from '../../utils/format'
-import { accountLabels, activeJob, assetLabels, eventCategoryLabels, errorText, jobLabels, levelLabels,
+import { accountLabels, activeJob, assetLabels, eventCategoryLabels, errorText, formatJobStage, formatJobSummary, jobLabels, levelLabels,
   modeLabels, scopeLabels, statusTone, triggerLabels } from '../../utils/labels'
 import { enumParam, positiveId } from '../../utils/safety'
 import { accountLabel, accountSettingsLink, pickActiveAccount, withAccountParam } from '../../utils/accounts'
 import { AccountBadge } from '../AccountBadge'
 import { AccountSelect } from '../AccountSelect'
+import { Disclosure } from '../Disclosure'
 import { DownloadRetryMeta } from '../DownloadRetryMeta'
 import { refreshAfterJob, useVault } from '../Layout/VaultProvider'
 import { Bytes, Dialog, ErrorNotice, Pagination, Pill, ProgressBar, Time } from '../ui'
@@ -24,14 +25,14 @@ type Attributed = { account_id: number | null; account_label: string | null; acc
 function AccountAttribution({ item }: { item: Attributed }) {
   const { accountMap } = useVault()
   const { pathname, search, hash } = useLocation()
-  if (item.account_id === null) return <small className="muted">全局</small>
+  if (item.account_id === null) return <span>全局</span>
   const identity = accountMap.get(item.account_id) ?? {
     id: item.account_id, label: item.account_label, nickname: item.account_nickname, archived_at: item.account_archived_at,
   }
   const params = new URLSearchParams(search)
   for (const key of ['page', 'job_page', 'download_page', 'event_page', 'job_id']) params.delete(key)
   params.set('account_id', String(item.account_id))
-  return <Link className="pill" to={{ pathname, search: params.toString(), hash }}><AccountBadge account={identity} label /></Link>
+  return <Link className="account-attribution" to={{ pathname, search: params.toString(), hash }}>{accountLabel(identity)}{identity.archived_at && '（已归档）'}</Link>
 }
 
 const syncScopes = ['all', 'like', 'bookmark', 'collections', 'single_collection'] as const
@@ -62,17 +63,29 @@ export function TriggerSync() {
   const available = collections.data?.some((item) => item.id === targetId && item.account_id === account?.id && item.state === 'present')
   const disabled = account?.is_archived || account?.auth_status !== 'active' || Boolean(listJob) || action.pending || (scope === 'single_collection' && !available)
   return <section className="panel stack" aria-labelledby="trigger-title">
-    <div className="panel-heading"><h2 id="trigger-title">手动触发同步</h2></div>
-    {selectedAccountId === undefined && nonArchivedAccounts.length >= 2 && <div className="row wrap">
-      {idleAccounts.map((target) => <button type="button" key={target.id} className="button small" disabled={action.pending}
-        onClick={() => void action.run(async () => {
-          try {
-            const job = await api.trigger({ account_id: target.id, scope: 'all', mode: 'incremental' })
-            updateJob(job)
-            notify(`${accountLabel(target)} · 同步任务 #${job.id} 已入队`)
-          } finally { refreshAfterJob() }
-        })}><RefreshCw size={14} />同步 {accountLabel(target)}</button>)}
-    </div>}
+    <div className="panel-heading"><h2 id="trigger-title">手动触发同步</h2>
+      {selectedAccountId === undefined && nonArchivedAccounts.length >= 2 &&
+        <button type="button" className="button primary small" disabled={action.pending || !idleAccounts.length}
+          title="为没有运行中或排队同步任务的正常账号提交增量同步"
+          onClick={() => void action.run(async () => {
+            let queued = 0
+            try {
+              for (const target of idleAccounts) {
+                try {
+                  const job = await api.trigger({ account_id: target.id, scope: 'all', mode: 'incremental' })
+                  updateJob(job)
+                  queued++
+                } catch (error) {
+                  notify(`${accountLabel(target)} · ${error instanceof ApiError ? errorText(error.code, error.message) : '无法提交同步任务'}`, 'warn')
+                }
+              }
+              if (queued > 0) {
+                const failed = idleAccounts.length - queued
+                notify(`${queued} 个账号的同步任务已入队${failed ? `，${failed} 个提交失败` : ''}`, failed ? 'warn' : 'ok')
+              }
+            } finally { refreshAfterJob() }
+          })}><RefreshCw size={14} />同步全部正常账号</button>}
+    </div>
     <form className="stack" onSubmit={(event) => {
       event.preventDefault()
       if (!account || disabled) return
@@ -102,31 +115,32 @@ export function TriggerSync() {
         {collections.data?.filter((item) => item.account_id === account?.id).map((item) => <option key={item.id} value={item.id}
           disabled={item.state !== 'present'}>{item.name}{item.state !== 'present' && '（源站已移除）'}</option>)}
       </select><ErrorNotice error={collections.error} retry={collections.reload} /></label>}
-      <fieldset className="stack tight"><legend>同步模式</legend>
-        <label className={`mode-choice ${mode === 'incremental' ? 'selected' : ''}`}>
-          <input type="radio" name="sync-mode" value="incremental" checked={mode === 'incremental'} onChange={() => setMode('incremental')} />
-          <span><strong>增量同步（推荐）</strong><small>优先抓取新作品，支持续接首次回填。</small></span>
-        </label>
-        <label className={`mode-choice ${mode === 'deep' ? 'selected' : ''}`}>
-          <input type="radio" name="sync-mode" value="deep" checked={mode === 'deep'} onChange={() => setMode('deep')} />
-          <span><strong>深度对账（低频）</strong><small>完整遍历后更新移除关系，继续保留本地媒体。</small></span>
-        </label>
-      </fieldset>
-      {mode === 'deep' && <p className="notice tone-warn">深度对账的请求量较高，中途取消将跳过失效对账。</p>}
+      <div className="stack tight">
+        <div className="segmented fit" role="group" aria-label="同步模式">
+          <button type="button" className={mode === 'incremental' ? 'selected' : ''} aria-pressed={mode === 'incremental'}
+            onClick={() => setMode('incremental')}>增量同步</button>
+          <button type="button" className={mode === 'deep' ? 'selected' : ''} aria-pressed={mode === 'deep'}
+            onClick={() => setMode('deep')}>深度对账</button>
+        </div>
+        <p className={mode === 'deep' ? 'text-warn' : 'muted'}>
+          {mode === 'deep' ? '完整遍历，请求较多。取消时跳过对账，保留本地媒体。' : '优先同步新作品，支持续接首次回填。'}
+        </p>
+      </div>
       <ErrorNotice error={action.error} />
       <button className="button primary fit" type="submit" disabled={disabled}><CirclePlay size={16} />
         {listJob ? '列表同步进行中' : action.pending ? '正在提交…' : mode === 'deep' ? '确认并执行深度对账' : '执行增量同步'}</button>
       {account?.auth_status !== 'active' && <span className="muted"><Link to={account ? accountSettingsLink(account.id) : '/settings#account'}>账号状态 · {account ? accountLabels[account.auth_status] : '待配置'}</Link></span>}
     </form>
-    {!!account?.sync_cursors.length && <details className="inline-details"><summary>{showAccountContext && `${accountLabel(account)} · `}各维度回填与对账游标</summary>
+    {!!account?.sync_cursors.length && <Disclosure key={account.id} variant="subtle" title="同步进度游标" meta={showAccountContext ? accountLabel(account) : undefined} lazy>
       <ul className="stack tight">
         {account.sync_cursors.map((cursor) => <li className="cursor-row" key={cursor.scope_key}>
           <span className="break-text">{scopeLabels[cursor.scope_key as keyof typeof scopeLabels] ?? cursor.scope_key}</span>
-          <Pill tone={cursor.backfill_completed ? 'ok' : 'neutral'}>{cursor.backfill_completed ? '已完成' : '回填中'}</Pill>
+          <small className="cursor-status">{cursor.backfill_completed ? '已完成' : '回填中'}</small>
           <small>增量 <Time value={cursor.last_incremental_at} mode="short" /> · 深扫 <Time value={cursor.last_deep_sync_at} mode="short" /></small>
+          {cursor.backfill_cursor && <small className="break-text">游标 <code>{cursor.backfill_cursor}</code></small>}
         </li>)}
       </ul>
-    </details>}
+    </Disclosure>}
   </section>
 }
 
@@ -160,17 +174,22 @@ function DownloadRow({ item }: { item: DownloadView }) {
     {item.status === 'running' && <><ProgressBar value={ratio} />
       <div className="spread muted"><small><Bytes value={current} /> / <Bytes value={total} />{ratio !== null && ` · ${Math.min(100, Math.floor(ratio * 100))}%`}</small>
         {live?.bytesPerSec != null && <small>{formatRate(live.bytesPerSec)}</small>}</div></>}
-    {retryable && <div className="spread">
-      <div className="stack tight break-text">{item.status === 'url_expired' && !item.retry_scheduled && <small className="muted">媒体链接已过期，重试时会刷新作品详情。</small>}
-        {item.last_error && <details className="inline-details"><summary>查看下载错误</summary><p>{item.last_error}</p></details>}
-</div>
-      <button type="button" className="button small" disabled={action.pending || !retryAllowed} title="重试该作品全部待下载与失败资产"
+    {(item.last_error || item.error_code || retryable) && <div className="spread wrap">
+      {item.last_error || item.error_code ? <Disclosure variant="ghost" title="错误详情" className="grow" lazy>
+        <div className="stack tight break-text">
+          {item.error_code && <code>{item.error_code}</code>}
+          {item.last_error && <p>{item.last_error}</p>}
+        </div>
+      </Disclosure> : <span />}
+      {retryable && <button type="button" className="button small" disabled={action.pending || !retryAllowed}
+        title={item.status === 'url_expired' || item.error_code === 'DOWNLOAD_URL_EXPIRED'
+          ? '媒体链接已过期，重试时会刷新作品详情。' : '重试该作品全部待下载与失败资产'}
         onClick={() => void action.run(async () => {
           const job = await api.retryWork(item.work_id, account?.id)
           updateJob(job)
           notify(`重试任务 #${job.id} 已入队`)
           refreshAfterJob()
-        })}>立即重试</button>
+        })}>立即重试</button>}
     </div>}
     <ErrorNotice error={action.error} />
   </li>
@@ -247,7 +266,7 @@ function JobTime({ item }: { item: JobView }) {
   }, [item.status])
   const elapsed = item.started_at && (item.finished_at || item.status === 'running')
     ? (item.finished_at ? Date.parse(item.finished_at) : now) - Date.parse(item.started_at) : undefined
-  return <><Time value={item.started_at ?? item.created_at} mode="short" />
+  return <><Time value={item.started_at ?? item.created_at} />
     {elapsed !== undefined && <small className="table-sub">{formatDuration(elapsed) || '00:00'}</small>}</>
 }
 
@@ -262,9 +281,17 @@ function JobDetails({ id, close }: { id: number; close: () => void }) {
     {details.loading && <p className="muted" role="status">正在加载任务详情…</p>}
     {item && <><div className="row wrap"><Pill tone={statusTone(item.status)}>{jobLabels[item.status]}</Pill>
       <span>{scopeLabels[item.scope]} · {modeLabels[item.mode]}</span><Time value={item.started_at ?? item.created_at} />
-      {item.current_stage && <code>{item.current_stage}</code>}</div>
-      {item.error_code && <code>{item.error_code}</code>}
-      {item.error_message && <p className="break-text">{item.error_message}</p>}</>}
+      </div>
+      <p>{formatJobSummary(item)}</p>
+      {(item.current_stage || item.error_code || item.target_ref || item.error_message) &&
+        <Disclosure variant="ghost" title="调试详情" lazy>
+          <dl className="facts">
+            {item.current_stage && <div><dt>阶段</dt><dd><code>{item.current_stage}</code></dd></div>}
+            {item.error_code && <div><dt>错误码</dt><dd><code>{item.error_code}</code></dd></div>}
+            {item.target_ref && <div><dt>目标标识</dt><dd><code>{item.target_ref}</code></dd></div>}
+            {item.error_message && <div><dt>原始错误</dt><dd>{item.error_message}</dd></div>}
+          </dl>
+        </Disclosure>}</>}
   </aside>
 }
 
@@ -313,20 +340,21 @@ export function JobsHistory({ params, change }: PanelProps) {
     {rows.loading && <p className="muted" role="status">正在加载历史任务…</p>}
     {rows.data?.items.length === 0 && <p className="panel-empty">当前筛选下暂无同步任务。{page > 1 && <button type="button" className="button small" onClick={() => change({ job_page: undefined })}>返回第一页</button>}</p>}
     {!!rows.data?.items.length && <div className="table-scroll"><table className="data-table">
-      <thead><tr>{['任务', ...(showAttribution ? ['账号'] : []), '模式 / 触发', '状态', '页数', '发现 / 新增 / 更新', '新失效', '下载', '时间 / 耗时', '操作'].map((title, index) =>
-        <th key={title} className={index >= (showAttribution ? 4 : 3) && index <= (showAttribution ? 7 : 6) ? 'number' : undefined} scope="col">{title}</th>)}</tr></thead>
+      <thead><tr>{['任务', ...(showAttribution ? ['账号'] : []), '状态', '作品', '下载', '时间 / 耗时', '操作'].map((title) =>
+        <th key={title} className={title === '作品' || title === '下载' ? 'number' : undefined} scope="col">{title}</th>)}</tr></thead>
       <tbody>{rows.data.items.map((item) => <tr key={item.id} className={item.id === expanded ? 'highlighted' : ''}>
         <td><button className="text-button" type="button" aria-expanded={item.id === expanded} onClick={() => change({ job_id: item.id === expanded ? undefined : String(item.id) })}>
-          <code>#{item.id}</code> {scopeLabels[item.scope]}</button>
+          {scopeLabels[item.scope]}</button>
+          <small className="table-sub tabular-nums">#{item.id} · {modeLabels[item.mode]} · {triggerLabels[item.trigger]}</small>
           {item.scope === 'single_collection' && positiveId(item.target_ref) && <Link className="table-sub" to={`/collections/${item.target_ref}`}>查看收藏夹</Link>}
-          {item.scope === 'manual_url' && item.target_ref && <Link className="table-sub mono" to={withAccountParam('/?' + new URLSearchParams({ q: item.target_ref }), selectedAccountId)}>{item.target_ref}</Link>}</td>
+          {item.scope === 'manual_url' && item.target_ref && <Link className="table-sub" to={withAccountParam('/?' + new URLSearchParams({ q: item.target_ref }), selectedAccountId)}>查看作品</Link>}</td>
         {showAttribution && <td><AccountAttribution item={item} /></td>}
-        <td>{modeLabels[item.mode]}<small className="table-sub">{triggerLabels[item.trigger]}</small></td>
         <td><Pill tone={statusTone(item.status)} dot>{jobLabels[item.status]}</Pill>
-          {item.current_stage && <small className="table-sub truncate" title={item.current_stage}>{item.current_stage === 'canceling' ? '协作取消中' : item.current_stage}</small>}
-          {item.error_code && <button type="button" className="text-button table-sub mono" onClick={() => change({ job_id: String(item.id) })}>{item.error_code}</button>}</td>
-        <td className="number">{item.pages_fetched}</td><td className="number">{item.works_seen} / +{item.works_created} / {item.works_updated}</td>
-        <td className={`number ${item.works_disappeared ? 'preserved-text' : ''}`}>{item.works_disappeared}</td>
+          {item.current_stage && activeJob(item.status) && <small className="table-sub">{formatJobStage(item.current_stage)}</small>}
+          {(item.error_code || item.error_message) && <button type="button" className="text-button table-sub" aria-expanded={item.id === expanded}
+            onClick={() => change({ job_id: item.id === expanded ? undefined : String(item.id) })}>查看原因</button>}</td>
+        <td className="number" title="发现 / 新增 / 更新">{item.works_seen} / +{item.works_created} / {item.works_updated}
+          <small className="table-sub">{item.pages_fetched} 页{item.works_disappeared > 0 && <span className="preserved-text"> · {item.works_disappeared} 新失效</span>}</small></td>
         <td className="number">{item.assets_downloaded}{item.assets_failed > 0 && <small className="table-sub text-danger">{item.assets_failed} 失败</small>}</td>
         <td className="job-time"><JobTime item={item} /></td>
         <td>{activeJob(item.status) && <button type="button" className="button small" disabled={action.pending || selectedAccount?.is_archived || Boolean(item.account_archived_at) || item.current_stage === 'canceling'}
@@ -349,8 +377,8 @@ export function EventsFeed({ params, change }: PanelProps) {
   const category = enumParam(params.get('category'), eventCategoryLabels)
   const unread = params.get('unacknowledged_only') === 'true'
   const page = positiveId(params.get('event_page')) ?? 1
-  const { selectedAccountId, showAccountContext, stats, notify } = useVault()
-  const showAttribution = showAccountContext && selectedAccountId === undefined
+  const { selectedAccountId, allAccounts, stats, notify } = useVault()
+  const showAttribution = allAccounts.length > 1 && selectedAccountId === undefined
   const rows = useResource(`events:${selectedAccountId}:${level}:${category}:${unread}:${page}`,
     (signal) => api.events({ account_id: selectedAccountId, page, page_size: 50, level, category, unacknowledged_only: unread || undefined }, signal), 'events')
   const action = useAction()
@@ -380,22 +408,32 @@ export function EventsFeed({ params, change }: PanelProps) {
     {rows.loading && <p className="muted" role="status">正在加载系统事件…</p>}
     {rows.data?.items.length === 0 && <p className="panel-empty">当前筛选下暂无系统事件。{page > 1 && <button type="button" className="button small" onClick={() => change({ event_page: undefined })}>返回第一页</button>}</p>}
     {!!rows.data?.items.length && <ol className="event-list">
-      {rows.data.items.map((item) => <li key={item.id} className={`event-row ${!item.acknowledged_at ? `unread tone-${item.level === 'info' ? 'progress' : statusTone(item.level)}` : ''}`}>
-        <div className="stack tight"><div className="row wrap"><Pill tone={item.level === 'info' ? 'neutral' : statusTone(item.level)}>{levelLabels[item.level]}</Pill>
-          {showAttribution && <AccountAttribution item={item} />}<span className="muted">{eventCategoryLabels[item.category]}</span><code className="break-text">{item.code}</code><Time value={item.created_at} /></div>
-          <p className="break-text">{errorText(item.code, item.message)}</p>
-          {(item.job_id || item.work_id) && <div className="row wrap">
-            {item.job_id && <a className="pill" href="#history" onClick={(event) => {
+      {rows.data.items.map((item) => <li key={item.id} className={`event-row tone-${item.level === 'info' ? 'progress' : statusTone(item.level)} ${item.acknowledged_at ? '' : 'unread'}`}>
+        <div className="stack tight grow">
+          <p className="event-description break-text"><i className="status-dot" title={levelLabels[item.level]} aria-hidden="true" />
+            <span className="sr-only">{levelLabels[item.level]}：</span>
+            <span>{errorText(item.code, /\p{Script=Han}/u.test(item.message) && (!item.code || !item.message.includes(item.code))
+              ? item.message : `${eventCategoryLabels[item.category]}${item.level === 'info' ? '有新动态' : '出现异常'}`)}</span></p>
+          <div className="event-meta subtle">
+            {eventCategoryLabels[item.category]}{showAttribution && <> · <AccountAttribution item={item} /></>}
+            {' · '}<Time value={item.created_at} mode="relative" />
+            {item.job_id && <> · <a className="text-button" href="#history" onClick={(event) => {
               change({ job_id: String(item.job_id) })
               event.preventDefault()
               document.getElementById('history')?.scrollIntoView()
-            }}>任务 #{item.job_id}</a>}
-            {item.work_id && <Link className="pill" to={withAccountParam(`/works/${item.work_id}`, selectedAccountId)}>查看作品</Link>}
-          </div>}
-          {item.detail && <details className="inline-details"><summary>查看事件详情</summary><pre className="json-view"><code>{JSON.stringify(item.detail, null, 2)}</code></pre></details>}
+            }}>任务 #{item.job_id}</a></>}
+            {item.work_id && <> · <Link className="text-button" to={withAccountParam(`/works/${item.work_id}`, selectedAccountId)}>查看作品</Link></>}
+          </div>
+          {(item.code || item.detail) && <Disclosure variant="ghost" title="调试详情" lazy>
+            <div className="stack tight">
+              {item.code && <code className="break-text">{item.code}</code>}
+              {item.message && <p className="muted break-text">{item.message}</p>}
+              {item.detail && <pre className="json-view"><code>{JSON.stringify(item.detail, null, 2)}</code></pre>}
+            </div>
+          </Disclosure>}
         </div>
         {item.acknowledged_at ? <small className="muted nowrap">已读</small>
-          : <button type="button" className="button small" disabled={action.pending} onClick={() => void action.run(async () => {
+          : <button type="button" className="button flat small" disabled={action.pending} onClick={() => void action.run(async () => {
             const result = await api.ack(item.id)
             mutate((data) => ({ ...data, total: unread ? Math.max(0, data.total - 1) : data.total,
               items: unread ? data.items.filter((row) => row.id !== result.id) : data.items.map((row) => row.id === result.id ? result : row) }))

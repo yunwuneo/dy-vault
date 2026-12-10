@@ -8,7 +8,8 @@ import { invalidate } from '../../stores/updates'
 import { compareAccountStatus, isAccountAlert, withAccountParam } from '../../utils/accounts'
 import { AccountBadge } from '../AccountBadge'
 import { useVault } from '../Layout/VaultProvider'
-import { ErrorNotice, Pill, Time } from '../ui'
+import { Disclosure } from '../Disclosure'
+import { ErrorNotice, Time } from '../ui'
 import { AccountCard } from './AccountCard'
 import { ArchiveAccountDialog, DeleteAccountDialog } from './AccountDialogs'
 
@@ -31,7 +32,6 @@ function ArchivedAccount({ account, highlighted, remove }: { account: AccountVie
           title={account.can_delete ? undefined : '不可变归档保留已关联的作品、任务及历史记录'}>彻底删除</button>
       </div>
     </div>
-    {!account.can_delete && <small className="muted">此账号仍有归档或历史关联，无法彻底删除。</small>}
     <ErrorNotice error={action.error} />
   </article>
 }
@@ -71,7 +71,7 @@ export function AccountsSection({ focusId, focusKey, onCreate, onImport }: {
     <ErrorNotice error={accounts.error} retry={accounts.reload} />
     {accounts.loading && <p className="muted" role="status">正在读取账号状态…</p>}
     {accounts.data?.length === 0 && <div className="notice tone-neutral row wrap">
-      <Pill>待配置</Pill><span>新增账号并导入抖音 Cookie 后，即可同步点赞与收藏。</span>
+      <span>新增账号并导入抖音 Cookie 后，即可同步点赞与收藏。</span>
     </div>}
     {nonArchivedAccounts.map((account) => {
       const expanded = (expansion.key === focusKey ? expansion.overrides[account.id] : undefined) ?? defaultOpen === account.id
@@ -81,11 +81,11 @@ export function AccountsSection({ focusId, focusKey, onCreate, onImport }: {
         importCookie={() => onImport(account)} archive={() => setDialog({ type: 'archive', account })}
         remove={() => setDialog({ type: 'delete', account })} />
     })}
-    {archivedAccounts.length > 0 && <details className="inline-details" open={archiveOpen} key={focusArchived ? focusKey : 'archived'}>
-      <summary>已归档账号 ({archivedAccounts.length})</summary>
+    {archivedAccounts.length > 0 && <Disclosure variant="subtle" title="已归档账号" meta={`${archivedAccounts.length} 个`}
+      defaultOpen={archiveOpen} key={focusArchived ? focusKey : archiveOpen ? 'archived-only' : 'archived'} lazy>
       <div className="stack">{archivedAccounts.map((account) => <ArchivedAccount key={account.id} account={account}
         highlighted={highlighted(account.id)} remove={() => setDialog({ type: 'delete', account })} />)}</div>
-    </details>}
+    </Disclosure>}
     {dialog?.type === 'archive' && <ArchiveAccountDialog account={dialog.account} close={() => setDialog(undefined)} />}
     {dialog?.type === 'delete' && <DeleteAccountDialog account={accounts.data?.find(({ id }) => id === dialog.account.id) ?? dialog.account} close={() => setDialog(undefined)}
       archive={() => setDialog({ type: 'archive', account: dialog.account })} />}

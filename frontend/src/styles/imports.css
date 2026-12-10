@@ -62,9 +62,8 @@
 .import-directory-list .button.grow small { margin-inline-start: auto; white-space: nowrap; }
 .import-path-input > input { flex: 1; }
 .import-compose {
-  justify-self: center;
   padding: 10px 12px;
-  max-width: min(100%, 450px);
+  max-width: 100%;
   overflow: auto;
   color: var(--text-secondary);
   background: var(--bg-surface-subtle);
@@ -79,19 +78,34 @@
 .import-candidate {
   min-width: 0;
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  box-shadow: var(--shadow-xs);
 }
+
+.import-candidate:hover { background: var(--bg-card-hover); }
 
 .import-candidate + .import-candidate { margin-top: 6px; }
 .import-candidate-row {
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr) minmax(0, auto) auto auto;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
 }
 
 .import-candidate-row > input { width: 16px; height: 16px; }
+.import-candidate-toggle {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 10px;
+  padding: 2px 0;
+  text-align: start;
+}
+.import-candidate-toggle > .stack { flex: 1; min-width: 0; }
+.import-candidate-chevron { flex: none; color: var(--text-secondary); transition: transform var(--duration-base); }
+.import-candidate-toggle[aria-expanded="true"] .import-candidate-chevron { transform: rotate(180deg); }
 .import-work-icon {
   display: grid;
   place-items: center;
@@ -110,14 +124,14 @@
   gap: 20px;
   padding: 14px 12px;
   border-top: 1px solid var(--border-default);
+  border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px);
   background: var(--bg-canvas);
 }
 
 .import-diff { display: grid; gap: 8px; }
 .import-diff > div { color: var(--text-secondary); overflow-wrap: anywhere; }
 .import-diff dt { color: var(--text-primary); font-weight: 600; }
-.import-warnings { padding: 6px 9px; border: 1px solid var(--warn-border); border-radius: var(--radius-md); background: var(--warn-bg); color: var(--warn-text); }
-.import-warnings > ul { padding: 4px 0 0 18px; list-style: disc; }
+.import-warnings { padding-inline-start: 18px; list-style: disc; }
 
 .import-sticky-bar {
   position: sticky;
@@ -129,13 +143,9 @@
   justify-content: space-between;
   gap: 10px 16px;
   padding: 10px 13px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  background: var(--bg-surface-elevated);
-  box-shadow: var(--shadow-sm);
+  border-radius: var(--radius-xl);
 }
 
-.import-safety-note > svg { flex: none; }
 .import-result-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .import-result-counts > div {
   padding: 10px;
@@ -158,31 +168,23 @@
 .import-history-row { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; }
 .import-history-row > .pill { justify-self: start; }
 .import-history-row [aria-current="page"] { font-weight: 700; }
-.import-history[open] > summary { margin-bottom: 12px; }
 .import-history time { color: var(--text-secondary); }
-.sidebar-collapsed .nav-primary a[href="/import"] > .nav-extra:has(.pulse, .import-ready-dot) { display: block; position: absolute; top: 4px; right: 6px; }
-.sidebar-collapsed .nav-primary a[href="/import"] { position: relative; }
-
-@media (max-width: 1100px) {
-  .import-candidate-row { grid-template-columns: auto auto minmax(0, 1fr) auto; }
-  .import-candidate-tags { grid-column: 3; }
-  .import-file-count { grid-column: 3; }
-  .import-candidate-actions { grid-column: 4; grid-row: 1; }
-}
-
 @media (max-width: 767px) {
   .import-page .panel { padding: 12px; }
-  .import-sticky-bar { bottom: calc(56px + env(safe-area-inset-bottom)); }
+  .import-sticky-bar { bottom: var(--mobile-nav-clearance); }
   .import-candidate-details { grid-template-columns: minmax(0, 1fr); }
   .import-result-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .import-history-row { grid-template-columns: minmax(0, 1fr) auto; }
 }
 
 @media (max-width: 480px) {
-  .import-candidate-row { grid-template-columns: auto auto minmax(0, 1fr); gap: 7px; }
-  .import-candidate-actions { grid-column: 3; grid-row: auto; }
-  .import-file-count { white-space: normal; }
+  .import-candidate-row, .import-candidate-toggle { gap: 6px; }
+  .import-candidate-toggle > .import-work-icon { display: none; }
   .import-candidate-editor .field-grid { grid-template-columns: minmax(0, 1fr); }
   .import-file-list > li { flex-wrap: wrap; }
   .import-file-list > li > .grow { flex-basis: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .import-candidate-chevron { transition: none; }
 }
