@@ -64,9 +64,10 @@ def _cookie_pair(
 
 
 def _header_cookies(text: str) -> dict[str, str]:
+    text = text.strip(" \t\r\n")
     if _CONTROL.search(text):
         raise CookieParseError("Cookie header contains a control character", format_hint="header")
-    text = _HEADER_PREFIX.sub("", text.strip(" "), count=1)
+    text = _HEADER_PREFIX.sub("", text, count=1)
     cookies = {}
     for part in text.split(";"):
         if not part.strip(" "):
