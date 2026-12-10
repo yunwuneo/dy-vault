@@ -110,7 +110,7 @@ class IngestService:
                         .limit(1)
                     )
                     if job_id is None and work.archive_status in {"pending", "downloading"}:
-                        job_id = await self._existing_download_job(session, work.id)
+                        job_id = await self._existing_download_job(session, work.id, account_id)
                     if job_id is None:
                         job = SyncJob(
                             account_id=account_id,
@@ -135,11 +135,11 @@ class IngestService:
                 if not self.works.is_ingest_placeholder(work):
                     affected.add(work.id)
             if job is not None:
-                self.coordinator.submitted(job)
+                await self.coordinator.submitted(job)
             return IngestResult(status, aweme_id, work.id, job_id)
 
     @staticmethod
-    async def _existing_download_job(session, work_id: int) -> int | None:
+    async def _existing_download_job(session, work_id: int, account_id: int) -> int | None:
         job_id = await session.scalar(
             select(DownloadTask.job_id)
             .join(SyncJob, SyncJob.id == DownloadTask.job_id)
@@ -147,6 +147,7 @@ class IngestService:
                 DownloadTask.work_id == work_id,
                 DownloadTask.status.in_(ACTIVE_JOB_STATUSES),
                 SyncJob.status.in_(ACTIVE_JOB_STATUSES),
+                SyncJob.account_id == account_id,
             )
             .order_by(DownloadTask.id)
             .limit(1)
@@ -157,6 +158,7 @@ class IngestService:
             select(SyncJob.id)
             .where(
                 SyncJob.status.in_(ACTIVE_JOB_STATUSES),
+                SyncJob.account_id == account_id,
                 or_(
                     select(WorkRelation.id)
                     .where(
@@ -206,9 +208,13 @@ class IngestService:
                     select(Account.id)
                     .where(
                         Account.auth_status == "active",
+                        Account.archived_at.is_(None),
                         or_(linked.exists(), member.exists()),
                     )
-                    .order_by(present.desc(), Account.id)
+                    .order_by(
+                        or_(Account.cooldown_until.is_(None), Account.cooldown_until <= utc_now()).desc(),
+                        present.desc(), Account.id,
+                    )
                     .limit(1)
                 )
             if account_id is None:

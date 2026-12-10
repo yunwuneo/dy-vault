@@ -39,12 +39,33 @@ class RequestPacer:
         return self._delays[1]
 
     @asynccontextmanager
-    async def request_slot(self) -> AsyncIterator[None]:
-        """Serialize requests and pace their start times, including after failed attempts."""
+    async def _paced_lock(self) -> AsyncIterator[None]:
         async with self._lock:
             if self._last_started is not None:
                 remaining = self._last_started + self._rng(*self._delays) - self._clock()
                 if remaining > 0:
                     await self._sleeper(remaining)
-            self._last_started = self._clock()
+            yield
+
+    def _mark_started(self) -> None:
+        self._last_started = self._clock()
+
+    @asynccontextmanager
+    async def request_slot(self) -> AsyncIterator[None]:
+        """Serialize requests and pace their start times, including after failed attempts."""
+        async with self._paced_lock():
+            self._mark_started()
+            yield
+
+
+class CompositeRequestPacer:
+    def __init__(self, local_pacer: RequestPacer, global_pacer: RequestPacer):
+        self._local = local_pacer
+        self._global = global_pacer
+
+    @asynccontextmanager
+    async def request_slot(self) -> AsyncIterator[None]:
+        async with self._local._paced_lock(), self._global.request_slot():
+            # A request may wait behind another account after its local delay.
+            self._local._mark_started()
             yield

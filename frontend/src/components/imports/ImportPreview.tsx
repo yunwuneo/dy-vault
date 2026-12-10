@@ -148,11 +148,11 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
       <div className="panel-heading">
         <BatchIdentity batch={batch} />
         <div className="row wrap">
-          {batch.mode === 'directory' && <button className="button small" disabled={action.pending} onClick={() => {
+          {batch.mode === 'directory' && <button type="button" className="button small" disabled={action.pending} onClick={() => {
             if (dirty) setConfirm('rescan')
             else void action.run(rescan)
           }}><RefreshCw size={15} />重新扫描</button>}
-          <button className="button small" disabled={action.pending} onClick={() => setConfirm('discard')}><Trash2 size={15} />丢弃批次</button>
+          <button type="button" className="button small" disabled={action.pending} onClick={() => setConfirm('discard')}><Trash2 size={15} />丢弃批次</button>
         </div>
       </div>
       <p className="muted tabular-nums">扫描 {formatNumber(batch.scanned_entries)} 项 · 识别 {formatNumber(batch.scanned_files)} 个文件 · 忽略 {formatNumber(batch.ignored_files)} 个 · {formatNumber(batch.items_total)} 个候选
@@ -184,9 +184,9 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
           本页全选 <span className="muted tabular-nums">({formatNumber(pageSelected)}/{formatNumber(pageItems.length)})</span>
         </label>
         <div className="row wrap">
-          <button className="button small" disabled={action.pending || batch.items_new + batch.items_merge === 0}
+          <button type="button" className="button small" disabled={action.pending || batch.items_new + batch.items_merge === 0}
             onClick={() => bulk({ action: 'select_importable' })}>全选可导入</button>
-          <button className="button small" disabled={action.pending || !batch.items_selected} onClick={() => bulk({ action: 'deselect_all' })}>取消全选</button>
+          <button type="button" className="button small" disabled={action.pending || !batch.items_selected} onClick={() => bulk({ action: 'deselect_all' })}>取消全选</button>
         </div>
       </div>
     </div>
@@ -196,7 +196,7 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
       {items.map((item) => <ImportCandidate key={item.id} item={item} draft={drafts[item.id]} disabled={action.pending} patchError={patchErrors[item.id]}
         onDraft={(draft) => setDraft(item.id, draft)} onPatch={(patch) => patchCandidate(item.id, patch)} />)}
     </ul> : <EmptyState title={page > last ? '当前页已无候选作品' : hasFilter ? '没有符合筛选条件的候选作品' : '未识别到候选作品'}
-      action={page > last ? <button className="button" onClick={() => setPage(last)}>返回上一页</button> : undefined}>
+      action={page > last ? <button type="button" className="button" onClick={() => setPage(last)}>返回上一页</button> : undefined}>
       {page <= last && (hasFilter ? '可调整状态、来源格式或搜索词。' : '请检查来源是否包含支持的媒体或元数据。')}
     </EmptyState>)}
     {list.data && page <= last && <Pagination page={page} pageSize={pageSize} total={list.data.total} sizes={pageSizes}
@@ -211,7 +211,7 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
         {!!stats?.duplicate && <label className="checkbox">
           <input type="checkbox" checked={attachDuplicate} onChange={(event) => setAttachDuplicate(event.target.checked)} />为重复作品补记本地导入来源
         </label>}
-        <button className="button primary" disabled={action.pending || !batch.items_selected} onClick={begin}>开始导入 ({formatNumber(batch.items_selected)})</button>
+        <button type="button" className="button primary" disabled={action.pending || !batch.items_selected} onClick={begin}>开始导入 ({formatNumber(batch.items_selected)})</button>
       </div>
     </div>
     {confirm === 'discard' && <ImportConfirmation title="丢弃导入批次" label="丢弃批次"

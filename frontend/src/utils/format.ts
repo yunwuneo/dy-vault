@@ -52,3 +52,11 @@ export function formatTime(value: string, mode: 'date' | 'short' | 'relative' | 
 }
 
 export const shortHash = (value: string) => value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-8)}` : value
+
+export function formatFutureCountdown(seconds: number) {
+  if (seconds <= 0) return '即将自动重试…'
+  if (seconds < 60) return `${seconds} 秒后自动重试`
+  if (seconds < 3600) return `约 ${Math.ceil(seconds / 60)} 分钟后自动重试`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时 ${Math.floor(seconds / 60) % 60} 分后自动重试`
+  return `${Math.floor(seconds / 86400)} 天 ${Math.floor(seconds / 3600) % 24} 小时后自动重试`
+}

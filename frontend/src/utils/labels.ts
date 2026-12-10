@@ -45,6 +45,16 @@ export const sortLabels: Record<Sort, string> = {
   first_seen_desc: '最近发现', published_desc: '最新发布', published_asc: '最早发布',
   disappeared_desc: '最近失效', size_desc: '体积最大', source_order: '源列表顺序',
 }
+export const hevcCodecs = new Set(['hevc', 'h265', 'bytevc1', 'hvc1', 'hev1'])
+export const vvcCodecs = new Set(['bytevc2', 'vvc', 'h266', 'vvc1', 'vvi1'])
+
+export function formatCodecLabel(codec?: string | null, isH265 = false, compact = false) {
+  const normalized = codec?.trim().toLowerCase()
+  if (normalized && vvcCodecs.has(normalized)) return compact ? 'VVC' : 'ByteVC2 (VVC / H.266)'
+  if (isH265 || (normalized && hevcCodecs.has(normalized))) return compact ? 'HEVC' : 'HEVC (H.265)'
+  return normalized === 'h264' || normalized === 'avc' || normalized === 'avc1' ? 'H.264' : codec?.toUpperCase()
+}
+
 export const codecLabels = { h264: 'H.264', hevc: 'HEVC (H.265)', other: '其他视频编码' }
 
 const errorLabels: Record<string, string> = {
@@ -54,6 +64,8 @@ const errorLabels: Record<string, string> = {
   ACCOUNT_SESSION_EXPIRED: '抖音登录态已过期，请更新 Cookie 后重试。',
   ACCOUNT_VERIFICATION_REQUIRED: '同步已暂停。请在抖音官方页面完成人工验证，再回到账号设置恢复。',
   ACCOUNT_PAUSED: '账号已手动暂停，请先验证并恢复。',
+  ACCOUNT_ARCHIVED: '账号已归档 · 只读。请在账号设置中恢复账号后重试。',
+  ACCOUNT_HAS_DATA: '账号仍有关联记录，无法彻底删除。',
   ACCOUNT_ERROR: '账号状态异常，请探测登录态或重新导入 Cookie。',
   CONFLICT_ACCOUNT_DUPLICATE: '该账号已存在，请刷新账号设置或核对 sec_uid。',
   CONFLICT_JOB_RUNNING: '已有列表同步排队或运行，请等待该任务结束。',
@@ -127,9 +139,31 @@ const errorLabels: Record<string, string> = {
   USER_CANCELED: '任务已按请求取消。',
   CURSOR_LOOP_DETECTED: '分页游标重复或达到安全上限，任务已终止并跳过对账。',
   ANOMALOUS_EMPTY_DEEP_SYNC: '检测到异常空列表，本次跳过该维度的失效对账。',
+  CHANNEL_CONFIG_CORRUPT: '无法读取已保存的推送配置。请编辑通道，重新填写必填地址和密钥等信息，再保存以覆盖修复。',
+  NOTIFICATION_CHANNEL_LIMIT_REACHED: '推送通道数量已达上限，请删除一个通道后再添加。',
 }
 
 export const errorText = (code: string, fallback: string) => errorLabels[code] ?? fallback
+
+const blockedNotificationTarget = '推送地址被服务端的出站安全策略拦截，请检查通道的公网 HTTPS 地址。'
+const notificationErrorLabels: Record<string, string> = {
+  SSRF_BLOCKED: blockedNotificationTarget,
+  NOTIFICATION_SSRF_BLOCKED: blockedNotificationTarget,
+  NOTIFICATION_TIMEOUT: '推送请求超时，请稍后重试。',
+  NOTIFICATION_CONNECT_ERROR: '无法连接推送服务，请检查服务地址与网络连接。',
+  NOTIFICATION_TLS_ERROR: '无法建立安全连接，请检查推送服务的 HTTPS 证书。',
+  NOTIFICATION_REDIRECT_BLOCKED: '推送服务返回了重定向，请填写最终的 HTTPS 地址。',
+  NOTIFICATION_HTTP_ERROR: '推送服务返回 HTTP 错误，请检查服务地址和通道配置。',
+  NOTIFICATION_PROVIDER_ERROR: '推送服务拒绝了消息，请检查通道凭据和目标权限。',
+  NOTIFICATION_CONFIG_ERROR: '推送通道配置无效，请检查地址、密钥和其他必填项。',
+  NOTIFICATION_TEST_RATE_LIMITED: '测试过于频繁，请等待至少 5 秒后再试。',
+  VALIDATION_ERROR: '推送通道配置无效，请检查地址、密钥和其他必填项。',
+}
+
+export function notificationErrorText(code: string | null | undefined, fallback: string) {
+  return code ? notificationErrorLabels[code] ?? errorText(code, fallback) : fallback
+}
+
 export const activeJob = (status: JobStatus) => status === 'queued' || status === 'running'
 export type Tone = 'ok' | 'warn' | 'danger' | 'progress' | 'neutral' | 'preserved'
 export function statusTone(status: string): Tone {

@@ -23,7 +23,7 @@ from app.collectors.base import (
 from app.collectors.classifier import classify_response
 from app.collectors.errors import CollectorError, RateLimitedError, VerificationRequiredError
 from app.collectors.normalizer import normalize_aweme_item, normalize_collection_item
-from app.collectors.pacer import RequestPacer
+from app.collectors.pacer import CompositeRequestPacer, RequestPacer
 from app.security import url_guard
 from app.security.redaction import install_log_redaction
 from app.storage.layout import validate_aweme_id
@@ -171,7 +171,7 @@ class F2DouyinAdapter:
     def __init__(
         self,
         *,
-        pacer: RequestPacer | None = None,
+        pacer: RequestPacer | CompositeRequestPacer | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         argus_threshold: int = 3,
     ) -> None:

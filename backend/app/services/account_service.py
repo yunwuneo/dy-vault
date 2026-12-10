@@ -2,11 +2,12 @@ import asyncio
 import json
 import re
 from dataclasses import asdict
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Literal
 from urllib.parse import urlsplit
 from weakref import WeakValueDictionary
 
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.api.errors import AppError
@@ -18,8 +19,20 @@ from app.collectors.errors import (
     SessionExpiredError,
     VerificationRequiredError,
 )
-from app.collectors.registry import CollectorRegistry, RequestPacer, parse_credentials
-from app.db.models import Account, format_utc, parse_utc, utc_now
+from app.collectors.pacer import CompositeRequestPacer, RequestPacer
+from app.collectors.registry import CollectorRegistry, parse_credentials
+from app.db.models import (
+    Account,
+    Collection,
+    DownloadTask,
+    NotificationChannel,
+    SyncCursor,
+    SyncJob,
+    WorkRelation,
+    format_utc,
+    parse_utc,
+    utc_now,
+)
 from app.repositories.jobs_repo import JobsRepository
 from app.security.crypto import CredentialCipher, CredentialDecryptionError
 from app.security.url_guard import DOUYIN_ALLOWED_DOMAINS, sanitize_and_validate_url
@@ -37,6 +50,31 @@ AUTH_FAILURES = {
     "paused_manual": ("ACCOUNT_PAUSED", "Resume the account before starting a sync"),
     "error": ("ACCOUNT_ERROR", "Check the account session or reimport credentials"),
 }
+
+
+ACCOUNT_REFERENCE_MODELS = (
+    WorkRelation, Collection, SyncCursor, SyncJob, DownloadTask, NotificationChannel,
+)
+
+
+def account_reference_counts(account_ids: list[int]):
+    counts = [
+        select(model.account_id.label("account_id"), func.count().label(model.__tablename__))
+        .where(model.account_id.in_(account_ids))
+        .group_by(model.account_id)
+        .subquery()
+        for model in ACCOUNT_REFERENCE_MODELS
+    ]
+    query = select(Account.id, *(list(count.c)[1] for count in counts))
+    for count in counts:
+        query = query.outerjoin(count, count.c.account_id == Account.id)
+    return query.where(Account.id.in_(account_ids))
+
+
+def account_by_id(account: Account | None) -> Account:
+    if account is None:
+        raise AppError(404, "NOT_FOUND", "Account not found")
+    return account
 
 
 def normalize_sec_uid(value: str) -> str:
@@ -66,6 +104,10 @@ class AccountService:
         self.bus = bus
         self.notifier = notifier
         self.locks = WeakValueDictionary[int, asyncio.Lock]()
+        config = settings.current
+        self._global_pacer = RequestPacer(
+            config.global_request_delay_min_sec, config.global_request_delay_max_sec
+        )
         self._adapters: dict[int, tuple[str, RequestPacer, CollectorAdapter]] = {}
 
     def lock(self, account_id: int) -> asyncio.Lock:
@@ -79,24 +121,30 @@ class AccountService:
             item = (
                 account.adapter_name,
                 pacer,
-                self.registry.get(account.adapter_name, pacer=pacer),
+                self.registry.get(account.adapter_name, pacer=CompositeRequestPacer(pacer, self._global_pacer)),
             )
             self._adapters[account.id] = item
         return item[2]
 
     def refresh_pacers(self) -> None:
         config = self.settings.current
+        self._global_pacer.update_delays(
+            config.global_request_delay_min_sec, config.global_request_delay_max_sec
+        )
         for _, pacer, _ in self._adapters.values():
             pacer.update_delays(config.request_delay_min_sec, config.request_delay_max_sec)
 
     async def get(self, account_id: int) -> Account:
-        account = await self.jobs.get(Account, account_id)
-        if account is None:
-            raise AppError(404, "NOT_FOUND", "Account not found")
-        return account
+        return account_by_id(await self.jobs.get(Account, account_id))
+
+    @staticmethod
+    def require_unarchived(account: Account) -> None:
+        if account.archived_at is not None:
+            raise AppError(409, "ACCOUNT_ARCHIVED", "The account is archived")
 
     @staticmethod
     def require_active(account: Account) -> None:
+        AccountService.require_unarchived(account)
         if account.auth_status == "active":
             return
         raise AppError(409, *AUTH_FAILURES[account.auth_status])
@@ -106,41 +154,112 @@ class AccountService:
         if account.cooldown_until and parse_utc(account.cooldown_until) > datetime.now(UTC):
             raise AppError(429, "UPSTREAM_RATE_LIMITED", "Account is cooling down")
 
-    async def create(self, label: str, adapter_name: str) -> Account:
+    async def _duplicate(self, sec_uid: str | None) -> AppError:
+        async with self.jobs.db.read_session() as session:
+            existing = await session.scalar(
+                select(Account).where(Account.platform == "douyin", Account.sec_uid == sec_uid)
+            ) if sec_uid is not None else None
+        return AppError(
+            409, "CONFLICT_ACCOUNT_DUPLICATE", "Douyin account already exists",
+            {"existing_account_id": existing.id, "archived": existing.archived_at is not None}
+            if existing is not None else None,
+        )
+
+    async def create(self, label: str, adapter_name: str, **fields) -> Account:
         try:
             self.registry.get(adapter_name)
         except CollectorError:
             raise AppError(422, "VALIDATION_ERROR", "Unknown collector adapter") from None
-        return await self.jobs.create_account(label, adapter_name=adapter_name)
+        if fields.get("sec_uid") is not None:
+            fields["sec_uid"] = normalize_sec_uid(fields["sec_uid"])
+        if "sync_scopes" in fields:
+            fields["sync_scopes_json"] = json.dumps(fields.pop("sync_scopes"))
+        try:
+            return await self.jobs.create_account(label, adapter_name=adapter_name, **fields)
+        except IntegrityError:
+            raise await self._duplicate(fields.get("sec_uid")) from None
+
+    def _publish(self, account: Account) -> None:
+        self.bus.publish("account.status_changed", {
+            "id": account.id, "account_id": account.id, "auth_status": account.auth_status,
+            "auth_status_reason": account.auth_status_reason, "archived_at": account.archived_at,
+        })
 
     async def update(self, account: Account, **fields) -> Account:
         try:
             updated = await self.jobs.update(Account, account.id, **fields)
         except IntegrityError:
-            raise AppError(
-                409, "CONFLICT_ACCOUNT_DUPLICATE", "Douyin account already exists"
-            ) from None
-        if updated.auth_status != account.auth_status:
-            self.bus.publish(
-                "account.status_changed",
-                {
-                    "id": updated.id,
-                    "account_id": updated.id,
-                    "auth_status": updated.auth_status,
-                    "auth_status_reason": updated.auth_status_reason,
-                },
-            )
+            raise await self._duplicate(fields.get("sec_uid")) from None
+        if updated.auth_status != account.auth_status or updated.cooldown_until != account.cooldown_until:
+            self._publish(updated)
         return updated
 
     async def patch(self, account_id: int, fields: dict) -> Account:
-        if fields.get("sec_uid") is not None:
-            fields["sec_uid"] = normalize_sec_uid(fields["sec_uid"])
-        if "sync_scopes" in fields:
-            fields["sync_scopes_json"] = json.dumps(fields.pop("sync_scopes"))
         async with self.lock(account_id):
-            return await self.update(await self.get(account_id), **fields)
+            account = await self.get(account_id)
+            if fields.keys() - {"label"}:
+                self.require_unarchived(account)
+            if fields.get("sec_uid") is not None:
+                fields["sec_uid"] = normalize_sec_uid(fields["sec_uid"])
+            if "sync_scopes" in fields:
+                fields["sync_scopes_json"] = json.dumps(fields.pop("sync_scopes"))
+            return await self.update(account, **fields)
+
+    async def archive(self, account_id: int, enqueue_lock: asyncio.Lock, jitter: dict) -> Account:
+        async with self.lock(account_id), enqueue_lock:
+            async with self.jobs.db.write_transaction() as session:
+                account = account_by_id(await session.get(Account, account_id))
+                if account.archived_at is not None:
+                    return account
+                if await session.scalar(select(SyncJob.id).where(
+                    SyncJob.account_id == account_id, SyncJob.status.in_(("queued", "running")),
+                ).limit(1)) is not None:
+                    raise AppError(409, "CONFLICT_JOB_RUNNING", "A sync job is queued or running")
+                account.archived_at = account.updated_at = utc_now()
+                account.sync_enabled = 0
+                account.credentials_enc = account.credentials_updated_at = account.cooldown_until = None
+                account.credentials_meta_json = "{}"
+                account.auth_status = "unconfigured"
+                account.auth_status_reason = "Account archived"
+                await session.execute(update(DownloadTask).where(
+                    DownloadTask.account_id == account_id, DownloadTask.next_retry_at.is_not(None),
+                ).values(next_retry_at=None))
+            self._adapters.pop(account_id, None)
+            jitter.pop(account_id, None)
+            self._publish(account)
+            return account
+
+    async def unarchive(self, account_id: int, enqueue_lock: asyncio.Lock) -> Account:
+        async with self.lock(account_id), enqueue_lock:
+            async with self.jobs.db.write_transaction() as session:
+                account = account_by_id(await session.get(Account, account_id))
+                if account.archived_at is None:
+                    return account
+                account.archived_at = None
+                account.updated_at = utc_now()
+                account.sync_enabled = 0
+                account.auth_status = "unconfigured"
+                account.auth_status_reason = "Restored from archive; import credentials to resume"
+            self._publish(account)
+            return account
+
+    async def delete(self, account_id: int, enqueue_lock: asyncio.Lock, jitter: dict) -> None:
+        async with self.lock(account_id), enqueue_lock:
+            async with self.jobs.db.write_transaction() as session:
+                account = account_by_id(await session.get(Account, account_id))
+                row = (await session.execute(account_reference_counts([account_id]))).one()
+                references = {model.__tablename__: count or 0 for model, count in zip(
+                    ACCOUNT_REFERENCE_MODELS, row[1:], strict=True,
+                )}
+                if any(references.values()):
+                    raise AppError(409, "ACCOUNT_HAS_DATA", "Account has linked data", {"references": references})
+                await session.delete(account)
+            self._adapters.pop(account_id, None)
+            jitter.pop(account_id, None)
+            self.bus.publish("account.deleted", {"id": account_id, "account_id": account_id})
 
     async def credentials(self, account: Account) -> AccountCredentials:
+        self.require_unarchived(account)
         if not account.credentials_enc:
             raise AppError(409, *AUTH_FAILURES["unconfigured"])
         try:
@@ -182,6 +301,7 @@ class AccountService:
             ) from None
         async with self.lock(account_id):
             account = await self.get(account_id)
+            self.require_unarchived(account)
             encrypted = self.cipher.encrypt_json(
                 account_id,
                 {
@@ -231,11 +351,10 @@ class AccountService:
         except VerificationRequiredError:
             status = "verification_required"
         except RateLimitedError as error:
-            seconds = min(3600.0, max(60.0, error.retry_after_seconds or 0.0))
             return {
                 **fields,
                 "auth_status_reason": "Douyin request rate limited",
-                "cooldown_until": format_utc(datetime.now(UTC) + timedelta(seconds=seconds)),
+                "cooldown_until": format_utc(error.account_cooldown_until),
             }
         except CollectorError:
             status = "error"
@@ -276,6 +395,7 @@ class AccountService:
     async def check(self, account_id: int, *, resume: bool = False) -> Account:
         async with self.lock(account_id):
             account = await self.get(account_id)
+            self.require_unarchived(account)
             if (
                 not resume
                 and account.last_health_check_at
@@ -300,6 +420,7 @@ class AccountService:
     async def pause(self, account_id: int) -> Account:
         async with self.lock(account_id):
             account = await self.get(account_id)
+            self.require_unarchived(account)
             if account.auth_status == "unconfigured":
                 raise AppError(409, *AUTH_FAILURES["unconfigured"])
             return await self.update(
@@ -317,7 +438,7 @@ class AccountService:
     ) -> None:
         async with self.lock(account_id):
             current = await self.get(account_id)
-            if current.credentials_updated_at != expected_credentials_updated_at:
+            if current.archived_at is not None or current.credentials_updated_at != expected_credentials_updated_at:
                 return
             updated = await self.update(
                 current, auth_status=status, auth_status_reason=reason or AUTH_FAILURES[status][1]

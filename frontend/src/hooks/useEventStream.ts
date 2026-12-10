@@ -69,7 +69,13 @@ function dispatch(event: StreamEvent) {
       invalidateSoon(`work:${event.data.work_id}`)
       break
     case 'account.status_changed':
+      emit(event.name, event.data)
       invalidate('accounts')
+      invalidateSoon('downloads')
+      break
+    case 'account.deleted':
+      emit(event.name, event.data)
+      invalidate('accounts', 'stats', 'collections', 'library', 'jobs', 'downloads', 'events', 'notifications')
       break
     case 'event.created':
       emit(event.name, event.data)

@@ -1,12 +1,14 @@
 import json
 from typing import Any, Protocol
 
-from app.db.models import SystemEvent
-from app.repositories.jobs_repo import JobsRepository
+from app.db.models import Account, SystemEvent
+from app.repositories.jobs_repo import JobsRepository, account_fields
+from app.security.redaction import redact_mapping
 from app.services.event_bus import EventBus
+from app.services.notification_service import NotificationDispatcher
 
 
-def event_payload(event: SystemEvent) -> dict[str, Any]:
+def event_payload(event: SystemEvent, account: Account | None = None) -> dict[str, Any]:
     fields = (
         "id",
         "account_id",
@@ -22,6 +24,7 @@ def event_payload(event: SystemEvent) -> dict[str, Any]:
     return {
         **{field: getattr(event, field) for field in fields},
         "detail": json.loads(event.detail_json) if event.detail_json else None,
+        **account_fields(account),
     }
 
 
@@ -67,5 +70,18 @@ class InAppEventNotifier:
             work_id=work_id,
             detail=detail,
         )
-        self.bus.publish("event.created", event_payload(event))
+        account = await self.jobs.get(Account, account_id) if account_id is not None else None
+        self.bus.publish("event.created", event_payload(event, account))
+        return event
+
+
+class CompositeNotifier:
+    def __init__(self, primary: InAppEventNotifier, dispatcher: NotificationDispatcher):
+        self.primary = primary
+        self.dispatcher = dispatcher
+
+    async def notify(self, level: str, category: str, code: str, message: str, **context) -> SystemEvent:
+        event = await self.primary.notify(level, category, code, message, **context)
+        account = await self.primary.jobs.get(Account, event.account_id) if event.account_id is not None else None
+        self.dispatcher.enqueue(redact_mapping(event_payload(event, account)))
         return event

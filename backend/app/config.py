@@ -8,6 +8,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.security.auth import validate_password_hash
 from app.security.crypto import parse_master_key
+from app.security.url_guard import OutboundUrlPolicy
 
 
 class Settings(BaseSettings):
@@ -24,6 +25,8 @@ class Settings(BaseSettings):
     )
     cookie_secure: Literal["auto", "true", "false"] = "auto"
     enable_docs: bool | None = None
+    allow_private_webhooks: bool = False
+    webhook_allowed_hosts: Annotated[list[str], NoDecode] = Field(default_factory=list)
     scheduler_enabled: bool = True
     scheduler_interval_seconds: float = Field(default=30, gt=0, allow_inf_nan=False)
     sse_max_connections: int = Field(default=20, ge=1, le=500)
@@ -81,6 +84,19 @@ class Settings(BaseSettings):
     def parse_trusted_proxies(cls, value: object) -> object:
         if isinstance(value, str):
             return [part.strip() for part in value.split(",")] if value.strip() else []
+        return value
+
+    @field_validator("webhook_allowed_hosts", mode="before")
+    @classmethod
+    def parse_webhook_allowed_hosts(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",") if part.strip()]
+        return value
+
+    @field_validator("webhook_allowed_hosts")
+    @classmethod
+    def validate_webhook_allowed_hosts(cls, value: list[str]) -> list[str]:
+        OutboundUrlPolicy(allowed_hosts=tuple(value))
         return value
 
     @model_validator(mode="after")

@@ -6,14 +6,17 @@ import type { IngestView } from '../api/types'
 import { useAction } from '../hooks/useAction'
 import { useResource } from '../hooks/useResource'
 import { invalidate, onStream } from '../stores/updates'
+import { accountCookieLink, accountLabel, accountSettingsLink, pickActiveAccount, withAccountParam } from '../utils/accounts'
+import { AccountSelect } from './AccountSelect'
 import { accountLabels, activeJob, errorText, jobLabels, statusTone } from '../utils/labels'
 import { refreshAfterJob, useVault } from './Layout/VaultProvider'
 import { Dialog, ErrorNotice, Pill, WorkProgress } from './ui'
 
 const steps = ['已入队', '抓取元数据', '下载媒体', '归档完成']
 const settings = '/settings?action=import-cookie'
+const accountSettingsErrors = new Set(['ACCOUNT_VERIFICATION_REQUIRED', 'ACCOUNT_PAUSED', 'ACCOUNT_ARCHIVED'])
 
-function IngestResult({ result, onClose, again }: { result: IngestView; onClose: () => void; again: () => void }) {
+function IngestResult({ result, accountId, onClose, again }: { result: IngestView; accountId?: number; onClose: () => void; again: () => void }) {
   const queued = result.status === 'queued'
   const jobId = queued ? result.job_id : null
   const workId = result.work_id
@@ -31,10 +34,12 @@ function IngestResult({ result, onClose, again }: { result: IngestView; onClose:
   const complete = !queued || archived || work.data?.archive_status === 'archived'
   const terminal = current && !activeJob(current.status)
   const problem = !complete && terminal && current.status !== 'succeeded'
+  const recoveryLink = current && (current.status === 'paused_verification' || accountSettingsErrors.has(current.error_code ?? '')
+    ? accountSettingsLink(current.account_id) : current.status === 'paused_auth' ? accountCookieLink(current.account_id) : undefined)
   const stage = complete ? 3
     : work.data?.archive_status === 'downloading' || current?.current_stage === 'downloading' || (current?.assets_downloaded ?? 0) > 0 ? 2
       : current?.status === 'running' ? 1 : 0
-  const detail = <Link className="button primary" to={`/works/${workId}`} onClick={onClose}>查看作品详情</Link>
+  const detail = <Link className="button primary" to={withAccountParam(`/works/${workId}`, accountId)} onClick={onClose}>查看作品详情</Link>
 
   return <div className="dialog-body stack">
     {complete ? <div className="notice tone-ok result-summary" role="status"><Check size={19} /><div>
@@ -51,7 +56,7 @@ function IngestResult({ result, onClose, again }: { result: IngestView; onClose:
         {current.error_code ? errorText(current.error_code, current.error_message ?? jobLabels[current.status])
           : current.error_message ?? jobLabels[current.status]}
         {current.error_code && <code>{current.error_code}</code>}
-        {['paused_auth', 'paused_verification'].includes(current.status) && <Link className="button small" to={settings} onClick={onClose}>处理账号状态</Link>}
+        {recoveryLink && <Link className="button small" to={recoveryLink} onClick={onClose}>处理账号状态</Link>}
         {current.error_code === 'DISK_SPACE_LOW' && <Link className="button small" to="/settings#download-settings" onClick={onClose}>查看存储设置</Link>}
       </div>}
       {terminal && current.status === 'succeeded' && work.data && <p className="muted">
@@ -60,27 +65,38 @@ function IngestResult({ result, onClose, again }: { result: IngestView; onClose:
       <ErrorNotice error={job.error ?? work.error} retry={() => { job.reload(); work.reload() }} />
     </div>}
     <div className="actions wrap">
-      {complete ? <><button className="button" onClick={again}><Plus size={15} />继续归档</button>{detail}</>
-        : <><button className="button" onClick={onClose}>{terminal ? '关闭' : '后台继续'}</button>
-          <Link className="button" to={jobId == null ? '/jobs' : `/jobs?job_id=${jobId}#history`} onClick={onClose}>前往任务台</Link>
+      {complete ? <><button type="button" className="button" onClick={again}><Plus size={15} />继续归档</button>{detail}</>
+        : <><button type="button" className="button" onClick={onClose}>{terminal ? '关闭' : '后台继续'}</button>
+          <Link className="button" to={withAccountParam(jobId == null ? '/jobs' : `/jobs?job_id=${jobId}#history`, accountId)} onClick={onClose}>前往任务台</Link>
           {terminal && detail}</>}
     </div>
   </div>
 }
 
 export function IngestModal({ onClose }: { onClose: () => void }) {
-  const { account, accounts, listJob, updateJob } = useVault()
+  const { activeAccounts, selectedAccountId, selectedAccount, accounts, listJobForAccount, updateJob, showAccountContext } = useVault()
+  const [chosenId, setChosenId] = useState<number>()
+  const preferredId = chosenId ?? selectedAccountId
+  const account = activeAccounts.find(({ id }) => id === chosenId) ?? pickActiveAccount(activeAccounts, selectedAccountId)
+  const listJob = account && listJobForAccount(account.id)
+  const [submittedAccountId, setSubmittedAccountId] = useState<number>()
   const [value, setValue] = useState('')
   const [result, setResult] = useState<IngestView>()
   const [clipboardHint, setClipboardHint] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
   const form = useRef<HTMLFormElement>(null)
   const action = useAction()
-  const blocked = account?.auth_status !== 'active'
+  const blocked = !account
   const errorCode = action.error instanceof ApiError ? action.error.code : undefined
-  const errorAction = errorCode === 'DISK_SPACE_LOW' ? '/settings#download-settings' : errorCode?.startsWith('ACCOUNT_') ? settings : undefined
+  const errorAction = errorCode === 'DISK_SPACE_LOW' ? '/settings#download-settings'
+    : errorCode?.startsWith('ACCOUNT_') ? submittedAccountId === undefined ? settings
+      : accountSettingsErrors.has(errorCode) ? accountSettingsLink(submittedAccountId) : accountCookieLink(submittedAccountId) : undefined
+  const selectedSettings = selectedAccount
+    ? (selectedAccount.is_archived || selectedAccount.auth_status === 'verification_required' || selectedAccount.auth_status === 'paused_manual'
+      ? accountSettingsLink(selectedAccount.id) : accountCookieLink(selectedAccount.id)) : '/settings#account'
   const submit = () => action.run(async () => {
     if (!account || blocked || !value.trim()) return
+    setSubmittedAccountId(account.id)
     try {
       const view = await api.ingest(account.id, value.trim())
       setValue('')
@@ -103,15 +119,22 @@ export function IngestModal({ onClose }: { onClose: () => void }) {
     input.current?.focus()
   }
   return <Dialog title="单链归档" className="ingest-dialog" onClose={onClose} dismissible={!action.pending}>
-    {result ? <IngestResult key={result.work_id} result={result} onClose={onClose} again={() => setResult(undefined)} />
+    {result ? <IngestResult key={result.work_id} result={result} accountId={showAccountContext ? submittedAccountId : undefined} onClose={onClose} again={() => setResult(undefined)} />
       : <form ref={form} className="dialog-body stack" onSubmit={(event) => { event.preventDefault(); void submit() }}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); form.current?.requestSubmit() }
         }}>
         {blocked ? <><div className="notice tone-warn">
-          <span>{accounts.loading ? '正在读取账号状态…' : account ? `账号状态 · ${accountLabels[account.auth_status]}` : '请先配置抖音账号并导入 Cookie。'}</span>
-          {!accounts.loading && <Link className="button small" to={settings} onClick={onClose}>前往账号设置</Link>}
+          <span>{accounts.loading ? '正在读取账号状态…' : selectedAccount?.is_archived ? '账号已归档 · 只读'
+            : selectedAccount ? `账号状态 · ${accountLabels[selectedAccount.auth_status]}` : '请先配置抖音账号并导入 Cookie。'}</span>
+          {!accounts.loading && <Link className="button small" to={selectedSettings} onClick={onClose}>前往账号设置</Link>}
         </div><p className="muted">已有本地视频或 JSON 文件？无需抖音账号即可离线导入。 <Link className="text-button" to="/import" onClick={onClose}>本地导入</Link></p></> : listJob && <p className="notice tone-neutral">列表同步正在运行。单链归档会排入同一账号的任务队列。</p>}
+        {account && showAccountContext && <label className="field">目标账号
+          <AccountSelect accounts={activeAccounts} value={account.id} onChange={setChosenId} label="目标账号" disabled={action.pending} />
+        </label>}
+        {account && preferredId !== undefined && preferredId !== account.id &&
+          <p className="notice tone-neutral">{chosenId === undefined && selectedAccount?.is_archived ? '账号已归档 · 只读。'
+            : `${chosenId === undefined ? '当前视角的账号' : '先前选择的账号'}暂不可用。`}已选择「{accountLabel(account)}」。</p>}
         <div className="spread">
           <label htmlFor="ingest-input"><strong>抖音分享口令或作品链接</strong></label>
           <button className="button small" onClick={() => void paste()} type="button" disabled={action.pending}><Clipboard size={14} />粘贴剪贴板</button>

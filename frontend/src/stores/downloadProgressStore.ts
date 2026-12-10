@@ -7,6 +7,7 @@ interface Progress extends DownloadProgress {
 }
 
 const byTask = new Map<number, Progress>()
+const byAsset = new Map<number, Progress>()
 const byWork = new Map<number, Progress>()
 const subscribers = new EventTarget()
 
@@ -26,14 +27,22 @@ export const downloadProgressStore = {
     const progress = { ...data, sampleAt, bytesPerSec }
     byTask.set(data.task_id, progress)
     byWork.set(data.work_id, progress)
+    byAsset.set(data.asset_id, progress)
     notify(`task:${data.task_id}`)
     notify(`work:${data.work_id}`)
+    notify(`asset:${data.asset_id}`)
   },
   remove(taskId: number) {
     const progress = byTask.get(taskId)
     if (!progress) return
     byTask.delete(taskId)
     notify(`task:${taskId}`)
+    if (byAsset.get(progress.asset_id)?.task_id === taskId) {
+      const replacement = Array.from(byTask.values()).find((item) => item.asset_id === progress.asset_id)
+      if (replacement) byAsset.set(progress.asset_id, replacement)
+      else byAsset.delete(progress.asset_id)
+      notify(`asset:${progress.asset_id}`)
+    }
     if (byWork.get(progress.work_id)?.task_id === taskId) {
       const replacement = Array.from(byTask.values()).find((item) => item.work_id === progress.work_id)
       if (replacement) byWork.set(progress.work_id, replacement)
@@ -47,13 +56,14 @@ export const downloadProgressStore = {
   },
 }
 
-function useProgress(kind: 'task' | 'work', id: number) {
+function useProgress(kind: 'task' | 'work' | 'asset', id: number) {
   return useSyncExternalStore((callback) => {
     const key = `${kind}:${id}`
     subscribers.addEventListener(key, callback)
     return () => subscribers.removeEventListener(key, callback)
-  }, () => (kind === 'task' ? byTask : byWork).get(id))
+  }, () => (kind === 'task' ? byTask : kind === 'work' ? byWork : byAsset).get(id))
 }
 
 export const useTaskProgress = (id: number) => useProgress('task', id)
 export const useWorkProgress = (id: number) => useProgress('work', id)
+export const useAssetProgress = (id: number) => useProgress('asset', id)

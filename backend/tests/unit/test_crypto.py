@@ -12,6 +12,7 @@ from app.security.crypto import (
     MasterKeyError,
     is_valid_encrypted_credential,
     load_or_create_master_key,
+    notification_channel_aad,
     parse_master_key,
 )
 
@@ -32,6 +33,27 @@ def test_credentials_round_trip_and_random_nonce():
     tampered = base64.urlsafe_b64encode(modified).decode()
     with pytest.raises(CredentialDecryptionError):
         cipher.decrypt_text(1, f"{version}:{nonce}:{tampered}")
+
+
+def test_notification_aad_round_trip_and_isolation():
+    cipher = CredentialCipher(b"a" * 32)
+    config = {"signing_secret": "测试配置"}
+    aad = notification_channel_aad(7)
+    encrypted = cipher.encrypt_json_with_aad(aad, config)
+
+    assert cipher.decrypt_json_with_aad(aad, encrypted) == config
+    with pytest.raises(CredentialDecryptionError):
+        cipher.decrypt_json_with_aad(notification_channel_aad(8), encrypted)
+    with pytest.raises(CredentialDecryptionError):
+        cipher.decrypt_json(7, encrypted)
+    with pytest.raises(CredentialDecryptionError):
+        cipher.decrypt_json_with_aad(aad, cipher.encrypt_json(7, config))
+
+
+@pytest.mark.parametrize("channel_id", [0, -1])
+def test_notification_aad_requires_positive_id(channel_id):
+    with pytest.raises(ValueError, match="positive"):
+        notification_channel_aad(channel_id)
 
 
 @pytest.mark.parametrize("encrypted", ["", "v2:AA==:AA==", "v1:AAAA:AAAA", "v1:!!!:AAA="])

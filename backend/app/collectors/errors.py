@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from app.security.redaction import redact_text
@@ -46,6 +47,8 @@ class RateLimitedError(CollectorError):
             message, code=code, http_status=http_status, upstream_status_code=upstream_status_code
         )
         self.retry_after_seconds = retry_after_seconds
+        seconds = min(3600.0, max(60.0, retry_after_seconds or 0.0))
+        self.account_cooldown_until = datetime.now(UTC) + timedelta(seconds=seconds)
 
 
 class ContentUnavailableError(CollectorError):

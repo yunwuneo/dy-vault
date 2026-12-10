@@ -5,7 +5,9 @@ import { api } from '../../api/client'
 import type { RawVariant, WorkSummary } from '../../api/types'
 import { useAction } from '../../hooks/useAction'
 import { useResource } from '../../hooks/useResource'
-import { invalidate } from '../../stores/updates'
+import { invalidate, invalidateSoon, onStream } from '../../stores/updates'
+import { pickRetryAccount, withAccountParam } from '../../utils/accounts'
+import { AccountSelect } from '../AccountSelect'
 import { editing, positiveId } from '../../utils/safety'
 import { refreshAfterJob, useVault } from '../Layout/VaultProvider'
 import { Dialog, EmptyState, ErrorNotice } from '../ui'
@@ -20,11 +22,22 @@ type Tab = 'overview' | 'technical' | 'raw'
 const tabs: Record<Tab, string> = { overview: '概览', technical: '技术参数', raw: '原始 JSON' }
 
 function DetailContent({ workId, summary, close, previous, next, position, modal = false }: DetailProps & { modal?: boolean }) {
-  const { updateJob, notify } = useVault()
+  const { activeAccounts, selectedAccount, selectedAccountId, updateJob, notify } = useVault()
   const heading = useId()
   const data = useResource(String(workId), (signal) => api.work(workId, signal), `work:${workId}`)
   const work = data.data
+  useEffect(() => onStream('account.status_changed', ({ account_id }) => {
+    if (work?.accounts.some(({ id }) => id === account_id) || work?.media_assets.some(({ retry_state }) =>
+      retry_state === 'scheduled' || retry_state === 'paused_account')) invalidateSoon(`work:${workId}`)
+  }), [work, workId])
   const action = useAction()
+  const [chosenRetryId, setChosenRetryId] = useState<number>()
+  const owners = (work ?? summary)?.accounts ?? []
+  const retryAccount = activeAccounts.find(({ id }) => id === chosenRetryId) ?? pickRetryAccount(activeAccounts, owners, selectedAccountId)
+  const retryDisabled = Boolean(selectedAccount?.is_archived) || !retryAccount || action.pending
+  const retrySelector = activeAccounts.length > 1 && !selectedAccount?.is_archived
+    ? <AccountSelect accounts={activeAccounts} value={retryAccount?.id} onChange={setChosenRetryId}
+      label="重试账号" disabled={action.pending} /> : undefined
   const [tab, setTab] = useState<Tab>('overview')
   const [preferredRaw, setPreferredRaw] = useState<RawVariant>()
   const [index, setIndex] = useState(0)
@@ -84,9 +97,9 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
     return () => window.removeEventListener('keydown', callback)
   }, [])
   function retry() {
-    if ((work ?? summary)?.is_local_id) return
+    if ((work ?? summary)?.is_local_id || retryDisabled || !retryAccount) return
     void action.run(async () => {
-      const job = await api.retryWork(workId)
+      const job = await api.retryWork(workId, retryAccount.id)
       updateJob(job)
       refreshAfterJob()
       invalidate(`work:${workId}`)
@@ -99,24 +112,24 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
   }
   const content = <div ref={frame} className="detail-frame">
     <MediaStage summary={summary} work={work} index={validIndex} selectSlide={selectSlide} zoom={zoom} setZoom={setZoom}
-      video={video} audio={audio} retry={retry} openRaw={() => openRaw('tombstone')} />
+      video={video} audio={audio} retry={retry} retryDisabled={retryDisabled} retrySelector={retrySelector} openRaw={() => openRaw('tombstone')} />
     <div className="inspector">
       <header className="inspector-header" id={heading}>
         <div className="row">
           {modal ? <>
-            <button className="button small icon-button" onClick={previous} disabled={!previous} title="上一条作品 (↑)" aria-label="上一条作品"><ArrowUp size={16} /></button>
-            <button className="button small icon-button" onClick={next} disabled={!next} title="下一条作品 (↓)" aria-label="下一条作品"><ArrowDown size={16} /></button>
+            <button type="button" className="button small icon-button" onClick={previous} disabled={!previous} title="上一条作品 (↑)" aria-label="上一条作品"><ArrowUp size={16} /></button>
+            <button type="button" className="button small icon-button" onClick={next} disabled={!next} title="下一条作品 (↓)" aria-label="下一条作品"><ArrowDown size={16} /></button>
             <small className="muted">{position ?? '作品详情'}</small>
-          </> : <Link className="button small" to="/"><ArrowLeft size={15} />返回作品库</Link>}
+          </> : <Link className="button small" to={withAccountParam('/', selectedAccountId)}><ArrowLeft size={15} />返回作品库</Link>}
         </div>
         <div className="row">
           {work?.media_assets.some((asset) => asset.role === 'video_primary' && asset.status === 'ready') && <FullscreenButton video={video} />}
           <ExternalWorkLink value={(work ?? summary)?.share_url ?? null} iconOnly />
-          {modal && <button className="button small icon-button" onClick={close} aria-label="关闭作品详情" title="关闭 (Esc)"><X size={19} /></button>}
+          {modal && <button type="button" className="button small icon-button" onClick={close} aria-label="关闭作品详情" title="关闭 (Esc)"><X size={19} /></button>}
         </div>
       </header>
       <div className="inspector-tabs" role="group" aria-label="作品详情视图">
-        {Object.entries(tabs).map(([key, label]) => <button key={key} onClick={() => { setPreferredRaw(undefined); setTab(key as Tab) }}
+        {Object.entries(tabs).map(([key, label]) => <button type="button" key={key} onClick={() => { setPreferredRaw(undefined); setTab(key as Tab) }}
           className={key === tab ? 'selected' : ''} aria-pressed={key === tab}>{label}
           {key === 'technical' && work?.media_assets.some((item) => item.status === 'failed') && <i className="danger-dot" />}
         </button>)}
@@ -128,9 +141,9 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
           <div className="skeleton skeleton-line" /><div className="skeleton skeleton-line short" />
         </div>}
         {work && <>
-          {tab === 'overview' && <Overview work={work} retry={retry} retrying={action.pending} error={action.error} openImportRaw={() => openRaw('import_source')} />}
+          {tab === 'overview' && <Overview work={work} retry={retry} retryDisabled={retryDisabled} retrySelector={retrySelector} error={action.error} openImportRaw={() => openRaw('import_source')} />}
           {tab === 'technical' && <>
-            <ErrorNotice error={action.error} /><Technical work={work} retry={retry} retrying={action.pending} />
+            <ErrorNotice error={action.error} /><Technical work={work} retry={retry} retryDisabled={retryDisabled} retrySelector={retrySelector} />
           </>}
           <RawJson key={preferredRaw ?? 'default'} work={work} active={tab === 'raw'} preferred={preferredRaw} />
         </>}
@@ -152,6 +165,7 @@ export function WorkDetailPage() {
   const { workId: id } = useParams()
   const workId = positiveId(id)
   const navigate = useNavigate()
-  return workId ? <DetailContent key={workId} workId={workId} close={() => void navigate('/')} />
+  const { selectedAccountId } = useVault()
+  return workId ? <DetailContent key={workId} workId={workId} close={() => void navigate(withAccountParam('/', selectedAccountId))} />
     : <section className="page"><EmptyState title="作品编号无效" action={<Link className="button" to="/">返回作品库</Link>} /></section>
 }

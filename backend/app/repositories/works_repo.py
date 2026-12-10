@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -229,6 +229,24 @@ def _payload_metadata(payload: Mapping[str, Any]) -> dict[str, Any]:
     return fields
 
 
+async def clear_asset_retries(
+    session: AsyncSession, asset_id: int, *, except_task_id: int | None = None,
+) -> None:
+    statement = update(DownloadTask).where(
+        DownloadTask.asset_id == asset_id, DownloadTask.next_retry_at.is_not(None),
+    )
+    if except_task_id is not None:
+        statement = statement.where(DownloadTask.id != except_task_id)
+    await session.execute(statement.values(next_retry_at=None))
+
+
+async def clear_work_retries(session: AsyncSession, work_ids: list[int]) -> None:
+    if work_ids:
+        await session.execute(update(DownloadTask).where(
+            DownloadTask.work_id.in_(work_ids), DownloadTask.next_retry_at.is_not(None),
+        ).values(next_retry_at=None))
+
+
 class WorksRepository:
     def __init__(self, db: DatabaseManager, layout: LibraryLayout) -> None:
         self.db = db
@@ -417,6 +435,8 @@ class WorksRepository:
                         work.upstream_reason = redact_text(upstream_reason)
 
                 await session.flush()
+                if observed in _TOMBSTONE_STATES:
+                    await clear_work_retries(session, [work.id])
                 availability_changed = recovering_stub or previous_availability != work.availability
                 reason = None
                 first_payload = recovering_stub and not await session.scalar(
@@ -522,6 +542,8 @@ class WorksRepository:
                 asset.last_error = None
             asset.updated_at = now
             if changed and asset.status in _TERMINAL_ASSETS:
+                if asset.status == "unavailable":
+                    await clear_asset_retries(session, asset.id)
                 record_change(session, "work", work.id, "upsert", now)
 
     @staticmethod
@@ -558,6 +580,8 @@ class WorksRepository:
         asset = await session.get(MediaAsset, asset_id)
         if asset is None:
             raise LookupError("Asset does not exist")
+        if status in {"ready", "unavailable"}:
+            await clear_asset_retries(session, asset.id)
         if asset.status == "ready":
             return asset
         work = await session.get(Work, asset.work_id)
@@ -773,10 +797,12 @@ class WorksRepository:
                     DownloadTask.asset_id == asset.id, DownloadTask.status == "queued",
                 )):
                     task.status = "canceled"
+                    task.error_code = "USER_CANCELED"
                     task.last_error = "Fulfilled by local import"
                     task.updated_at = task.finished_at = now
                     canceled.append(task)
             asset.status = "ready" if values is not None else "unavailable"
+            await clear_asset_retries(session, asset.id)
             asset.candidate_urls_json = "[]"
             asset.required_headers_json = "{}"
             asset.updated_at = now
@@ -1184,4 +1210,5 @@ class WorksRepository:
                         "aweme_id": work.aweme_id, "availability": "missing_from_source",
                         "disappeared_at": now,
                     })
+        await clear_work_retries(session, [work.id for work in rows])
         return {work.id for work in rows}

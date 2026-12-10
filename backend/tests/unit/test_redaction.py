@@ -74,6 +74,9 @@ def test_header_and_token_redaction(text):
         "admin_password",
         "secret_key",
         "credentials_enc",
+        "signing_secret",
+        "bot_token",
+        "device_key",
     ],
 )
 def test_sensitive_query_cookie_and_json_fields(field):
@@ -91,6 +94,41 @@ def test_assignment_keeps_whitespace_and_redacts_fragments_and_commas():
     assert redact_text("password=part1#part2,part3; ok") == "password=[REDACTED]; ok"
     assert redact_text("/?%74oken=part1#part2,part3&show=1") == "/?%74oken=[REDACTED]&show=1"
     assert redact_text("/?%74oken='private value'&show=1") == "/?%74oken='[REDACTED]'&show=1"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "https://api.telegram.org/bot123456:abcdefghijklmnopqrstuv/sendMessage",
+            "https://api.telegram.org/bot[REDACTED]/sendMessage",
+        ),
+        (
+            "https://open.feishu.cn/open-apis/bot/v2/hook/11111111-2222-4333-8444-555555555555",
+            "https://open.feishu.cn/open-apis/bot/v2/hook/[REDACTED]",
+        ),
+        (
+            "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fixture&show=1",
+            "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=[REDACTED]&show=1",
+        ),
+        (
+            "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?%6bey=fixture",
+            "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?%6bey=[REDACTED]",
+        ),
+        ("https://api.day.app/fixture-key/title", "https://api.day.app/[REDACTED]/title"),
+        ("https://api.day.app/push", "https://api.day.app/push"),
+        ('{"key": "download_concurrency"}', '{"key": "download_concurrency"}'),
+    ],
+)
+def test_notification_url_redaction(source, expected):
+    assert redact_text(source) == expected
+    assert redact_text(expected) == expected
+
+
+@pytest.mark.parametrize("field", ["authorization", "x-dy-vault-signature"])
+def test_notification_header_redaction(field):
+    assert redact_text(f"{field}: fixture-secret") == f"{field}: [REDACTED]"
+    assert redact_mapping({field: "fixture-secret"}) == {field: "[REDACTED]"}
 
 
 def test_multiline_sensitive_mapping_keeps_surrounding_fields():

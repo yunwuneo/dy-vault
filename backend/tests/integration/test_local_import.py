@@ -563,6 +563,10 @@ async def test_directory_merge_keeps_raw_and_cancels_fulfilled_download(tmp_path
                 )
             )
         task = await app.state.jobs.create_download_task(work.id, asset.id)
+        scheduled = await app.state.jobs.create_download_task(
+            work.id, asset.id, status="failed", attempt_count=1,
+            error_code="DOWNLOAD_TIMEOUT", next_retry_at="2030-01-01T00:00:00Z",
+        )
         await app.state.works.set_asset_status(asset.id, "failed", last_error="Old failure")
         archive = app.state.library_layout.work_dir(work.storage_rel_dir, aweme_id=aweme_id)
         raw_initial = (archive / "raw_initial.json").read_bytes()
@@ -599,6 +603,7 @@ async def test_directory_merge_keeps_raw_and_cancels_fulfilled_download(tmp_path
         assert type(video_meta["is_h265"]) is int and video_meta["is_h265"] == 0
         fulfilled = await app.state.jobs.get(DownloadTask, task.id)
         assert (fulfilled.status, fulfilled.last_error) == ("canceled", "Fulfilled by local import")
+        assert (await app.state.jobs.get(DownloadTask, scheduled.id)).next_retry_at is None
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="Requires ffmpeg")

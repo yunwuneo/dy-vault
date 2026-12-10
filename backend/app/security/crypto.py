@@ -125,6 +125,12 @@ def load_or_create_master_key(
         raise MasterKeyError("Could not load or create secret.key") from None
 
 
+def notification_channel_aad(channel_id: int) -> bytes:
+    if channel_id < 1:
+        raise ValueError("Notification channel ID must be positive")
+    return f"dy-vault:notification_channel:{channel_id}:config:v1".encode("utf-8")
+
+
 class CredentialCipher:
     def __init__(self, master_key: bytes) -> None:
         if len(master_key) != 32:
@@ -136,23 +142,35 @@ class CredentialCipher:
         return f"dy-vault:account:{account_id}:credentials:v1".encode("utf-8")
 
     def encrypt_text(self, account_id: int, plaintext: str) -> str:
-        nonce = os.urandom(12)
-        ciphertext = self._cipher.encrypt(nonce, plaintext.encode("utf-8"), self._aad(account_id))
-        return f"v1:{_encode(nonce)}:{_encode(ciphertext)}"
+        return self.encrypt_text_with_aad(self._aad(account_id), plaintext)
 
     def decrypt_text(self, account_id: int, encrypted: str) -> str:
+        return self.decrypt_text_with_aad(self._aad(account_id), encrypted)
+
+    def encrypt_json(self, account_id: int, value: Any) -> str:
+        return self.encrypt_json_with_aad(self._aad(account_id), value)
+
+    def decrypt_json(self, account_id: int, encrypted: str) -> Any:
+        return self.decrypt_json_with_aad(self._aad(account_id), encrypted)
+
+    def encrypt_text_with_aad(self, aad: bytes, plaintext: str) -> str:
+        nonce = os.urandom(12)
+        ciphertext = self._cipher.encrypt(nonce, plaintext.encode("utf-8"), aad)
+        return f"v1:{_encode(nonce)}:{_encode(ciphertext)}"
+
+    def decrypt_text_with_aad(self, aad: bytes, encrypted: str) -> str:
         try:
             nonce, ciphertext = _decode_credential(encrypted)
-            plaintext = self._cipher.decrypt(nonce, ciphertext, self._aad(account_id))
+            plaintext = self._cipher.decrypt(nonce, ciphertext, aad)
             return plaintext.decode("utf-8")
         except (InvalidTag, ValueError, binascii.Error):
             raise CredentialDecryptionError("Could not decrypt credentials") from None
 
-    def encrypt_json(self, account_id: int, value: Any) -> str:
-        return self.encrypt_text(account_id, json.dumps(value, ensure_ascii=False))
+    def encrypt_json_with_aad(self, aad: bytes, value: Any) -> str:
+        return self.encrypt_text_with_aad(aad, json.dumps(value, ensure_ascii=False))
 
-    def decrypt_json(self, account_id: int, encrypted: str) -> Any:
+    def decrypt_json_with_aad(self, aad: bytes, encrypted: str) -> Any:
         try:
-            return json.loads(self.decrypt_text(account_id, encrypted))
+            return json.loads(self.decrypt_text_with_aad(aad, encrypted))
         except json.JSONDecodeError:
             raise CredentialDecryptionError("Could not decrypt credentials") from None

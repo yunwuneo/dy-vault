@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
 
 from app.config import Settings
 from app.db.models import AuthSession
@@ -24,6 +25,13 @@ async def client_for(app):
         ) as client,
     ):
         yield client
+
+
+async def drain_notifications(app):
+    dispatcher = app.state.notification_dispatcher
+    async with asyncio.timeout(3):
+        await dispatcher._queue.join()
+        await asyncio.gather(*dispatcher._deliveries)
 
 
 async def test_password_login_csrf_session_persistence_and_api_keys(tmp_path):
@@ -93,6 +101,12 @@ async def test_password_login_csrf_session_persistence_and_api_keys(tmp_path):
         client.cookies.clear()
         bearer = {"Authorization": f"Bearer {key}"}
         assert (await client.get(f"{API}/system/stats", headers=bearer)).status_code == 200
+        notification_path = f"{API}/notification-channels"
+        assert (await client.get(notification_path, headers=bearer)).status_code == 200
+        blocked = await client.post(notification_path, headers=bearer, json={
+            "name": "Fixture", "channel_type": "webhook", "config": {"url": "https://alerts.example.com"},
+        })
+        assert blocked.status_code == 403 and blocked.headers["cache-control"] == "no-store"
         assert (
             await client.patch(f"{API}/settings", headers=bearer, json={"download_concurrency": 1})
         ).status_code == 200
@@ -162,7 +176,7 @@ async def test_local_validation_credentials_limit_and_contract(tmp_path):
         for query in ("page=1&cursor=garbage", "q=" + "word+" * 13, "sort=source_order"):
             assert (await client.get(f"{API}/works?{query}")).status_code == 422
         spec = (await client.get("/api/openapi.json")).json()
-        assert len(spec["paths"]) == 47
+        assert len(spec["paths"]) == 52
         assert {"get", "head"} <= spec["paths"][f"{API}/media/{{asset_id}}"].keys()
         assert {"get", "delete"} <= spec["paths"][f"{API}/imports/batches/{{batch_id}}"].keys()
         assert "WorksPage" in spec["components"]["schemas"]
@@ -348,3 +362,214 @@ async def test_uvicorn_shutdown_finishes_active_sse(tmp_path):
             if not run.done():
                 run.cancel()
             await asyncio.gather(run, return_exceptions=True)
+
+
+async def test_account_archival_and_account_scoped_views(tmp_path):
+    from app.db.models import utc_now
+
+    app = create_app(Settings(
+        data_dir=tmp_path / "data", library_dir=tmp_path / "library", scheduler_enabled=False,
+    ))
+    async with client_for(app) as client:
+        first = (await client.post(f"{API}/accounts", json={
+            "label": "First", "sec_uid": "fixture-first", "sync_scopes": ["like"],
+        })).json()
+        second = (await client.post(f"{API}/accounts", json={"label": "Second"})).json()
+        assert first["can_delete"] and not first["is_archived"]
+        work = await app.state.works.upsert_work(
+            aweme_id="123", work_type="image_album",
+            payload={"aweme_id": "123", "images": [{}], "author": {"sec_uid": "fixture-author"}},
+        )
+        await app.state.works.upsert_work_relation(first["id"], work.id, "bookmark", job_id=None)
+        await app.state.works.upsert_work_relation(first["id"], work.id, "like", job_id=None)
+        await app.state.works.upsert_work_relation(second["id"], work.id, "manual_url", job_id=None)
+        asset = (await app.state.downloader._assets(work.id))[0]
+        await app.state.works.set_asset_status(asset.id, "failed")
+        task = await app.state.jobs.create_download_task(
+            work.id, asset.id, account_id=first["id"], status="failed",
+            error_code="DOWNLOAD_TIMEOUT", attempt_count=1, next_retry_at=utc_now(),
+        )
+        event = await app.state.notifier.notify("warning", "auth", "TEST", "Fixture", account_id=first["id"])
+        await app.state.notifier.notify("error", "sync", "TEST", "Fixture", account_id=second["id"])
+        first_path = f"{API}/accounts/{first['id']}"
+        assert (await client.get(first_path)).json()["works_count"] == 1
+        assert (await client.get(f"{API}/works", params={"source": "like", "sort": "source_order"})).status_code == 422
+        assert (await client.get(f"{API}/works", params={
+            "source": "local_import", "account_id": first["id"],
+        })).status_code == 422
+        assert (await client.get(f"{API}/downloads", params={
+            "retry_pending": "true", "account_id": first["id"],
+        })).json()["items"][0]["retry_state"] == "paused_account"
+        detail = (await client.get(f"{API}/works/{work.id}")).json()
+        assert [owner["sources"] for owner in detail["accounts"]] == [["like", "bookmark"], ["manual_url"]]
+        assert detail["relations"][0]["account_label"] == "First"
+        assert next(a for a in detail["media_assets"] if a["id"] == asset.id)["error_code"] == "DOWNLOAD_TIMEOUT"
+        counts = (await client.get(f"{API}/system/stats", params={"account_id": first["id"]})).json()
+        assert counts["total_works"] == counts["pending_retry_downloads"] == counts["unacknowledged_events"] == 1
+        assert (await client.post(f"{API}/events/ack-all", json={
+            "account_id": first["id"], "level": "warning", "category": "auth",
+        })).json()["acknowledged_count"] == 1
+        ack = (await client.post(f"{API}/events/{event.id}/ack")).json()
+        assert ack["account_label"] == "First" and ack["acknowledged_at"]
+        archived = (await client.post(first_path + "/archive")).json()
+        assert archived["is_archived"] and archived["archived_at"] and not archived["sync_enabled"]
+        assert (await client.post(first_path + "/archive")).json()["archived_at"] == archived["archived_at"]
+        assert (await client.get(f"{API}/accounts")).json() == [
+            (await client.get(f"{API}/accounts/{second['id']}")).json(),
+        ]
+        duplicate = await client.post(f"{API}/accounts", json={"sec_uid": "fixture-first"})
+        assert duplicate.status_code == 409
+        assert duplicate.json()["error"]["details"] == {"existing_account_id": first["id"], "archived": True}
+        for method, path, body in (
+            ("PATCH", first_path, {"sync_enabled": True}),
+            ("POST", first_path + "/resume", None),
+            ("POST", f"{API}/jobs/trigger", {"account_id": first["id"], "scope": "all"}),
+        ):
+            refused = await client.request(method, path, json=body)
+            assert refused.status_code == 409 and refused.json()["error"]["code"] == "ACCOUNT_ARCHIVED"
+        download = (await client.get(f"{API}/downloads", params={"account_id": first["id"]})).json()["items"][0]
+        assert download["id"] == task.id and download["next_retry_at"] is None
+        assert download["account_archived_at"] == archived["archived_at"]
+        deleted = await client.delete(first_path)
+        assert deleted.status_code == 409
+        assert deleted.json()["error"]["details"]["references"] == {
+            "work_relations": 2, "collections": 0, "sync_cursors": 0, "sync_jobs": 0,
+            "download_tasks": 1, "notification_channels": 0,
+        }
+        restored = (await client.post(first_path + "/unarchive")).json()
+        assert not restored["is_archived"] and not restored["sync_enabled"]
+        empty = (await client.post(f"{API}/accounts", json={})).json()
+        assert (await client.delete(f"{API}/accounts/{empty['id']}")).status_code == 204
+        assert (await client.get(f"{API}/accounts/{empty['id']}")).status_code == 404
+
+
+async def test_notification_channel_config_merge_signing_and_ssrf(tmp_path):
+    import hashlib
+    import hmac
+    import json
+
+    from app.db.models import NotificationChannel
+
+    outbound = []
+
+    def deliver(request):
+        outbound.append(request)
+        if request.url.path == "/redirect":
+            return httpx.Response(307, headers={"Location": "https://127.0.0.1/fixture"})
+        return httpx.Response(204)
+
+    app = create_app(Settings(
+        data_dir=tmp_path / "data", library_dir=tmp_path / "library", scheduler_enabled=False,
+    ), notification_transport=httpx.MockTransport(deliver))
+    path = f"{API}/notification-channels"
+    async with client_for(app) as client:
+        created = await client.post(path, json={
+            "name": "Warning webhook", "channel_type": "webhook",
+            "config": {"url": "https://alerts.example.com/fixture", "signing_secret": "fixture-hmac"},
+        })
+        assert created.status_code == 201, created.text
+        assert created.headers["cache-control"] == "no-store"
+        assert "fixture-hmac" not in created.text and "alerts.example.com" not in created.text
+        channel_id = created.json()["id"]
+        ciphertext = (await app.state.jobs.get(NotificationChannel, channel_id)).config_enc
+        assert ciphertext.startswith("v1:") and "fixture-hmac" not in ciphertext
+        channel = f"{path}/{channel_id}"
+        assert (await client.patch(channel, json={"config": {"url": "", "signing_secret": ""}})).status_code == 200
+        assert (await app.state.jobs.get(NotificationChannel, channel_id)).config_enc == ciphertext
+        conflict = await client.patch(channel, json={
+            "config": {"signing_secret": "do-not-return", "clear_signing_secret": True},
+        })
+        assert conflict.status_code == 422 and "do-not-return" not in conflict.text
+        assert conflict.headers["cache-control"] == "no-store"
+        sent = await client.post(channel + "/test")
+        assert sent.status_code == 200 and sent.json()["ok"]
+        request = outbound[0]
+        timestamp = request.headers["X-Dy-Vault-Timestamp"]
+        assert request.headers["X-Dy-Vault-Signature"] == "sha256=" + hmac.new(
+            b"fixture-hmac", timestamp.encode() + b"." + request.content, hashlib.sha256,
+        ).hexdigest()
+        assert json.loads(request.content)["is_test"] is True
+        limited = await client.post(channel + "/test")
+        assert (limited.status_code, limited.headers["retry-after"]) == (429, "5")
+        assert (await client.patch(channel, json={"config": {"clear_signing_secret": True}})).status_code == 200
+        await app.state.notifier.notify("warning", "download", "TEST", "Test warning")
+        await drain_notifications(app)
+        assert len(outbound) == 2 and "X-Dy-Vault-Signature" not in outbound[1].headers
+        assert json.loads(outbound[1].content)["is_test"] is False
+        async with app.state.db_manager.write_transaction() as session:
+            (await session.get(NotificationChannel, channel_id)).config_enc = "corrupt"
+        assert (await client.patch(channel, json={"config": {}})).json()["error"]["code"] == "CHANNEL_CONFIG_CORRUPT"
+        assert (await client.patch(channel, json={"config": {"url": None}})).status_code == 422
+        assert (await client.patch(channel, json={"config": {"url": "https://alerts.example.com/new"}})).status_code == 200
+        blocked = await client.post(path, json={
+            "name": "Private", "channel_type": "webhook", "config": {"url": "https://127.0.0.1/secret"},
+        })
+        assert blocked.status_code == 403 and blocked.json()["error"]["code"] == "SSRF_BLOCKED"
+        assert "127.0.0.1" not in blocked.text and len(outbound) == 2
+        redirect = (await client.post(path, json={
+            "name": "Redirect", "channel_type": "webhook", "config": {
+                "url": "https://alerts.example.com/redirect",
+            },
+        })).json()["id"]
+        rejected = await client.post(f"{path}/{redirect}/test")
+        assert rejected.status_code == 200 and not rejected.json()["ok"]
+        assert rejected.json()["error_code"] == "NOTIFICATION_REDIRECT_BLOCKED"
+        assert "127.0.0.1" not in rejected.text and len(outbound) == 3
+        oversize = await client.post(path, content=b"x" * 65537)
+        assert oversize.status_code == 413 and oversize.headers["cache-control"] == "no-store"
+        assert (await client.delete(channel)).status_code == 204
+
+
+@pytest.mark.parametrize("kind,config,reply", [
+    ("bark", {"device_key": "fixture-device"}, {"code": 200}),
+    ("telegram", {"bot_token": "123456:abcdefghijklmnopqrstuv", "chat_id": "-123"}, {"ok": True}),
+    ("feishu", {
+        "webhook_url": "https://alerts.example.com/open-apis/bot/v2/hook/fixture", "signing_secret": "fixture-hmac",
+    }, {"StatusCode": 0}),
+    ("wecom", {"webhook_url": "https://alerts.example.com/push?key=fixture"}, {"errcode": 0}),
+])
+async def test_notification_provider_contracts(tmp_path, kind, config, reply):
+    import base64
+    import hmac
+    import json
+
+    calls = []
+
+    def provider(request):
+        calls.append(request)
+        return httpx.Response(200, json=reply)
+
+    app = create_app(Settings(
+        data_dir=tmp_path / "data", library_dir=tmp_path / "library", scheduler_enabled=False,
+    ), notification_transport=httpx.MockTransport(provider))
+    async with client_for(app) as client:
+        path = f"{API}/notification-channels"
+        response = await client.post(path, json={
+            "name": "Provider fixture", "channel_type": kind, "config": config,
+        })
+        assert response.status_code == 201, response.text
+        for credential in config.values():
+            if len(credential) > 5:
+                assert credential not in response.text
+        if kind == "wecom":
+            await app.state.notifier.notify("warning", "download", "TEST", "测" * 1000)
+            await drain_notifications(app)
+        else:
+            assert (await client.post(f"{path}/{response.json()['id']}/test")).json()["ok"]
+        request = calls[0]
+        data = json.loads(request.content)
+        assert request.method == "POST"
+        match kind:
+            case "bark":
+                assert request.url.path == "/push" and data["device_key"] == config["device_key"]
+            case "telegram":
+                assert request.url.path == f"/bot{config['bot_token']}/sendMessage"
+                assert data["disable_web_page_preview"] and "parse_mode" not in data
+            case "feishu":
+                key = f"{data['timestamp']}\n{config['signing_secret']}".encode()
+                assert data["sign"] == base64.b64encode(hmac.digest(key, b"", "sha256")).decode()
+            case "wecom":
+                assert data["msgtype"] == "text"
+                assert len(data["text"]["content"].encode()) in (2046, 2047, 2048)
+        overview = (await client.get(f"{path}/{response.json()['id']}")).json()
+        assert overview["last_status"] == "succeeded" and overview["last_error"] is None

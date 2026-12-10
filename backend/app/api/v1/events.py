@@ -8,8 +8,8 @@ from starlette.responses import StreamingResponse
 
 from app.api.errors import ErrorEnvelope
 from app.api.v1.common import IdPath, PageNumber, PageSize, Protected, not_found, page_rows
-from app.api.v1.schemas import EventCategory, EventLevel, EventView, Page
-from app.db.models import SystemEvent, utc_now
+from app.api.v1.schemas import EventCategory, EventLevel, EventView, InputModel, Page, RecordId
+from app.db.models import Account, SystemEvent, utc_now
 from app.services.event_bus import EventBus, Subscription
 from app.services.notifier import event_payload
 
@@ -33,6 +33,12 @@ class EventStream(StreamingResponse):
             self.bus.unsubscribe(self.subscription)
 
 
+class AckAllInput(InputModel):
+    account_id: RecordId | None = None
+    level: EventLevel | None = None
+    category: EventCategory | None = None
+
+
 class Acknowledgment(BaseModel):
     acknowledged_count: int
 
@@ -43,10 +49,13 @@ async def list_events(
     level: EventLevel | None = None,
     category: EventCategory | None = None,
     unacknowledged_only: bool = False,
+    account_id: RecordId | None = None,
     page: PageNumber = 1,
     page_size: PageSize = 50,
 ) -> Page[EventView]:
-    query = select(SystemEvent).order_by(SystemEvent.id.desc())
+    query = select(SystemEvent, Account).outerjoin(Account).order_by(SystemEvent.id.desc())
+    if account_id is not None:
+        query = query.where(SystemEvent.account_id == account_id)
     if level is not None:
         query = query.where(SystemEvent.level == level)
     if category is not None:
@@ -54,9 +63,9 @@ async def list_events(
     if unacknowledged_only:
         query = query.where(SystemEvent.acknowledged_at.is_(None))
     async with request.app.state.db_manager.read_session() as session:
-        events, total = await page_rows(session, query, page, page_size)
+        events, total = await page_rows(session, query, page, page_size, scalars=False)
     return Page[EventView](
-        items=[EventView(**event_payload(event)) for event in events],
+        items=[EventView(**event_payload(event, account)) for event, account in events],
         total=total,
         page=page,
         page_size=page_size,
@@ -64,15 +73,12 @@ async def list_events(
 
 
 @router.post("/ack-all")
-async def ack_all(request: Request) -> Acknowledgment:
+async def ack_all(request: Request, data: AckAllInput | None = None) -> Acknowledgment:
+    statement = update(SystemEvent).where(SystemEvent.acknowledged_at.is_(None))
+    if data is not None:
+        statement = statement.filter_by(**data.model_dump(exclude_none=True))
     async with request.app.state.db_manager.write_transaction() as session:
-        result = await session.execute(
-            update(SystemEvent)
-            .where(
-                SystemEvent.acknowledged_at.is_(None),
-            )
-            .values(acknowledged_at=utc_now())
-        )
+        result = await session.execute(statement.values(acknowledged_at=utc_now()))
     return Acknowledgment(acknowledged_count=result.rowcount)
 
 
@@ -83,7 +89,8 @@ async def ack(request: Request, event_id: IdPath) -> EventView:
         if event is None:
             raise not_found("System event not found")
         event.acknowledged_at = event.acknowledged_at or utc_now()
-    return EventView(**event_payload(event))
+        account = await session.get(Account, event.account_id) if event.account_id is not None else None
+    return EventView(**event_payload(event, account))
 
 
 @router.get(

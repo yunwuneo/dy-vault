@@ -878,6 +878,9 @@ async def test_interrupted_media_stream_cleans_up(
 
     (task,) = (await client.get(f"{API}/downloads", params={"status": task_status})).json()["items"]
     assert (task["finished_at"] is None) == (task_status == "queued")
+    if interruption == "disk":
+        assert task["error_code"] == "DISK_SPACE_LOW"
+        assert task["retry_state"] == "non_retryable" and task["next_retry_at"] is None
     assert task["id"] not in bus.live_progress and task["id"] not in bus._last_progress
     detail = (await client.get(f"{API}/works/{task['work_id']}")).json()
     asset = next(asset for asset in detail["media_assets"] if asset["id"] == task["asset_id"])
@@ -886,7 +889,8 @@ async def test_interrupted_media_stream_cleans_up(
     assert not (app.state.library_layout.root / detail["storage_rel_dir"] / "images/001.png").exists()
 
 
-async def test_startup_skips_recovery_when_retry_job_is_already_queued(vault):
+@pytest.mark.parametrize("stage", [None, "auto_retry", "retry_work:999", "retry_failed"])
+async def test_only_generic_retry_job_suppresses_startup_recovery(vault, stage):
     app, client, _, account_id, _ = vault
     work = await app.state.works.upsert_work(**album("100").as_upsert_kwargs())
     asset = next(
@@ -899,7 +903,8 @@ async def test_startup_skips_recovery_when_retry_job_is_already_queued(vault):
             trigger="manual", status="failed", error_code="STARTUP_RECOVERY",
         )
         queued = SyncJob(
-            account_id=account_id, scope="retry_downloads", mode="single", trigger="manual"
+            account_id=account_id, scope="retry_downloads", mode="single", trigger="manual",
+            current_stage=stage,
         )
         session.add_all([interrupted, queued])
         await session.flush()
@@ -908,7 +913,12 @@ async def test_startup_skips_recovery_when_retry_job_is_already_queued(vault):
     await app.state.coordinator.start()
     assert (await finish(client, queued.id))["status"] == "succeeded"
     jobs = (await client.get(f"{API}/jobs", params={"scope": "retry_downloads"})).json()
-    assert [job["id"] for job in jobs["items"]] == [queued.id]
+    if stage is None:
+        assert [job["id"] for job in jobs["items"]] == [queued.id]
+    else:
+        recovery, original = jobs["items"]
+        assert original["id"] == queued.id and recovery["trigger"] == "startup_recovery"
+        assert (await finish(client, recovery["id"]))["status"] == "succeeded"
 
 
 async def test_duplicate_identity_and_decryption_failure_are_handled(vault):
@@ -948,3 +958,83 @@ async def test_consecutive_upstream_failures_pause_unhealthy_account(vault):
     assert adapter.page_calls == [None] * 5
     accounts = (await client.get(f"{API}/accounts")).json()
     assert accounts[0]["auth_status"] == "error"
+
+
+async def test_scheduled_retry_consumes_exact_assets_and_advances_failed_refresh(vault):
+    from app.collectors.errors import CollectorError
+    from app.db.models import utc_now
+
+    app, client, adapter, account_id, calls = vault
+    original = album("100", folder="expired")
+    cover = album("100").media_candidates[1]
+    adapter.pages = {None: page([replace(original, media_candidates=[original.media_candidates[0], cover])])}
+    adapter.detail["100"] = CollectorError("Detail unavailable for fixture")
+    assert (await client.patch(f"{API}/accounts/{account_id}", json={"sync_enabled": False})).status_code == 200
+    first = await finish(client, await trigger(client, account_id))
+    assert first["status"] == "partial_succeeded"
+    pending = (await client.get(f"{API}/downloads", params={"retry_pending": "true"})).json()["items"]
+    assert len(pending) == 1
+    initial = pending[0]
+    assert initial["attempt_count"] == 1 and initial["error_code"] == "DOWNLOAD_URL_EXPIRED"
+    assert initial["retry_state"] == "scheduled"
+
+    adapter.detail_calls.clear()
+    app.state.downloader._last_refresh_at.clear()
+    await app.state.jobs.update(DownloadTask, initial["id"], next_retry_at=utc_now())
+    await app.state.scheduler.tick()
+    scheduled = (await client.get(f"{API}/jobs", params={"scope": "retry_downloads"})).json()["items"]
+    assert len(scheduled) == 1, scheduled
+    job = await finish(client, scheduled[0]["id"])
+    assert job["assets_failed"] == 1
+    assert adapter.detail_calls == ["100"]
+    rows = (await client.get(f"{API}/downloads", params={"retry_pending": "true"})).json()["items"]
+    assert len(rows) == 1
+    assert rows[0]["asset_id"] == initial["asset_id"] and rows[0]["id"] != initial["id"]
+    assert rows[0]["attempt_count"] == 2 and rows[0]["error_code"] == "DOWNLOAD_REFRESH_FAILED"
+    assert rows[0]["next_retry_at"] > utc_now()
+    assert (await app.state.jobs.get(DownloadTask, initial["id"])).next_retry_at is None
+    assert sorted(path for path, _ in calls) == ["/expired/1", "/ok/cover"]
+
+    app.state.downloader._last_refresh_at.clear()
+    await app.state.jobs.update(DownloadTask, rows[0]["id"], next_retry_at=utc_now())
+    await app.state.scheduler.tick()
+    jobs = (await client.get(f"{API}/jobs", params={"scope": "retry_downloads"})).json()["items"]
+    assert len(jobs) == 2
+    await finish(client, jobs[0]["id"])
+    failures = (await client.get(f"{API}/downloads", params={"job_id": jobs[0]["id"]})).json()["items"]
+    assert len(failures) == 1
+    assert failures[0]["retry_state"] == "exhausted" and failures[0]["attempt_count"] == 3
+    assert failures[0]["next_retry_at"] is None
+    assert adapter.detail_calls == ["100", "100"]
+    alerts = (await client.get(f"{API}/events", params={"category": "download"})).json()["items"]
+    assert alerts[0]["code"] == "DOWNLOAD_REFRESH_FAILED"
+
+
+async def test_account_concurrency_gate_rechecks_stagger_on_settings_change(vault):
+    _, client, adapter, first_account, _ = vault
+    second_account = (await client.post(f"{API}/accounts", json={
+        "label": "Second", "adapter_name": "fixture",
+    })).json()["id"]
+    adapter.health = SessionHealth(True, sec_uid="second-fixture-account", nickname="Other")
+    imported = await client.put(f"{API}/accounts/{second_account}/credentials", json={
+        "raw": "sessionid=fixture-second",
+    })
+    assert imported.json()["auth_status"] == "active"
+    adapter.pages = {None: page()}
+    adapter.gate = asyncio.Event()
+    first_job = await trigger(client, first_account)
+    try:
+        async with asyncio.timeout(3):
+            await adapter.page_started.wait()
+        waiting = await trigger(client, second_account, scope="bookmark")
+        assert (await client.get(f"{API}/jobs/{waiting}")).json()["status"] == "queued"
+        assert (await client.post(f"{API}/accounts/{second_account}/archive")).status_code == 409
+        changed = await client.patch(f"{API}/settings", json={
+            "max_concurrent_sync_accounts": 2, "account_sync_stagger_sec": 0,
+        })
+        assert changed.status_code == 200
+        assert (await finish(client, waiting))["status"] == "succeeded"
+        assert (await client.get(f"{API}/jobs/{first_job}")).json()["status"] == "running"
+    finally:
+        adapter.gate.set()
+    assert (await finish(client, first_job))["status"] == "succeeded"

@@ -15,6 +15,7 @@ from app.db.models import (
     AppSetting,
     DownloadTask,
     MediaAsset,
+    NotificationChannel,
     SyncCursor,
     SyncJob,
     SystemEvent,
@@ -24,16 +25,17 @@ from app.db.models import (
     utc_now,
 )
 from app.db.session import DatabaseManager
-from app.repositories.works_repo import WorksRepository, record_change
+from app.repositories.works_repo import WorksRepository, clear_asset_retries, record_change
 from app.security.crypto import is_valid_encrypted_credential
 from app.security.redaction import redact_mapping, redact_text
 from app.storage.layout import validate_aweme_id
 
-Record = TypeVar("Record", Account, AppSetting, DownloadTask, SyncCursor, SyncJob, SystemEvent)
-_JOB_RECORDS = {Account, AppSetting, DownloadTask, SyncCursor, SyncJob, SystemEvent}
+Record = TypeVar("Record", Account, AppSetting, DownloadTask, NotificationChannel, SyncCursor, SyncJob, SystemEvent)
+_JOB_RECORDS = {Account, AppSetting, DownloadTask, NotificationChannel, SyncCursor, SyncJob, SystemEvent}
 _MUTABLE_FIELDS = {
     Account: {
         "label",
+        "archived_at",
         "sec_uid",
         "uid",
         "nickname",
@@ -66,6 +68,8 @@ _MUTABLE_FIELDS = {
         "finished_at",
     },
     DownloadTask: {
+        "account_id",
+        "error_code",
         "status",
         "attempt_count",
         "max_attempts",
@@ -75,6 +79,11 @@ _MUTABLE_FIELDS = {
         "last_error",
         "started_at",
         "finished_at",
+    },
+    NotificationChannel: {
+        "name", "enabled", "config_enc", "config_meta_json", "levels_json", "categories_json",
+        "account_id", "cooldown_seconds", "last_attempt_at", "last_sent_at", "last_status",
+        "last_error_code", "last_error", "consecutive_failures",
     },
     SyncCursor: {
         "backfill_cursor",
@@ -87,6 +96,14 @@ _MUTABLE_FIELDS = {
 _ERROR_FIELDS = {"auth_status_reason", "error_message", "last_error"}
 
 
+def account_fields(account: Account | None, *, empty_label: bool = False) -> dict:
+    return {
+        "account_label": account.label if account else "" if empty_label else None,
+        "account_nickname": account.nickname if account else None,
+        "account_archived_at": account.archived_at if account else None,
+    }
+
+
 def _apply_fields(record: Record, fields: Mapping[str, Any]) -> None:
     if fields.keys() - _MUTABLE_FIELDS[type(record)]:
         raise ValueError("Unknown or immutable repository field")
@@ -96,9 +113,9 @@ def _apply_fields(record: Record, fields: Mapping[str, Any]) -> None:
                 value = format_utc(value if isinstance(value, datetime) else parse_utc(value))
             elif key in _ERROR_FIELDS:
                 value = redact_text(value)
-            elif key == "credentials_enc" and not is_valid_encrypted_credential(value):
+            elif key in {"credentials_enc", "config_enc"} and not is_valid_encrypted_credential(value):
                 raise ValueError("Credentials must be encrypted before persistence")
-            elif key == "credentials_meta_json":
+            elif key in {"credentials_meta_json", "config_meta_json"}:
                 value = json.dumps(redact_mapping(json.loads(value)), ensure_ascii=False)
         setattr(record, key, value)
     if hasattr(record, "updated_at"):
@@ -129,6 +146,8 @@ async def recover_interrupted_tasks_on_startup(db: DatabaseManager) -> StartupRe
             .where(DownloadTask.status == "running")
             .values(
                 status="queued",
+                error_code="STARTUP_RECOVERY",
+                next_retry_at=None,
                 started_at=None,
                 finished_at=None,
                 updated_at=now,
@@ -243,6 +262,7 @@ class JobsRepository:
         asset_id: int,
         *,
         job_id: int | None = None,
+        account_id: int | None = None,
         **fields: Any,
     ) -> DownloadTask:
         task = DownloadTask(work_id=work_id, asset_id=asset_id, job_id=job_id)
@@ -253,6 +273,11 @@ class JobsRepository:
                 raise ValueError("Download task asset must belong to its work")
             if asset.status == "ready":
                 raise ValueError("Ready assets must not be queued")
+            if account_id is None and job_id is not None:
+                account_id = await session.scalar(select(SyncJob.account_id).where(SyncJob.id == job_id))
+            task.account_id = account_id
+            if task.next_retry_at is not None:
+                await clear_asset_retries(session, asset_id)
             session.add(task)
             await session.flush()
         return task
@@ -345,5 +370,7 @@ class JobsRepository:
     ) -> Record | None:
         record = await session.get(model, key)
         if record is not None:
+            if isinstance(record, DownloadTask) and fields.get("next_retry_at") is not None:
+                await clear_asset_retries(session, record.asset_id, except_task_id=record.id)
             _apply_fields(record, fields)
         return record

@@ -2,17 +2,21 @@ from fastapi import APIRouter, Request
 from sqlalchemy import case, func, select
 
 from app.api.v1.common import IdPath, Protected, not_found
-from app.api.v1.schemas import CollectionView, media_url
-from app.db.models import Collection, CollectionItem, MediaAsset, SyncCursor, Work
+from app.api.v1.schemas import CollectionView, RecordId, media_url
+from app.db.models import Account, Collection, CollectionItem, MediaAsset, SyncCursor, Work
+from app.repositories.jobs_repo import account_fields
 
 router = APIRouter(prefix="/collections", tags=["collections"], dependencies=Protected)
 
 
-async def _views(request: Request, collection_id: int | None = None) -> list[CollectionView]:
+async def _views(
+    request: Request, collection_id: int | None = None, *, account_id: int | None = None,
+) -> list[CollectionView]:
     db = request.app.state.db_manager
     async with db.read_session() as session:
         statement = (
-            select(Collection, SyncCursor)
+            select(Collection, SyncCursor, Account)
+            .join(Account, Account.id == Collection.account_id)
             .outerjoin(
                 SyncCursor,
                 (
@@ -24,9 +28,13 @@ async def _views(request: Request, collection_id: int | None = None) -> list[Col
         )
         if collection_id is not None:
             statement = statement.where(Collection.id == collection_id)
+        if account_id is not None:
+            statement = statement.where(Collection.account_id == account_id)
         result = []
-        for collection, cursor in (await session.execute(statement)).all():
-            view = CollectionView.model_validate(collection)
+        for collection, cursor, account in (await session.execute(statement)).all():
+            view = CollectionView.model_validate(collection).model_copy(
+                update=account_fields(account, empty_label=True)
+            )
             if cursor is not None:
                 times = [cursor.last_deep_sync_at, cursor.last_incremental_at]
                 view.last_sync_at = max((time for time in times if time), default=None)
@@ -69,8 +77,8 @@ async def _views(request: Request, collection_id: int | None = None) -> list[Col
 
 
 @router.get("")
-async def list_collections(request: Request) -> list[CollectionView]:
-    return await _views(request)
+async def list_collections(request: Request, account_id: RecordId | None = None) -> list[CollectionView]:
+    return await _views(request, account_id=account_id)
 
 
 @router.get("/{collection_id}")

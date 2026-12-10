@@ -24,7 +24,7 @@ export function ImportScanning({ batch, onBatch }: BatchActionProps) {
       <p className="muted tabular-nums">{stage ? importStageLabels[stage] ?? stage : '正在读取来源'}
         {' · '}已扫描 {formatNumber(current.scanned_entries)} 项 · {formatNumber(current.scanned_files)} 个文件
         {current.ignored_files > 0 && ` · 忽略 ${formatNumber(current.ignored_files)} 个`}</p>
-      <button className="button" disabled={cancel.pending} onClick={() => void cancel.run(async () => onBatch(await cancelImportBatch(batch.id)))}>取消扫描</button>
+      <button type="button" className="button" disabled={cancel.pending} onClick={() => void cancel.run(async () => onBatch(await cancelImportBatch(batch.id)))}>取消扫描</button>
     </div>
     <p className="muted break-text">{current.current_label ?? (batch.mode === 'directory' ? `/import${batch.source_subpath ? `/${batch.source_subpath}` : ''}` : '已上传文件')}</p>
     <ErrorNotice error={cancel.error} />
@@ -41,9 +41,9 @@ export function StagedUpload({ batch, onBatch }: BatchActionProps) {
     {batch.expires_at && <p className="muted">暂存至 <Time value={batch.expires_at} /></p>}
     <ErrorNotice error={action.error} />
     <div className="row wrap">
-      <button className="button primary" disabled={action.pending || !batch.uploaded_files}
+      <button type="button" className="button primary" disabled={action.pending || !batch.uploaded_files}
         onClick={() => void action.run(async () => onBatch(await triggerUploadScan(batch.id)))}>识别已接收的文件</button>
-      <button className="button" disabled={action.pending} onClick={() => setCanceling(true)}>取消上传</button>
+      <button type="button" className="button" disabled={action.pending} onClick={() => setCanceling(true)}>取消上传</button>
     </div>
     {canceling && <ImportConfirmation title="取消上传" label="取消上传" description="服务将清理本批次的暂存文件。"
       onClose={() => setCanceling(false)} onConfirm={async () => {
@@ -148,10 +148,10 @@ export function ImportExecution({ batch, onBatch, onNew, backgroundPath }: Batch
       {terminal ? <div className="row wrap">
         <Link className={withoutResults ? 'button' : 'button primary'} to="/?source=local_import">前往作品库查看本地导入<ArrowRight size={16} /></Link>
         <button className={withoutResults ? 'button primary' : 'button'} type="button" onClick={onNew}><Plus size={16} />继续导入新批次</button>
-        <button className="button" onClick={() => setConfirm('delete')}><Trash2 size={15} />删除批次记录</button>
+        <button type="button" className="button" onClick={() => setConfirm('delete')}><Trash2 size={15} />删除批次记录</button>
       </div> : <div className="row wrap">
         <Link className="button" to={backgroundPath}>后台继续</Link>
-        <button className="button" onClick={() => setConfirm('cancel')}>取消导入</button>
+        <button type="button" className="button" onClick={() => setConfirm('cancel')}>取消导入</button>
       </div>}
     </div>
     {!withoutResults && (batch.items_selected > 0 || batch.items_processed > 0) && <ImportResults batch={batch} active={!terminal} />}

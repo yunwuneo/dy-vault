@@ -31,10 +31,23 @@ class RuntimeSettings(BaseModel):
     download_author_avatar: Annotated[bool, Field(strict=True)] = True
     jitter_minutes: Annotated[int, Field(ge=0, le=MAX_JITTER_MINUTES, strict=True)] = 15
 
+    max_concurrent_sync_accounts: Annotated[int, Field(ge=1, le=4, strict=True)] = 1
+    account_sync_stagger_sec: Annotated[int, Field(ge=0, le=3600, strict=True)] = 30
+    global_request_delay_min_sec: Annotated[float, Field(ge=0, le=300, strict=True)] = 2.0
+    global_request_delay_max_sec: Annotated[float, Field(ge=0, le=300, strict=True)] = 4.0
+    download_auto_retry_enabled: Annotated[bool, Field(strict=True)] = True
+    download_max_attempts: Annotated[int, Field(ge=1, le=10, strict=True)] = 3
+    download_retry_base_delay_sec: Annotated[int, Field(ge=10, le=86400, strict=True)] = 60
+    download_retry_max_delay_sec: Annotated[int, Field(ge=10, le=604800, strict=True)] = 3600
+
     @model_validator(mode="after")
     def ordered_delays(self):
         if self.request_delay_max_sec < self.request_delay_min_sec:
             raise ValueError("Maximum request delay must be at least the minimum")
+        if self.global_request_delay_max_sec < self.global_request_delay_min_sec:
+            raise ValueError("Maximum global request delay must be at least the minimum")
+        if self.download_retry_max_delay_sec < self.download_retry_base_delay_sec:
+            raise ValueError("Maximum retry delay must be at least the base delay")
         return self
 
 

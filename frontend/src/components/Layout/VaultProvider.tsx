@@ -1,35 +1,57 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api, ApiError } from '../../api/client'
 import { listImportBatches } from '../../api/endpoints'
 import type { AccountView, AuthView, JobView } from '../../api/types'
-import { useAction } from '../../hooks/useAction'
+import { useLocation } from 'react-router-dom'
+import { accountLabel, isArchived, readAccountScope } from '../../utils/accounts'
 import { useEventStream } from '../../hooks/useEventStream'
 import { useResource } from '../../hooks/useResource'
 import { invalidate, onStream } from '../../stores/updates'
 import { accountLabels, activeJob, errorText, importWorking } from '../../utils/labels'
 
+const emptyAccounts: AccountView[] = []
+const emptyJobs: JobView[] = []
+
 function useVaultData(onExpired: () => void) {
   const accounts = useResource('accounts', api.accounts, 'accounts')
-  const stats = useResource('stats', api.stats, 'stats')
+  const { pathname, search } = useLocation()
+  const selectedAccountId = readAccountScope(pathname, search)
+  const allAccounts = accounts.data ?? emptyAccounts
+  const { nonArchivedAccounts, archivedAccounts, activeAccounts, accountMap } = useMemo(() => {
+    const nonArchivedAccounts = allAccounts.filter((account) => !isArchived(account))
+    return {
+      nonArchivedAccounts,
+      archivedAccounts: allAccounts.filter(isArchived),
+      activeAccounts: nonArchivedAccounts.filter(({ auth_status }) => auth_status === 'active'),
+      accountMap: new Map(allAccounts.map((account) => [account.id, account])),
+    }
+  }, [allAccounts])
+  const selectedAccount = selectedAccountId === undefined ? undefined : accountMap.get(selectedAccountId)
+  const isUnknownAccount = Boolean(accounts.data && selectedAccountId !== undefined && !selectedAccount)
+  const showAccountContext = allAccounts.length > 1 || archivedAccounts.length > 0 || selectedAccountId !== undefined
+  const hasMultipleAccounts = nonArchivedAccounts.length > 1
+  const scopeKey = selectedAccountId !== undefined && !selectedAccount ? null : String(selectedAccountId ?? 'all')
+  const stats = useResource(scopeKey, (signal) => api.stats(selectedAccountId, signal), 'stats')
   const settings = useResource('settings', api.settings, 'settings')
-  const collections = useResource('collections', api.collections, 'collections')
+  const collections = useResource(scopeKey, (signal) => api.collections(selectedAccountId, signal), 'collections')
   const jobs = useResource('active-jobs', async (signal) => {
     const [running, queued] = await Promise.all([
       api.jobs({ status: 'running', page_size: 100 }, signal), api.jobs({ status: 'queued', page_size: 100 }, signal),
     ])
     return [...running.items, ...queued.items]
   }, 'jobs')
-  const downloadCount = useResource('active-downloads', async (signal) =>
-    (await api.downloads({ status: ['queued', 'running'], page_size: 1 }, signal)).total, 'downloads')
+  const downloadCount = useResource(scopeKey, async (signal) =>
+    (await api.downloads({ account_id: selectedAccountId, status: ['queued', 'running'], page_size: 1 }, signal)).total, 'downloads')
   const importBatches = useResource('recent-import-status', (signal) => listImportBatches({ page_size: 100 }, signal), 'imports')
   const [importUploading, setImportUploading] = useState(false)
   const activeImportStatus = importUploading ? 'uploading'
     : importBatches.data?.items.find(({ status }) => importWorking(status))?.status
       ?? importBatches.data?.items.find(({ status }) => status === 'preview_ready')?.status
   const stream = useEventStream(true, onExpired)
-  const [probeUntil, setProbeUntil] = useState(0)
-  const probeAction = useAction()
+  const [probeUntilById, setProbeUntilById] = useState<Map<number, number>>(() => new Map())
+  const [probePendingIds, setProbePendingIds] = useState<ReadonlySet<number>>(() => new Set())
+  const pendingProbes = useRef(new Set<number>())
   const [notice, setNotice] = useState<{ text: string; tone: 'ok' | 'warn' | 'danger' | 'neutral' }>()
   const notify = useCallback((text: string, tone: 'ok' | 'warn' | 'danger' | 'neutral' = 'ok') => setNotice({ text, tone }), [])
   useEffect(() => {
@@ -47,11 +69,12 @@ function useVaultData(onExpired: () => void) {
   }, [mutate])
   useEffect(() => onStream('job.updated', updateJob), [updateJob])
   useEffect(() => onStream('event.created', (event) => {
-    if (event.level !== 'info' && !event.acknowledged_at) {
-      notify(errorText(event.code, event.message), event.level === 'error' ? 'danger' : 'warn')
-    }
-  }), [notify])
-  const account = accounts.data?.[0]
+    const id = event.account_id
+    if (event.level === 'info' || event.acknowledged_at || (selectedAccountId !== undefined && id !== null && id !== selectedAccountId)) return
+    const prefix = selectedAccountId === undefined && allAccounts.length > 1 && id !== null
+      ? `${accountLabel(accountMap.get(id) ?? { id, label: event.account_label, nickname: event.account_nickname })} · ` : ''
+    notify(prefix + errorText(event.code, event.message), event.level === 'error' ? 'danger' : 'warn')
+  }), [accountMap, allAccounts.length, notify, selectedAccountId])
   function updateAccount(view: AccountView) {
     accounts.mutate((items) => {
       const existing = items.some(({ id }) => id === view.id)
@@ -59,12 +82,17 @@ function useVaultData(onExpired: () => void) {
     })
     accounts.reload()
   }
-  const probe = () => probeAction.run(async () => {
-    if (!account?.credentials_updated_at) return
+  async function probeAccount(accountId: number) {
+    const target = accountMap.get(accountId)
+    if (!target?.credentials_updated_at || isArchived(target) || pendingProbes.current.has(accountId)
+      || (probeUntilById.get(accountId) ?? 0) > Date.now()) return
+    pendingProbes.current.add(accountId)
+    setProbePendingIds(new Set(pendingProbes.current))
+    const coolDown = () => setProbeUntilById((current) => new Map(current).set(accountId, Date.now() + 10_000))
     try {
-      const result = await api.accountAction(account.id, 'check-session')
+      const result = await api.accountAction(accountId, 'check-session')
       updateAccount(result)
-      setProbeUntil(Date.now() + 10_000)
+      coolDown()
       if (result.cooldown_until && Date.parse(result.cooldown_until) > Date.now()) {
         notify('抖音当前限制请求频率，请在冷却后重试。', 'warn')
       } else if (result.auth_status === 'paused_manual' && !result.auth_status_reason) {
@@ -73,15 +101,26 @@ function useVaultData(onExpired: () => void) {
         notify(`探测结果 · ${accountLabels[result.auth_status]}`, result.auth_status === 'active' ? 'ok' : 'warn')
       }
     } catch (error) {
-      if (error instanceof ApiError && error.status === 429) setProbeUntil(Date.now() + 10_000)
+      if (error instanceof ApiError && error.status === 429) coolDown()
       notify(error instanceof ApiError ? errorText(error.code, error.message) : '探测失败，请稍后重试。', 'warn')
       accounts.reload()
+    } finally {
+      pendingProbes.current.delete(accountId)
+      setProbePendingIds(new Set(pendingProbes.current))
     }
-  })
-  const listJob = jobs.data?.find((job) => !['manual_url', 'retry_downloads'].includes(job.scope))
-  const currentJob = jobs.data?.find((job) => job.status === 'running') ?? jobs.data?.[0]
-  return { account, accounts, stats, settings, collections, jobs, listJob, currentJob, downloadCount, activeImportStatus, stream,
-    importUploading, setImportUploading, notice, notify, updateJob, updateAccount, probe, probePending: probeAction.pending, probeUntil }
+  }
+  const runningJobs = jobs.data ?? emptyJobs
+  const scopedJobs = runningJobs.filter(({ account_id }) => selectedAccountId === undefined || account_id === selectedAccountId)
+  const runningSyncAccounts = new Set(scopedJobs.filter(({ status, scope }) =>
+    status === 'running' && scope !== 'manual_url' && scope !== 'retry_downloads').map(({ account_id }) => account_id)).size
+  const currentJob = scopedJobs.find((job) => job.status === 'running') ?? scopedJobs[0]
+  function listJobForAccount(accountId: number) {
+    return runningJobs.find(({ account_id, scope }) => account_id === accountId && scope !== 'manual_url' && scope !== 'retry_downloads')
+  }
+  return { accounts, allAccounts, nonArchivedAccounts, archivedAccounts, activeAccounts, accountMap, hasMultipleAccounts,
+    selectedAccountId, selectedAccount, isUnknownAccount, showAccountContext, runningJobs, runningSyncAccounts, listJobForAccount, currentJob,
+    stats, settings, collections, downloadCount, activeImportStatus, stream, importUploading, setImportUploading,
+    notice, notify, updateJob, updateAccount, probeAccount, probePendingIds, probeUntilById }
 }
 
 type Vault = ReturnType<typeof useVaultData> & { auth: AuthView; version?: string; logout: () => Promise<void> }

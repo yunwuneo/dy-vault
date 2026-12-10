@@ -9,6 +9,7 @@ from app.api.v1 import (
     imports,
     jobs,
     media,
+    notifications,
     settings,
     system,
     works,
@@ -21,5 +22,7 @@ router = APIRouter(
         "default": {"model": ErrorEnvelope, "description": "API error"},
     },
 )
-for module in (system, auth, accounts, works, collections, media, jobs, events, settings, imports):
+for module in (
+    system, auth, accounts, works, collections, media, jobs, events, settings, imports, notifications,
+):
     router.include_router(module.router)

@@ -270,8 +270,9 @@
 
 .settings-group > legend { padding-inline: 4px; }
 
-.dialog.drawer.cookie-drawer {
+.dialog.drawer:is(.cookie-drawer, .notification-drawer) {
   --drawer-offset: 100%;
+  --drawer-header-height: 53px;
   inset: 0 0 0 auto;
   width: min(520px, 94vw);
   max-height: 100dvh;
@@ -281,10 +282,12 @@
   border-radius: 0;
 }
 
-.cookie-drawer .dialog-header {
+:is(.cookie-drawer, .notification-drawer) .dialog-header {
   position: sticky;
   z-index: var(--z-sticky);
   top: 0;
+  height: var(--drawer-header-height);
+  min-height: var(--drawer-header-height);
   background: var(--bg-surface-elevated);
 }
 
@@ -327,10 +330,62 @@
   .event-row > :first-child { flex-basis: min(190px, 100%); }
   .shortcut-hint { display: none; }
   .ingest-steps > li { font-size: 11px; }
-  .cookie-drawer .dialog-body { padding-inline: 12px; }
+  :is(.cookie-drawer, .notification-drawer) .dialog-body { padding-inline: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dialog.ingest-dialog[open], .dialog.drawer.cookie-drawer[open], .pulse { animation: none; }
+  .dialog.ingest-dialog[open], .dialog.drawer:is(.cookie-drawer, .notification-drawer)[open], .pulse { animation: none; }
   .mode-choice, .file-drop { transition: none; }
+}
+
+.account-card, .notification-card {
+  min-width: 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+.account-card { scroll-margin-top: calc(var(--topbar-height) + 16px); }
+.account-card-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; padding: 7px 10px; }
+.account-card-toggle.button { min-width: 0; justify-content: flex-start; padding: 4px; }
+.account-card-toggle .account-identity { white-space: normal; }
+.account-card-toggle .chevron-open { transform: rotate(180deg); }
+.account-card-body { padding: 12px; border-top: 1px solid var(--border-subtle); }
+.account-card-body[hidden] { display: none; }
+.account-card-feedback { padding: 0 12px 10px; }
+.account-card.archived-account { padding: 10px 12px; border: 1px dashed var(--neutral-border); background: var(--neutral-bg); color: var(--neutral-text); }
+.account-card.account-highlight { outline: 2px solid var(--accent); outline-offset: 2px; }
+.account-policy { padding-top: 14px; border-top: 1px solid var(--border-subtle); }
+.target-account-banner {
+  position: sticky;
+  top: var(--drawer-header-height);
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-subtle);
+  color: var(--text-primary);
+}
+.target-account-banner .account-identity { font-weight: 600; }
+
+.notification-card { padding: 12px; }
+.facts.notification-facts { grid-template-columns: repeat(auto-fit, minmax(min(115px, 100%), 1fr)); }
+.notification-types { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; }
+.notification-types .button { flex-direction: column; gap: 3px; padding: 5px 3px; font-size: 11px; min-height: 46px; }
+.notification-types .button.selected { border-color: var(--accent-border); background: var(--accent-soft); }
+.secret-input { display: flex; align-items: center; gap: 4px; }
+.secret-input > input { width: 100%; min-width: 0; }
+.secret-input > .button { flex: none; }
+.retry-meta { max-width: 100%; min-width: 0; }
+.retry-meta > small { line-height: 1.25; }
+
+@media (max-width: 767px) {
+  .account-card-header > .row { padding-inline-start: 4px; }
+}
+
+@media (max-width: 480px) {
+  .notification-types { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

@@ -1,5 +1,5 @@
 import type {
-  AccountPatch, AccountView, ApiKeyView, AuthorAggregate, AuthMode, AuthView, CollectionView, CredentialsInput,
+  AccountCreate, AccountPatch, AccountView, ApiKeyView, AuthorAggregate, AuthMode, AuthView, CollectionView, CredentialsInput,
   DownloadQuery, DownloadView, EventQuery, EventView, Health, IngestView, IssuedKey, JobInput, JobQuery, JobView,
   Json, Page, PageParams, RawVariant, RuntimeSettings, Stats, WorkDetail, WorksPage, WorksQuery,
 } from './types'
@@ -46,12 +46,12 @@ function responseError(endpoint: string, status: number, envelope: ErrorEnvelope
     envelope?.error?.message ?? `请求失败（HTTP ${status}）`, envelope?.error?.details)
 }
 
-export async function request<T>(endpoint: string, signal?: AbortSignal, method = 'GET', body?: object, raw = false): Promise<T> {
+export async function request<T>(endpoint: string, signal?: AbortSignal, method = 'GET', body?: object | string, raw = false): Promise<T> {
   const response = await fetch(base + endpoint, {
     method, signal, credentials: 'same-origin', cache: 'no-store',
     ...(body === undefined ? {} : {
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: typeof body === 'string' ? body : JSON.stringify(body),
     }),
   })
   if (!response.ok) {
@@ -103,19 +103,20 @@ export const api = {
   login: (password: string, signal?: AbortSignal) => request<AuthView>('/auth/login', signal, 'POST', { password }),
   logout: () => request<void>('/auth/logout', undefined, 'POST'),
   health: (signal?: AbortSignal) => request<Health>('/system/health', signal),
-  stats: (signal?: AbortSignal) => request<Stats>('/system/stats', signal),
-  accounts: (signal?: AbortSignal) => request<AccountView[]>('/accounts', signal),
-  createAccount: () => request<AccountView>('/accounts', undefined, 'POST', { label: '主账号', adapter_name: 'f2' }),
+  stats: (account_id?: number, signal?: AbortSignal) => request<Stats>(path('/system/stats', { account_id }), signal),
+  accounts: (signal?: AbortSignal) => request<AccountView[]>('/accounts?include_archived=true', signal),
+  createAccount: (data: AccountCreate) => request<AccountView>('/accounts', undefined, 'POST', data),
+  deleteAccount: (id: number) => request<void>(`/accounts/${id}`, undefined, 'DELETE'),
   patchAccount: (id: number, data: AccountPatch) => request<AccountView>(`/accounts/${id}`, undefined, 'PATCH', data),
   credentials: (id: number, data: CredentialsInput, signal?: AbortSignal) => request<AccountView>(`/accounts/${id}/credentials`, signal, 'PUT', data),
-  accountAction: (id: number, action: 'check-session' | 'pause' | 'resume') => request<AccountView>(`/accounts/${id}/${action}`, undefined, 'POST'),
+  accountAction: (id: number, action: 'check-session' | 'pause' | 'resume' | 'archive' | 'unarchive') => request<AccountView>(`/accounts/${id}/${action}`, undefined, 'POST'),
   settings: (signal?: AbortSignal) => request<RuntimeSettings>('/settings', signal),
   patchSettings: (data: Partial<RuntimeSettings>) => request<RuntimeSettings>('/settings', undefined, 'PATCH', data),
   works: (params: WorksQuery, signal?: AbortSignal) => request<WorksPage>(path('/works', params), signal),
   work: (id: number, signal?: AbortSignal) => request<WorkDetail>(`/works/${id}`, signal),
   raw: (id: number, variant: RawVariant, signal?: AbortSignal) => request<string>(path(`/works/${id}/raw`, { variant }), signal, 'GET', undefined, true),
-  authors: (params: PageParams & { q?: string }, signal?: AbortSignal) => request<Page<AuthorAggregate>>(path('/authors', params), signal),
-  collections: (signal?: AbortSignal) => request<CollectionView[]>('/collections', signal),
+  authors: (params: PageParams & { q?: string; account_id?: number; include_removed_relations?: boolean }, signal?: AbortSignal) => request<Page<AuthorAggregate>>(path('/authors', params), signal),
+  collections: (account_id?: number, signal?: AbortSignal) => request<CollectionView[]>(path('/collections', { account_id }), signal),
   collection: (id: number, signal?: AbortSignal) => request<CollectionView>(`/collections/${id}`, signal),
   ingest: (account_id: number, input_text: string) => request<IngestView>('/works/ingest', undefined, 'POST', { account_id, input_text }),
   retryWork: (id: number, account_id?: number) => request<JobView>(`/works/${id}/retry`, undefined, 'POST', { account_id }),
@@ -127,7 +128,7 @@ export const api = {
   retryFailed: (account_id: number) => request<JobView>('/downloads/retry-failed', undefined, 'POST', { account_id }),
   events: (params: EventQuery, signal?: AbortSignal) => request<Page<EventView>>(path('/events', params), signal),
   ack: (id: number) => request<EventView>(`/events/${id}/ack`, undefined, 'POST'),
-  ackAll: () => request<{ acknowledged_count: number }>('/events/ack-all', undefined, 'POST'),
+  ackAll: (account_id?: number) => request<{ acknowledged_count: number }>('/events/ack-all', undefined, 'POST', { account_id }),
   keys: (signal?: AbortSignal) => request<ApiKeyView[]>('/auth/api-keys', signal),
   createKey: (name: string, signal?: AbortSignal) => request<IssuedKey>('/auth/api-keys', signal, 'POST', { name }),
   revokeKey: (id: number) => request<void>(`/auth/api-keys/${id}`, undefined, 'DELETE'),

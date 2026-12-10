@@ -2,10 +2,11 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.db.models import ACCOUNT_AUTH_STATUSES, DOWNLOAD_STATUSES, EVENT_CATEGORIES, EVENT_LEVELS
+from app.services.download_retry import RetryState
+
 type AuthMode = Literal["local", "password"]
-type AccountStatus = Literal[
-    "active", "unconfigured", "session_expired", "verification_required", "paused_manual", "error"
-]
+type AccountStatus = Literal[*ACCOUNT_AUTH_STATUSES]
 type Source = Literal["like", "bookmark", "manual_url", "local_import"]
 type WorkType = Literal["video", "image_album", "live_album", "unknown"]
 type Availability = Literal[
@@ -44,9 +45,9 @@ type JobStatus = Literal[
     "failed",
     "canceled",
 ]
-type DownloadStatus = Literal["queued", "running", "succeeded", "failed", "url_expired", "canceled"]
-type EventLevel = Literal["info", "warning", "error"]
-type EventCategory = Literal["auth", "verification", "sync", "download", "availability", "system", "import"]
+type DownloadStatus = Literal[*DOWNLOAD_STATUSES]
+type EventLevel = Literal[*EVENT_LEVELS]
+type EventCategory = Literal[*EVENT_CATEGORIES]
 type RecordId = Annotated[int, Field(ge=1, lt=2**63)]
 
 
@@ -86,6 +87,11 @@ class CredentialsMeta(BaseModel):
 
 
 class AccountView(RowModel):
+    archived_at: str | None = None
+    is_archived: bool = False
+    works_count: int = 0
+    collections_count: int = 0
+    can_delete: bool = False
     id: int
     platform: str
     label: str
@@ -109,6 +115,9 @@ class AccountView(RowModel):
 
 
 class JobView(RowModel):
+    account_label: str = ""
+    account_nickname: str | None = None
+    account_archived_at: str | None = None
     id: int
     account_id: int
     scope: JobScope
@@ -132,6 +141,13 @@ class JobView(RowModel):
 
 
 class DownloadView(RowModel):
+    account_id: int | None = None
+    error_code: str | None = None
+    retry_scheduled: bool = False
+    retry_state: RetryState = "none"
+    account_label: str | None = None
+    account_nickname: str | None = None
+    account_archived_at: str | None = None
     id: int
     job_id: int | None
     work_id: int
@@ -154,6 +170,9 @@ class DownloadView(RowModel):
 
 
 class EventView(RowModel):
+    account_label: str | None = None
+    account_nickname: str | None = None
+    account_archived_at: str | None = None
     id: int
     account_id: int | None
     job_id: int | None
@@ -167,7 +186,17 @@ class EventView(RowModel):
     created_at: str
 
 
+class WorkAccountSummary(BaseModel):
+    id: int
+    label: str
+    nickname: str | None
+    archived_at: str | None
+    sources: list[Literal["like", "bookmark", "collection", "manual_url"]]
+    has_present_relation: bool
+
+
 class WorkSummary(RowModel):
+    accounts: list[WorkAccountSummary] = Field(default_factory=list)
     id: int
     platform: str
     aweme_id: str
@@ -220,12 +249,18 @@ class RelatedWork(RowModel):
 
 
 class WorkRelationView(RelatedWork):
+    account_label: str | None = None
+    account_nickname: str | None = None
+    account_archived_at: str | None = None
     account_id: int | None
     source_type: Source
     source_input_url: str | None
 
 
 class MembershipView(RelatedWork):
+    account_label: str | None = None
+    account_nickname: str | None = None
+    account_archived_at: str | None = None
     collection_id: int
     account_id: int
     remote_id: str
@@ -234,6 +269,12 @@ class MembershipView(RelatedWork):
 
 
 class AssetView(RowModel):
+    error_code: str | None = None
+    attempt_count: int | None = None
+    max_attempts: int | None = None
+    next_retry_at: str | None = None
+    retry_scheduled: bool = False
+    retry_state: RetryState = "none"
     id: int
     role: AssetRole
     sort_order: int
@@ -312,6 +353,9 @@ class WorksPage(BaseModel):
 
 
 class CollectionView(RowModel):
+    account_label: str = ""
+    account_nickname: str | None = None
+    account_archived_at: str | None = None
     id: int
     account_id: int
     remote_id: str

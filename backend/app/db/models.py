@@ -2,8 +2,26 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import REAL, CheckConstraint, ForeignKey, Index, Text, UniqueConstraint, text
+from sqlalchemy import (
+    REAL,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Text,
+    UniqueConstraint,
+    column,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+ACCOUNT_AUTH_STATUSES = (
+    "active", "unconfigured", "session_expired", "verification_required", "paused_manual", "error",
+)
+DOWNLOAD_STATUSES = ("queued", "running", "succeeded", "failed", "url_expired", "canceled")
+EVENT_LEVELS = ("info", "warning", "error")
+EVENT_CATEGORIES = ("auth", "verification", "sync", "download", "availability", "system", "import")
+NOTIFICATION_CHANNEL_TYPES = ("webhook", "bark", "telegram", "feishu", "wecom")
+NOTIFICATION_LAST_STATUSES = ("succeeded", "failed")
 
 WORK_TYPES = ("video", "image_album", "live_album", "unknown")
 AVAILABILITIES = (
@@ -30,6 +48,8 @@ ASSET_ROLES = (
 ASSET_STATUSES = ("pending", "downloading", "ready", "failed", "unavailable")
 LIST_SCOPES = ("all", "like", "bookmark", "collections", "single_collection")
 ACTIVE_JOBS_SQL = "status IN ('queued', 'running')"
+ACTIVE_AUTO_RETRY_SQL = f"{ACTIVE_JOBS_SQL} AND scope = 'retry_downloads' AND trigger = 'scheduled'"
+RETRY_DUE_SQL = "status IN ('failed', 'url_expired') AND next_retry_at IS NOT NULL"
 ACTIVE_LIST_JOBS_SQL = f"{ACTIVE_JOBS_SQL} AND scope IN {LIST_SCOPES!r}"
 
 
@@ -70,17 +90,8 @@ class Account(RowId, Base):
             unique=True,
             sqlite_where=text("sec_uid IS NOT NULL"),
         ),
-        choices(
-            "auth_status",
-            (
-                "active",
-                "unconfigured",
-                "session_expired",
-                "verification_required",
-                "paused_manual",
-                "error",
-            ),
-        ),
+        choices("auth_status", ACCOUNT_AUTH_STATUSES),
+        Index("idx_accounts_archived_at", "archived_at", "id"),
         {"sqlite_autoincrement": True},
     )
 
@@ -96,6 +107,7 @@ class Account(RowId, Base):
     auth_status: Mapped[str] = mapped_column(server_default="unconfigured")
     auth_status_reason: Mapped[str | None]
     last_health_check_at: Mapped[str | None]
+    archived_at: Mapped[str | None]
     cooldown_until: Mapped[str | None]
     sync_enabled: Mapped[int] = mapped_column(server_default="1")
     sync_scopes_json: Mapped[str] = mapped_column(
@@ -111,14 +123,14 @@ class Work(RowId, Base):
     __tablename__ = "works"
     __table_args__ = (
         UniqueConstraint("platform", "aweme_id"),
-        Index("idx_works_published_at", text("published_at DESC"), text("id DESC")),
-        Index("idx_works_first_seen_at", text("first_seen_at DESC"), text("id DESC")),
-        Index("idx_works_availability", "availability", text("first_seen_at DESC")),
-        Index("idx_works_archive_status", "archive_status", text("updated_at DESC")),
-        Index("idx_works_work_type", "work_type", text("first_seen_at DESC")),
+        Index("idx_works_published_at", column("published_at").desc(), column("id").desc()),
+        Index("idx_works_first_seen_at", column("first_seen_at").desc(), column("id").desc()),
+        Index("idx_works_availability", "availability", column("first_seen_at").desc()),
+        Index("idx_works_archive_status", "archive_status", column("updated_at").desc()),
+        Index("idx_works_work_type", "work_type", column("first_seen_at").desc()),
         Index("idx_works_author_sec_uid", "author_sec_uid"),
-        Index("idx_works_disappeared_at", text("disappeared_at DESC"), text("id DESC")),
-        Index("idx_works_total_size_bytes", text("total_size_bytes DESC"), text("id DESC")),
+        Index("idx_works_disappeared_at", column("disappeared_at").desc(), column("id").desc()),
+        Index("idx_works_total_size_bytes", column("total_size_bytes").desc(), column("id").desc()),
         choices("work_type", WORK_TYPES),
         CheckConstraint("has_import_source IN (0, 1)", name="ck_works_has_import_source"),
         choices("availability", AVAILABILITIES),
@@ -198,7 +210,7 @@ class WorkRelation(RowId, SourceObservation, Base):
         ),
         Index(
             "idx_work_relations_local_feed", "source_type", "state",
-            text("first_seen_at DESC"), text("work_id DESC"),
+            column("first_seen_at").desc(), column("work_id").desc(),
             sqlite_where=text("account_id IS NULL"),
         ),
         CheckConstraint(
@@ -211,17 +223,18 @@ class WorkRelation(RowId, SourceObservation, Base):
             "account_id",
             "source_type",
             "state",
-            text("first_seen_at DESC"),
-            text("work_id DESC"),
+            column("first_seen_at").desc(),
+            column("work_id").desc(),
         ),
         Index(
             "idx_work_relations_order",
             "account_id",
             "source_type",
             "state",
-            text("sort_position ASC"),
-            text("work_id DESC"),
+            column("sort_position").asc(),
+            column("work_id").desc(),
         ),
+        Index("idx_work_relations_work", "work_id", "account_id", "source_type", "state"),
         choices("source_type", SOURCE_TYPES),
         choices("state", RELATION_STATES),
         {"sqlite_autoincrement": True},
@@ -260,9 +273,10 @@ class CollectionItem(RowId, SourceObservation, Base):
             "idx_collection_items_list",
             "collection_id",
             "state",
-            text("sort_position ASC"),
-            text("first_seen_at DESC"),
+            column("sort_position").asc(),
+            column("first_seen_at").desc(),
         ),
+        Index("idx_collection_items_work", "work_id", "collection_id", "state"),
         choices("state", RELATION_STATES),
         {"sqlite_autoincrement": True},
     )
@@ -320,7 +334,7 @@ class MediaAsset(RowId, Base):
 class WorkSnapshot(RowId, Base):
     __tablename__ = "work_snapshots"
     __table_args__ = (
-        Index("idx_work_snapshots_work_captured", "work_id", text("captured_at DESC")),
+        Index("idx_work_snapshots_work_captured", "work_id", column("captured_at").desc()),
         choices("reason", ("initial", "metadata_changed", "availability_changed", "tombstone")),
         choices("availability", AVAILABILITIES),
         {"sqlite_autoincrement": True},
@@ -352,13 +366,18 @@ class SyncCursor(RowId, Base):
 class SyncJob(RowId, Base):
     __tablename__ = "sync_jobs"
     __table_args__ = (
-        Index("idx_sync_jobs_account_created", "account_id", text("created_at DESC")),
+        Index("idx_sync_jobs_account_created", "account_id", column("created_at").desc()),
         Index("idx_sync_jobs_status", "status"),
         Index(
             "uq_sync_jobs_active_list_account",
             "account_id",
             unique=True,
             sqlite_where=text(ACTIVE_LIST_JOBS_SQL),
+        ),
+        Index("idx_sync_jobs_account_id", "account_id", column("id").desc()),
+        Index(
+            "uq_sync_jobs_active_auto_retry", "account_id", unique=True,
+            sqlite_where=text(ACTIVE_AUTO_RETRY_SQL),
         ),
         choices("scope", (*LIST_SCOPES, "manual_url", "retry_downloads")),
         choices("mode", ("incremental", "deep", "single")),
@@ -410,10 +429,25 @@ class DownloadTask(RowId, Base):
             unique=True,
             sqlite_where=text(ACTIVE_JOBS_SQL),
         ),
-        choices("status", ("queued", "running", "succeeded", "failed", "url_expired", "canceled")),
+        Index(
+            "idx_download_tasks_account_id", "account_id", column("id").desc(),
+            sqlite_where=text("account_id IS NOT NULL"),
+        ),
+        Index(
+            "idx_download_tasks_job_id", "job_id", "status", "id",
+            sqlite_where=text("job_id IS NOT NULL"),
+        ),
+        Index("idx_download_tasks_retry_due", "next_retry_at", "id", sqlite_where=text(RETRY_DUE_SQL)),
+        Index(
+            "uq_download_tasks_scheduled_asset", "asset_id", unique=True,
+            sqlite_where=text("next_retry_at IS NOT NULL"),
+        ),
+        choices("status", DOWNLOAD_STATUSES),
         {"sqlite_autoincrement": True},
     )
 
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("accounts.id", ondelete="SET NULL"))
+    error_code: Mapped[str | None]
     job_id: Mapped[int | None] = mapped_column(ForeignKey("sync_jobs.id", ondelete="SET NULL"))
     work_id: Mapped[int] = mapped_column(ForeignKey("works.id", ondelete="RESTRICT"))
     asset_id: Mapped[int] = mapped_column(ForeignKey("media_assets.id", ondelete="RESTRICT"))
@@ -433,15 +467,25 @@ class DownloadTask(RowId, Base):
 class SystemEvent(RowId, Base):
     __tablename__ = "system_events"
     __table_args__ = (
-        Index("idx_system_events_created", text("created_at DESC"), text("id DESC")),
+        Index("idx_system_events_created", column("created_at").desc(), column("id").desc()),
         Index(
             "idx_system_events_unacknowledged",
-            text("created_at DESC"),
-            text("id DESC"),
+            column("created_at").desc(),
+            column("id").desc(),
             sqlite_where=text("acknowledged_at IS NULL AND level IN ('warning', 'error')"),
         ),
-        choices("level", ("info", "warning", "error")),
-        choices("category", ("auth", "verification", "sync", "download", "availability", "system", "import")),
+        Index(
+            "idx_system_events_account_id", "account_id", column("id").desc(),
+            sqlite_where=text("account_id IS NOT NULL"),
+        ),
+        Index(
+            "idx_system_events_account_unack", "account_id", column("id").desc(),
+            sqlite_where=text(
+                "acknowledged_at IS NULL AND level IN ('warning', 'error') AND account_id IS NOT NULL"
+            ),
+        ),
+        choices("level", EVENT_LEVELS),
+        choices("category", EVENT_CATEGORIES),
         {"sqlite_autoincrement": True},
     )
 
@@ -455,6 +499,47 @@ class SystemEvent(RowId, Base):
     detail_json: Mapped[str | None]
     acknowledged_at: Mapped[str | None]
     created_at: Mapped[str] = mapped_column(default=utc_now)
+
+
+class NotificationChannel(RowId, Base):
+    __tablename__ = "notification_channels"
+    __table_args__ = (
+        choices("channel_type", NOTIFICATION_CHANNEL_TYPES),
+        CheckConstraint("enabled IN (0, 1)", name="ck_notification_enabled"),
+        CheckConstraint("enabled = 0 OR config_enc IS NOT NULL", name="ck_notification_config"),
+        CheckConstraint("cooldown_seconds BETWEEN 0 AND 86400", name="ck_notification_cooldown"),
+        CheckConstraint(
+            f"last_status IS NULL OR last_status IN {NOTIFICATION_LAST_STATUSES!r}",
+            name="ck_notification_status",
+        ),
+        CheckConstraint("consecutive_failures >= 0", name="ck_notification_failures"),
+        Index("idx_notification_channels_enabled", "enabled", "id"),
+        Index(
+            "idx_notification_channels_account", "account_id",
+            sqlite_where=text("account_id IS NOT NULL"),
+        ),
+        {"sqlite_autoincrement": True},
+    )
+
+    name: Mapped[str]
+    channel_type: Mapped[str]
+    enabled: Mapped[int] = mapped_column(server_default="1")
+    config_enc: Mapped[str | None]
+    config_meta_json: Mapped[str] = mapped_column(server_default="{}")
+    levels_json: Mapped[str] = mapped_column(server_default='["warning","error"]')
+    categories_json: Mapped[str] = mapped_column(
+        server_default='["auth","verification","sync","download"]'
+    )
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    cooldown_seconds: Mapped[int] = mapped_column(server_default="300")
+    last_attempt_at: Mapped[str | None]
+    last_sent_at: Mapped[str | None]
+    last_status: Mapped[str | None]
+    last_error_code: Mapped[str | None]
+    last_error: Mapped[str | None]
+    consecutive_failures: Mapped[int] = mapped_column(server_default="0")
+    created_at: Mapped[str] = mapped_column(default=utc_now)
+    updated_at: Mapped[str] = mapped_column(default=utc_now)
 
 
 class AppSetting(Base):
@@ -530,7 +615,7 @@ class ImportBatch(RowId, Base):
         ),
         CheckConstraint("preview_truncated IN (0, 1)", name="ck_import_batches_truncated"),
         CheckConstraint("recursive IN (0, 1)", name="ck_import_batches_recursive"),
-        Index("idx_import_batches_status_created", "status", text("created_at DESC")),
+        Index("idx_import_batches_status_created", "status", column("created_at").desc()),
         Index("idx_import_batches_expires", "expires_at", sqlite_where=text("expires_at IS NOT NULL")),
         Index("uq_import_batches_active_scan", text("(1)"), unique=True,
               sqlite_where=text("status = 'scanning'")),

@@ -1,15 +1,18 @@
 import { FileUp, LockKeyhole } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
+import { Link } from 'react-router-dom'
 import { api, ApiError } from '../../api/client'
 import type { AccountView, CookieFormat, CredentialsInput } from '../../api/types'
 import { useAction } from '../../hooks/useAction'
+import { accountSettingsLink } from '../../utils/accounts'
 import { accountLabels, enumCookieFormats, errorText } from '../../utils/labels'
+import { AccountBadge } from '../AccountBadge'
 import { Dialog } from '../ui'
 
 const limit = 512 * 1024
 
-function CookieError({ error }: { error: unknown }) {
+function CookieError({ error, close }: { error: unknown; close: () => void }) {
   if (!error) return null
   if (!(error instanceof ApiError)) {
     return <p className="notice tone-danger" role="alert">凭据提交失败，请稍后重试。</p>
@@ -19,16 +22,19 @@ function CookieError({ error }: { error: unknown }) {
   const format = typeof meta?.format === 'string' && Object.hasOwn(enumCookieFormats, meta.format) ? meta.format : undefined
   const line = typeof meta?.line_number === 'number' && Number.isSafeInteger(meta.line_number) && meta.line_number > 0 ? meta.line_number : undefined
   const code = /^[A-Z][A-Z0-9_]{0,80}$/.test(error.code) ? error.code : 'HTTP_ERROR'
+  const existingId = error.status === 409 && code === 'CONFLICT_ACCOUNT_DUPLICATE' ? meta?.existing_account_id : undefined
   const message = error.status === 413 ? '请求体超过 512 KiB。' : code === 'VALIDATION_ERROR'
     ? '无法解析 Cookie 或可选字段无效，请核对格式后重新导入。'
     : errorText(code, '凭据提交失败，请检查账号状态或稍后重试。')
   return <div className="notice tone-danger" role="alert">
     <span>{message}{format && ` · ${enumCookieFormats[format as CookieFormat]}`}{line && ` · 第 ${line} 行`}</span><code>{code}</code>
+    {typeof existingId === 'number' && Number.isSafeInteger(existingId) && existingId > 0 &&
+      <Link className="button small" to={accountSettingsLink(existingId)} onClick={close}>查看已有账号</Link>}
   </div>
 }
 
-export function CookieImportDrawer({ accountId, close, onSaved }: {
-  accountId: number; close: () => void; onSaved: (account: AccountView) => void
+export function CookieImportDrawer({ account, close, onSaved }: {
+  account: AccountView; close: () => void; onSaved: (account: AccountView) => void
 }) {
   const [raw, setRaw] = useState('')
   const [format, setFormat] = useState<CookieFormat>('auto')
@@ -53,6 +59,7 @@ export function CookieImportDrawer({ accountId, close, onSaved }: {
     setRaw('')
     setFileError('')
   }
+  function dismiss() { clear(); close() }
   async function read(file?: File) {
     if (!file || action.pending) return
     const id = ++selection.current
@@ -76,7 +83,7 @@ export function CookieImportDrawer({ accountId, close, onSaved }: {
     void action.run(async () => {
       const controller = new AbortController()
       request.current = controller
-      const saving = api.credentials(accountId, payload, controller.signal)
+      const saving = api.credentials(account.id, payload, controller.signal)
       clear()
       setAgent('')
       setSecUid('')
@@ -89,8 +96,9 @@ export function CookieImportDrawer({ accountId, close, onSaved }: {
     })
   }
 
-  return <Dialog title="导入抖音 Cookie" className="drawer cookie-drawer" onClose={() => { clear(); close() }} dismissible={!action.pending}>
+  return <Dialog title="导入抖音 Cookie" className="drawer cookie-drawer" onClose={dismiss} dismissible={!action.pending}>
     <form className="dialog-body stack" autoComplete="off" onSubmit={(event) => { event.preventDefault(); submit() }}>
+      <div className="target-account-banner"><span>正在为此账号导入</span><AccountBadge account={account} size="md" label /></div>
       <div className="notice tone-ok"><LockKeyhole size={18} /><span>Cookie 在服务端以 AES-256-GCM 加密保存。提交后清空输入，保存的 Cookie 永不回显。</span></div>
       <label className="field">Cookie 格式<select value={format} disabled={action.pending} onChange={(event) => setFormat(event.target.value as CookieFormat)}>
         {Object.entries(enumCookieFormats).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
@@ -124,9 +132,9 @@ export function CookieImportDrawer({ accountId, close, onSaved }: {
       <label className="checkbox"><input type="checkbox" checked={verify} disabled={action.pending}
         onChange={(event) => setVerify(event.target.checked)} />保存后立即探测登录态（推荐）</label>
       <small className="muted">{verify ? '探测通过后可开始同步。' : `账号会保留在「${accountLabels.paused_manual}」，可稍后验证并恢复。`}</small>
-      <CookieError error={action.error} />
+      <CookieError error={action.error} close={dismiss} />
       <div className="actions">
-        <button className="button" type="button" disabled={action.pending} onClick={() => { clear(); close() }}>关闭</button>
+        <button className="button" type="button" disabled={action.pending} onClick={dismiss}>关闭</button>
         <button className="button primary" type="submit" disabled={action.pending || !raw.trim() || exceedsLimit}>
           {action.pending ? '正在保存…' : verify ? '保存并探测' : '加密保存'}</button>
       </div>

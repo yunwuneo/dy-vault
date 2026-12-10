@@ -5,7 +5,7 @@ from typing import Any
 from urllib.parse import unquote
 
 _MASK = "[REDACTED]"
-_HEADERS = {"cookie", "set-cookie", "authorization", "x-api-key"}
+_HEADERS = {"cookie", "set-cookie", "authorization", "x-api-key", "x-dy-vault-signature"}
 _FIELDS = {
     "sessionid",
     "sessionid_ss",
@@ -34,6 +34,13 @@ _FIELDS = {
     "admin_password_hash",
     "secret_key",
     "credentials_enc",
+    "signing_secret",
+    "bot_token",
+    "device_key",
+    "bark_key",
+    "webhook_key",
+    "webhook_url",
+    "config_enc",
     "dy_vault_session",
 }
 _SENSITIVE = _HEADERS | _FIELDS
@@ -77,6 +84,12 @@ _QUERY_PAIR = re.compile(
     rf"(?P<key>[?&][^=?&#\s]+=)(?P<value>{_QUOTED_VALUE}|{_UNQUOTED_VALUE})"
 )
 _BEARER = re.compile(r"(?P<prefix>\bBearer[ \t\r\n]+)\S+", re.IGNORECASE)
+_QUERY_SECRETS = _SENSITIVE | {"key", "secret", "sign"}
+_NOTIFICATION_URL_SECRETS = (
+    re.compile(r"(/bot)[0-9]{5,20}(?::|%3a)[A-Za-z0-9_-]+", re.IGNORECASE),
+    re.compile(r"""(/open-apis/bot/v2/hook/)[^/?#\s"']+""", re.IGNORECASE),
+    re.compile(r"""(https?://api\.day\.app/)(?!push(?:/|\?|#|$))[^/?#\s"']+""", re.IGNORECASE),
+)
 _API_TOKEN = re.compile(r"dyv_[A-Za-z0-9_-]+")
 
 
@@ -86,7 +99,7 @@ def _mask_quoted(match: re.Match[str]) -> str:
 
 
 def _mask_query(match: re.Match[str]) -> str:
-    if unquote(match["key"][1:-1]).lower() in _SENSITIVE:
+    if unquote(match["key"][1:-1]).lower() in _QUERY_SECRETS:
         if match["value"][0] in "\"'":
             return _mask_quoted(match)
         return match["key"] + _MASK
@@ -141,6 +154,8 @@ def redact_text(value: str) -> str:
     value = _UNQUOTED_FIELD.sub(lambda match: match["key"] + _MASK, value)
     value = _QUERY_PAIR.sub(_mask_query, value)
     value = _ASSIGNMENT.sub(lambda match: match["key"] + _MASK, value)
+    for pattern in _NOTIFICATION_URL_SECRETS:
+        value = pattern.sub(lambda match: match[1] + _MASK, value)
     return _API_TOKEN.sub(_MASK, value)
 
 
@@ -179,12 +194,22 @@ def redact_mapping(value: Any) -> Any:
 
 class RedactingFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        try:
-            message = record.getMessage()
-        except (TypeError, ValueError):
-            message = "Could not format log message"
-        record.msg = redact_text(message)
-        record.args = ()
+        if (
+            record.name == "uvicorn.access"
+            and isinstance(record.args, tuple)
+            and len(record.args) == 5
+        ):
+            record.msg = redact_text(str(record.msg))
+            record.args = tuple(
+                redact_text(item) if isinstance(item, str) else item for item in record.args
+            )
+        else:
+            try:
+                message = record.getMessage()
+            except (TypeError, ValueError):
+                message = "Could not format log message"
+            record.msg = redact_text(message)
+            record.args = ()
         if record.exc_info and not record.exc_text:
             record.exc_text = logging.Formatter().formatException(record.exc_info)
         if record.exc_text:

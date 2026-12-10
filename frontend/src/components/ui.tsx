@@ -39,9 +39,11 @@ export function EmptyState({ title, children, action }: { title: string; childre
   </div>
 }
 
-export function ErrorNotice({ error, retry, children }: { error: unknown; retry?: () => void; children?: ReactNode }) {
+export function ErrorNotice({ error, retry, children, formatError = errorText }: {
+  error: unknown; retry?: () => void; children?: ReactNode; formatError?: (code: string, fallback: string) => string
+}) {
   if (!error) return null
-  const message = error instanceof ApiError ? errorText(error.code, error.message) : '无法连接服务，请稍后重试。'
+  const message = error instanceof ApiError ? formatError(error.code, error.message) : '无法连接服务，请稍后重试。'
   return <div className="notice tone-danger" role="alert">
     <div>{message}{error instanceof ApiError && <small className="mono error-code">{error.code}</small>}</div>
     {children}{retry && <button type="button" className="button small" onClick={retry}>重试</button>}
@@ -156,13 +158,13 @@ export function Pagination({ page, pageSize, total, onPage, onSize, sizes = [24,
   return <nav className="pagination" aria-label="分页">
     <span>共 {formatNumber(total)} 条 · 第 {formatNumber(Math.min((page - 1) * pageSize + 1, total))}–{formatNumber(Math.min(page * pageSize, total))} 条</span>
     <div className="row">
-      <button className="button small" onClick={() => onPage(page - 1)} disabled={page <= 1} aria-label="上一页"><ArrowLeft size={14} /></button>
+      <button type="button" className="button small" onClick={() => onPage(page - 1)} disabled={page <= 1} aria-label="上一页"><ArrowLeft size={14} /></button>
       {pages.map((value, index) => <span className="row" key={value}>
         {index > 0 && value - (pages[index - 1] ?? value) > 1 && <span>…</span>}
-        <button className={`button small ${value === page ? 'selected' : ''}`} aria-current={value === page ? 'page' : undefined}
+        <button type="button" className={`button small ${value === page ? 'selected' : ''}`} aria-current={value === page ? 'page' : undefined}
           onClick={() => onPage(value)}>{value}</button>
       </span>)}
-      <button className="button small" onClick={() => onPage(page + 1)} disabled={page >= last} aria-label="下一页"><ArrowRight size={14} /></button>
+      <button type="button" className="button small" onClick={() => onPage(page + 1)} disabled={page >= last} aria-label="下一页"><ArrowRight size={14} /></button>
     </div>
     {onSize && <select aria-label="每页数量" value={pageSize} onChange={(e) => onSize(Number(e.target.value))}>
       {[...new Set([...sizes, pageSize])].sort((a, b) => a - b).map((size) => <option key={size} value={size}>每页 {size} 条</option>)}

@@ -3,21 +3,34 @@ import errno
 import hashlib
 import json
 import os
-from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
-from dataclasses import asdict
+import random
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Iterable
+from contextlib import asynccontextmanager, suppress
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urljoin
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.api.errors import AppError
-from app.db.models import DownloadTask, MediaAsset, Work, utc_now
+from app.collectors.errors import RateLimitedError
+from app.db.models import Account, DownloadTask, MediaAsset, Work, format_utc, utc_now
 from app.repositories.jobs_repo import JobsRepository
-from app.repositories.works_repo import WorksRepository
+from app.repositories.works_repo import WorksRepository, clear_asset_retries
 from app.security.url_guard import build_guarded_async_client, sanitize_and_validate_url
+from app.services.download_retry import (
+    FAILED_DOWNLOAD_STATUSES,
+    RETRYABLE_DOWNLOAD_ERROR_CODES,
+    due_retry_conditions,
+    pending_retry_condition,
+    retry_summary,
+)
 from app.services.event_bus import EventBus
+from app.services.notifier import Notifier
 from app.services.runtime_settings import SettingsStore
 from app.storage.atomic import (
     AtomicWriteResult,
@@ -34,36 +47,95 @@ _CHUNK = 64 * 1024
 _SPACE_CHECK_BYTES = 8 * _MIB
 _REDIRECTS = {301, 302, 303, 307, 308}
 _VIDEO_ROLES = {"video_primary", "live_photo_video"}
+_REFRESH_COOLDOWN_SECONDS = 60
 
 
 class DownloadCanceled(Exception):
     pass
 
 
-class ExpiredUrl(Exception):
-    pass
+_ERROR_MESSAGES = {
+    "DOWNLOAD_TIMEOUT": "Media download timed out",
+    "DOWNLOAD_NETWORK_ERROR": "Media connection failed",
+    "DOWNLOAD_RATE_LIMITED": "Media provider rate limited the download",
+    "DOWNLOAD_UPSTREAM_5XX": "Media provider temporarily failed",
+    "DOWNLOAD_INCOMPLETE": "Media response was incomplete",
+    "DOWNLOAD_URL_EXPIRED": "Media URL expired",
+    "DOWNLOAD_NO_CANDIDATE_URL": "No media URL is available",
+    "DOWNLOAD_REFRESH_FAILED": "Could not refresh media URLs",
+    "DISK_SPACE_LOW": "Insufficient free space for archiving",
+    "DOWNLOAD_IO_ERROR": "Could not write media to disk",
+    "SSRF_BLOCKED": "Media destination is blocked by the outbound URL policy",
+    "DOWNLOAD_HTTP_4XX": "Media provider rejected the download",
+    "DOWNLOAD_TOO_LARGE": "Media exceeds the configured size limit",
+    "DOWNLOAD_INVALID_MEDIA": "Media response has an invalid format",
+    "USER_CANCELED": "Download canceled",
+    "STARTUP_RECOVERY": "Download interrupted",
+}
 
 
-class NoCandidateUrl(Exception):
-    pass
+class DownloadError(Exception):
+    def __init__(self, code: str):
+        super().__init__(_ERROR_MESSAGES[code])
+        self.code = code
 
 
-class InvalidMedia(Exception):
-    pass
+class TransientDownloadError(DownloadError):
+    def __init__(self, code: str, retry_after_seconds: float | None = None):
+        super().__init__(code)
+        self.retry_after_seconds = retry_after_seconds
 
 
-def download_payload(task: DownloadTask) -> dict:
+class ExpiredUrl(DownloadError):
+    def __init__(self):
+        super().__init__("DOWNLOAD_URL_EXPIRED")
+
+
+class NoCandidateUrl(DownloadError):
+    def __init__(self):
+        super().__init__("DOWNLOAD_NO_CANDIDATE_URL")
+
+
+class InvalidMedia(DownloadError):
+    def __init__(self):
+        super().__init__("DOWNLOAD_INVALID_MEDIA")
+
+
+@dataclass(frozen=True)
+class Attempt:
+    status: str
+    task: DownloadTask | None = None
+
+
+def download_payload(task: DownloadTask, account: Account | None = None) -> dict:
     return {
         "id": task.id,
         "task_id": task.id,
         "job_id": task.job_id,
+        "account_id": task.account_id,
         "work_id": task.work_id,
         "asset_id": task.asset_id,
         "status": task.status,
         "bytes_downloaded": task.bytes_downloaded,
         "bytes_total": task.bytes_total,
         "last_error": task.last_error,
+        **retry_summary(task, account),
     }
+
+
+def retry_after_seconds(value: str | None, maximum: float) -> float | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        return maximum if len(value) > 12 else min(maximum, float(value))
+    try:
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is None:
+            return None
+        return max(0.0, min(maximum, (date - datetime.now(UTC)).total_seconds()))
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 class MediaDownloader:
@@ -76,12 +148,15 @@ class MediaDownloader:
         *,
         client: httpx.AsyncClient | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        notifier: Notifier | None = None,
     ):
         self.jobs = jobs
         self.works = works
         self.layout = works.layout
         self.settings = settings
         self.bus = bus
+        self.notifier = notifier
+        self._last_refresh_at: OrderedDict[str, float] = OrderedDict()
         self._owns_client = client is None
         if client is not None:
             self.client = client
@@ -139,90 +214,245 @@ class MediaDownloader:
         refresh: Callable[[Work, set[int]], Awaitable[bool]],
         canceled: Callable[[], bool],
         *,
+        account_id: int,
         failed_only: bool = False,
+        reset_attempts: bool = False,
+        due_asset_ids: set[int] | None = None,
+        refresh_budget_exhausted: bool = False,
     ) -> tuple[int, int]:
         async with self.works.work_lock(work.aweme_id):
             if canceled():
                 return 0, 0
             original = await self._assets(work.id)
-            eligible = {"failed"} if failed_only else {"pending", "failed"}
-            targets = {asset.id for asset in original if asset.status in eligible}
+            carry = {}
+            refresh_failures = 0
+            pre_refreshed = False
+            auto_retry = due_asset_ids is not None
+            if auto_retry:
+                due = await self._due_tasks(work.id, account_id, due_asset_ids)
+                if not due:
+                    return 0, 0
+                pre_refreshed, refresh_failures = await self._refresh_due(
+                    work, job_id, due, original, refresh,
+                    not_before=self._refresh_not_before(work, refresh_budget_exhausted),
+                )
+                if not due:
+                    return 0, refresh_failures
+                targets = set(due)
+                carry = {asset_id: task.attempt_count for asset_id, task in due.items()}
+                original = await self._assets(work.id)
+            else:
+                eligible = {"failed", "pending"} if not failed_only else {"failed"}
+                targets = {asset.id for asset in original if asset.status in eligible}
+                if failed_only:
+                    async with self.jobs.db.read_session() as session:
+                        targets.update(await session.scalars(
+                            select(DownloadTask.asset_id)
+                            .join(MediaAsset, MediaAsset.id == DownloadTask.asset_id)
+                            .join(Work, Work.id == DownloadTask.work_id)
+                            .where(
+                                DownloadTask.work_id == work.id, DownloadTask.account_id == account_id,
+                                or_(DownloadTask.status == "queued", pending_retry_condition()),
+                            )
+                        ))
             origin = next((asset for asset in original if asset.role == "cover_origin"), None)
             thumb = next((asset for asset in original if asset.role == "cover_thumb"), None)
-            if origin and (origin.id in targets or not failed_only and thumb is None):
+            if origin and (
+                origin.id in targets or auto_retry and origin.status == "ready"
+                or not auto_retry and not failed_only and thumb is None
+            ):
                 thumb = await self._ensure_thumbnail(work, thumb)
                 if thumb.status != "ready":
                     targets.add(thumb.id)
             selected = [
-                asset for asset in original if asset.id in targets and asset.role != "cover_thumb"
+                asset for asset in original
+                if asset.id in targets and asset.role != "cover_thumb"
+                and asset.status in {"failed", "pending"}
             ]
-            await self._queue_assets(job_id, selected)
-            stop = asyncio.Event()
 
-            async def attempt(asset: MediaAsset) -> str:
-                try:
-                    return await self._download(
-                        job_id, work, asset, lambda: canceled() or stop.is_set()
-                    )
-                except DiskSpaceLowError:
-                    stop.set()
-                    raise
+            async def attempt_batch(
+                assets: list[MediaAsset], carry_attempts: dict[int, int], *, defer_refresh: bool,
+            ) -> dict[int, Attempt]:
+                await self._queue_assets(job_id, account_id, assets)
+                stop = asyncio.Event()
 
-            # Drain the page's active writers before allowing the worker to advance or pause.
-            outcomes = await asyncio.gather(
-                *(attempt(asset) for asset in selected), return_exceptions=True
-            )
-            for outcome in outcomes:
-                if isinstance(outcome, BaseException):
-                    raise outcome
-            expired = {
-                asset.id
-                for asset, outcome in zip(selected, outcomes)
-                if outcome in {"url_expired", "needs_refresh"}
-            }
-            result = dict(zip((asset.id for asset in selected), outcomes))
-            if expired and not canceled() and await refresh(work, expired):
-                current = await self._assets(work.id)
-                retry = [
-                    asset for asset in current if asset.id in expired and asset.status == "pending"
-                ]
-                await self._queue_assets(job_id, retry)
-                retried = await asyncio.gather(
-                    *(attempt(asset) for asset in retry), return_exceptions=True
-                )
-                for asset, outcome in zip(retry, retried):
+                async def attempt(asset: MediaAsset) -> Attempt:
+                    try:
+                        return await self._download(
+                            job_id, account_id, work, asset, lambda: canceled() or stop.is_set(),
+                            prior_attempts=carry_attempts.get(asset.id), reset_attempts=reset_attempts,
+                            defer_refresh=defer_refresh,
+                        )
+                    except DiskSpaceLowError:
+                        stop.set()
+                        raise
+
+                outcomes = await asyncio.gather(*(attempt(asset) for asset in assets), return_exceptions=True)
+                for outcome in outcomes:
                     if isinstance(outcome, BaseException):
                         raise outcome
-                    result[asset.id] = outcome
+                return dict(zip((asset.id for asset in assets), outcomes, strict=True))
+
+            result = await attempt_batch(selected, carry, defer_refresh=not pre_refreshed)
+            expired = {
+                asset_id: outcome.task for asset_id, outcome in result.items()
+                if outcome.status in {"url_expired", "needs_refresh"}
+            }
+            if expired:
+                try:
+                    if not canceled():
+                        not_before = self._refresh_not_before(work, refresh_budget_exhausted) if auto_retry else None
+                        if not_before and refresh_budget_exhausted:
+                            await self._defer_due(expired.values(), not_before, prior_attempts=carry)
+                            for asset_id in expired:
+                                result[asset_id] = Attempt("deferred")
+                            expired.clear()
+                        elif not_before is None and await self._refresh(work, set(expired), refresh):
+                            current = await self._assets(work.id)
+                            retry = [
+                                asset for asset in current if asset.id in expired
+                                and asset.status == "pending" and asset.candidate_urls_json != "[]"
+                            ]
+                            retry_carry = {asset_id: task.attempt_count for asset_id, task in expired.items()}
+                            result.update(await attempt_batch(retry, retry_carry, defer_refresh=False))
+                            for asset in retry:
+                                expired.pop(asset.id)
+                        await self._schedule_failures(expired.values(), min_not_before=not_before)
+                except RateLimitedError as error:
+                    until = format_utc(error.account_cooldown_until)
+                    await self._schedule_failures(expired.values(), min_not_before=until)
+                    raise
+                except asyncio.CancelledError:
+                    await self._schedule_failures(expired.values())
+                    raise
             if thumb and thumb.id in targets and not canceled():
-                # Wait for the origin attempt (including refresh) before deriving its thumbnail.
-                await self._queue_assets(job_id, [thumb])
-                result[thumb.id] = await self._download(job_id, work, thumb, canceled)
+                # Thumbnail generation depends on the origin attempt and its refresh.
+                if not auto_retry or any(
+                    asset.role == "cover_origin" and asset.status == "ready"
+                    for asset in await self._assets(work.id)
+                ):
+                    await self._queue_assets(job_id, account_id, [thumb])
+                    result[thumb.id] = await self._download(
+                        job_id, account_id, work, thumb, canceled, reset_attempts=reset_attempts,
+                    )
             return (
-                sum(status == "succeeded" for status in result.values()),
-                sum(
-                    status in {"failed", "url_expired", "needs_refresh"}
-                    for status in result.values()
+                sum(outcome.status == "succeeded" for outcome in result.values()),
+                refresh_failures + sum(
+                    outcome.status in {"failed", "url_expired", "needs_refresh"} for outcome in result.values()
                 ),
             )
 
-    async def _queue_assets(self, job_id: int, assets: list[MediaAsset]) -> None:
+    async def _due_tasks(self, work_id: int, account_id: int, asset_ids: set[int]) -> dict[int, DownloadTask]:
+        async with self.jobs.db.read_session() as session:
+            return {
+                task.asset_id: task
+                for task in await session.scalars(
+                    select(DownloadTask).join(Account, Account.id == DownloadTask.account_id)
+                    .join(MediaAsset, MediaAsset.id == DownloadTask.asset_id)
+                    .join(Work, Work.id == DownloadTask.work_id)
+                    .where(
+                        DownloadTask.work_id == work_id, DownloadTask.account_id == account_id,
+                        DownloadTask.asset_id.in_(asset_ids), *due_retry_conditions(utc_now()),
+                    ).order_by(DownloadTask.id)
+                )
+            }
+
+    async def _refresh(self, work: Work, ids: set[int], refresh) -> bool:
+        self._last_refresh_at[work.aweme_id] = asyncio.get_running_loop().time()
+        self._last_refresh_at.move_to_end(work.aweme_id)
+        if len(self._last_refresh_at) > 4096:
+            self._last_refresh_at.popitem(last=False)
+        return await refresh(work, ids)
+
+    def _refresh_not_before(self, work: Work, budget_exhausted: bool) -> str | None:
+        now = asyncio.get_running_loop().time()
+        remaining = _REFRESH_COOLDOWN_SECONDS
+        if not budget_exhausted:
+            remaining -= now - self._last_refresh_at.get(work.aweme_id, float("-inf"))
+        if remaining > 0:
+            return format_utc(datetime.now(UTC) + timedelta(seconds=remaining))
+        return None
+
+    async def _refresh_due(
+        self, work: Work, job_id: int, due: dict[int, DownloadTask], assets: list[MediaAsset], refresh,
+        *, not_before: str | None,
+    ) -> tuple[bool, int]:
+        needs_refresh = {
+            asset.id for asset in assets if (task := due.get(asset.id)) is not None
+            and (
+                asset.candidate_urls_json == "[]"
+                or (task.status == "url_expired" or task.error_code in {
+                    "DOWNLOAD_NO_CANDIDATE_URL", "DOWNLOAD_REFRESH_FAILED",
+                })
+                and task.finished_at is not None and asset.updated_at <= task.finished_at
+            )
+        }
+        if not needs_refresh:
+            return False, 0
+        if not_before:
+            await self._defer_due([due.pop(asset_id) for asset_id in needs_refresh], not_before)
+            return False, 0
+        try:
+            refreshed = await self._refresh(work, needs_refresh, refresh)
+        except RateLimitedError as error:
+            await self._defer_due(due.values(), format_utc(error.account_cooldown_until))
+            raise
+        if refreshed:
+            return True, 0
+        current = await self.works.get_work(work.id)
+        if current.availability == "active":
+            failures = 0
+            for asset in assets:
+                if asset.id not in needs_refresh:
+                    continue
+                previous = due.pop(asset.id)
+                task = await self._claim(job_id, previous.account_id, asset, prior_attempts=previous.attempt_count)
+                if task:
+                    await self._finish(task, "failed", "failed", error_code="DOWNLOAD_REFRESH_FAILED")
+                    failures += 1
+            # Other due assets can still use their current links.
+            return True, failures
+        due.clear()
+        return True, 0
+
+    async def _defer_due(
+        self, tasks: Iterable[DownloadTask], until: str, *, prior_attempts: dict[int, int] | None = None,
+    ) -> None:
+        deferred = []
+        async with self.jobs.db.write_transaction() as session:
+            rows = await session.execute(
+                select(DownloadTask, Account).outerjoin(Account, Account.id == DownloadTask.account_id)
+                .where(DownloadTask.id.in_([task.id for task in tasks]))
+            )
+            for row, account in rows:
+                if prior_attempts is not None:
+                    row.attempt_count = prior_attempts[row.asset_id]
+                    if account is None or account.archived_at is not None:
+                        continue
+                elif row.next_retry_at is None or row.next_retry_at >= until:
+                    continue
+                row.next_retry_at = until
+                row.updated_at = utc_now()
+                deferred.append((row, account))
+        for row, account in deferred:
+            self.bus.publish("download.updated", download_payload(row, account))
+
+    async def _queue_assets(self, job_id: int, account_id: int, assets: list[MediaAsset]) -> None:
         if not assets:
             return
         created = []
         async with self.jobs.db.write_transaction() as session:
-            active = set(
-                await session.scalars(
-                    select(DownloadTask.asset_id).where(
-                        DownloadTask.asset_id.in_([asset.id for asset in assets]),
-                        DownloadTask.status.in_(("queued", "running")),
-                    )
-                )
-            )
+            active = set(await session.scalars(select(DownloadTask.asset_id).where(
+                DownloadTask.asset_id.in_([asset.id for asset in assets]),
+                DownloadTask.status.in_(("queued", "running")),
+            )))
             for asset in assets:
                 current = await session.get(MediaAsset, asset.id)
-                if asset.id not in active and current.status != "ready":
-                    task = DownloadTask(job_id=job_id, work_id=asset.work_id, asset_id=asset.id)
+                if asset.id not in active and current.status in {"pending", "failed"}:
+                    task = DownloadTask(
+                        job_id=job_id, account_id=account_id, work_id=asset.work_id,
+                        asset_id=asset.id, max_attempts=self.settings.current.download_max_attempts,
+                    )
                     session.add(task)
                     created.append(task)
             await session.flush()
@@ -243,6 +473,8 @@ class MediaDownloader:
             )
             for task in tasks:
                 task.status = "canceled"
+                task.error_code = "USER_CANCELED"
+                task.next_retry_at = None
                 task.finished_at = task.updated_at = utc_now()
                 task.last_error = "Job ended before download started"
         for task in tasks:
@@ -261,35 +493,108 @@ class MediaDownloader:
             await session.flush()
         return thumb
 
-    async def _claim(self, job_id: int, asset: MediaAsset) -> DownloadTask | None:
+    async def _claim(
+        self, job_id: int, account_id: int, asset: MediaAsset, *,
+        prior_attempts: int | None = None, reset_attempts: bool = False,
+    ) -> DownloadTask | None:
         async with self.works.archive_transaction() as (session, affected):
             current = await session.get(MediaAsset, asset.id)
-            if current.status == "ready":
+            if current.status not in {"pending", "failed"}:
                 return None
-            task = await session.scalar(
-                select(DownloadTask).where(
-                    DownloadTask.asset_id == asset.id,
-                    DownloadTask.status.in_(("queued", "running")),
-                )
-            )
+            task = await session.scalar(select(DownloadTask).where(
+                DownloadTask.asset_id == asset.id, DownloadTask.status.in_(("queued", "running")),
+            ))
+            if task is not None and task.status == "running":
+                return None
             if task is None:
                 task = DownloadTask(job_id=job_id, work_id=asset.work_id, asset_id=asset.id)
                 session.add(task)
+            if prior_attempts is None and not reset_attempts:
+                # Honor the retry chain if a normal sync reaches the asset before its retry job.
+                prior_attempts = await session.scalar(select(DownloadTask.attempt_count).where(
+                    DownloadTask.asset_id == asset.id, DownloadTask.next_retry_at.is_not(None),
+                ))
+            await clear_asset_retries(session, asset.id)
             task.job_id = job_id
+            task.account_id = account_id
             task.status = "running"
-            task.attempt_count = (task.attempt_count or 0) + 1
+            if prior_attempts is None:
+                prior_attempts = 0 if reset_attempts else task.attempt_count or 0
+            task.attempt_count = prior_attempts + 1
+            task.max_attempts = self.settings.current.download_max_attempts
+            task.next_retry_at = None
+            task.error_code = task.last_error = None
             task.started_at = task.updated_at = utc_now()
             task.bytes_downloaded = 0
             task.bytes_total = None
             await session.flush()
-            await self.works.update_asset_in_transaction(
-                session,
-                affected,
-                asset.id,
-                "downloading",
-            )
+            await self.works.update_asset_in_transaction(session, affected, asset.id, "downloading")
         self.bus.publish("download.updated", download_payload(task))
         return task
+
+    def _retry_at(
+        self, task: DownloadTask, account: Account | None, work: Work,
+        *, retry_after: float | None = None, min_not_before: str | None = None,
+    ) -> str | None:
+        settings = self.settings.current
+        if (
+            not settings.download_auto_retry_enabled or task.attempt_count >= task.max_attempts
+            or task.error_code not in RETRYABLE_DOWNLOAD_ERROR_CODES or work.availability != "active"
+            or account is None or account.archived_at is not None
+        ):
+            return None
+        base = settings.download_retry_base_delay_sec
+        cap = settings.download_retry_max_delay_sec
+        raw = min(cap, base * 2 ** (task.attempt_count - 1))
+        jittered = max(base * 0.5, min(float(cap), raw * random.uniform(0.75, 1.25)))
+        if retry_after is not None:
+            jittered = min(float(cap), max(jittered, retry_after))
+        return max(
+            format_utc(datetime.now(UTC) + timedelta(seconds=jittered)),
+            account.cooldown_until or "", min_not_before or "",
+        )
+
+    async def _publish_failure(self, task: DownloadTask, account: Account | None) -> None:
+        self.bus.publish("download.updated", download_payload(task, account))
+        if (
+            self.notifier is not None and task.next_retry_at is None
+            and task.error_code not in {None, "DISK_SPACE_LOW", "USER_CANCELED"}
+        ):
+            await self.notifier.notify(
+                "warning", "download", task.error_code, task.last_error,
+                account_id=task.account_id, job_id=task.job_id, work_id=task.work_id,
+                detail={"asset_id": task.asset_id, "attempt_count": task.attempt_count},
+            )
+
+    async def _schedule_failures(self, tasks, *, min_not_before: str | None = None) -> None:
+        for task in tasks:
+            async with self.works.archive_transaction() as (session, affected):
+                row = await session.get(DownloadTask, task.id)
+                work = await session.get(Work, task.work_id)
+                asset = await session.get(MediaAsset, task.asset_id)
+                if asset.status not in {"pending", "failed"} or work.availability != "active":
+                    continue
+                if await session.scalar(select(DownloadTask.id).where(
+                    DownloadTask.asset_id == asset.id, DownloadTask.job_id == row.job_id,
+                    DownloadTask.id > row.id, DownloadTask.status != "canceled",
+                ).limit(1)) is not None:
+                    # A second-pass task already owns retry or startup recovery for this asset.
+                    continue
+                account = await session.get(Account, row.account_id) if row.account_id is not None else None
+                was_pending = asset.status == "pending"
+                if was_pending:
+                    # Refresh may leave this asset pending without a usable candidate.
+                    await self.works.update_asset_in_transaction(
+                        session, affected, asset.id, "failed", last_error=row.last_error,
+                    )
+                retry_at = self._retry_at(row, account, work, min_not_before=min_not_before)
+                if retry_at is not None:
+                    await clear_asset_retries(session, row.asset_id, except_task_id=row.id)
+                row.next_retry_at = retry_at
+                row.updated_at = utc_now()
+                if was_pending:
+                    row.finished_at = row.updated_at
+            await self._publish_failure(row, account)
 
     async def _finish(
         self,
@@ -297,14 +602,21 @@ class MediaDownloader:
         status: str,
         asset_status: str,
         message: str | None = None,
+        *,
+        error_code: str | None = None,
+        retry_after: float | None = None,
+        defer_refresh: bool = False,
         **asset_fields,
-    ) -> None:
+    ) -> DownloadTask:
+        message = message or _ERROR_MESSAGES.get(error_code)
         async with self.works.archive_transaction() as (session, affected):
             row = await session.get(DownloadTask, task.id)
+            account = await session.get(Account, row.account_id) if row.account_id is not None else None
             row.status = status
             row.updated_at = utc_now()
-            row.finished_at = None if status == "queued" else row.updated_at
             row.last_error = message
+            row.error_code = error_code
+            row.next_retry_at = None
             row.bytes_downloaded, row.bytes_total = self.bus.live_progress.get(task.id, (0, None))
             if size := asset_fields.get("file_size_bytes"):
                 row.bytes_downloaded = size
@@ -312,86 +624,90 @@ class MediaDownloader:
             work = await session.get(Work, task.work_id)
             was_archived = work.archive_status == "archived"
             await self.works.update_asset_in_transaction(
-                session,
-                affected,
-                task.asset_id,
-                asset_status,
-                last_error=message,
-                **asset_fields,
+                session, affected, task.asset_id, asset_status, last_error=message, **asset_fields,
             )
-        self.bus.publish("download.updated", download_payload(row))
+            row.finished_at = None if status == "queued" else utc_now()
+            if status in FAILED_DOWNLOAD_STATUSES and not defer_refresh:
+                retry_at = self._retry_at(row, account, work, retry_after=retry_after)
+                if retry_at is not None:
+                    await clear_asset_retries(session, row.asset_id, except_task_id=row.id)
+                row.next_retry_at = retry_at
+        if status in FAILED_DOWNLOAD_STATUSES and not defer_refresh:
+            await self._publish_failure(row, account)
+        else:
+            self.bus.publish("download.updated", download_payload(row, account))
         if not was_archived and work.archive_status == "archived":
-            self.bus.publish(
-                "work.archived",
-                {
-                    "id": work.id,
-                    "work_id": work.id,
-                    "aweme_id": work.aweme_id,
-                    "archive_status": work.archive_status,
-                },
-            )
+            self.bus.publish("work.archived", {
+                "id": work.id, "work_id": work.id, "aweme_id": work.aweme_id,
+                "archive_status": work.archive_status,
+            })
+        return row
 
     async def _download(
-        self,
-        job_id: int,
-        work: Work,
-        asset: MediaAsset,
-        canceled: Callable[[], bool],
-    ) -> str:
+        self, job_id: int, account_id: int, work: Work, asset: MediaAsset,
+        canceled: Callable[[], bool], *, prior_attempts: int | None = None,
+        reset_attempts: bool = False, defer_refresh: bool = False,
+    ) -> Attempt:
         async with self._slot():
             if canceled():
-                return "canceled"
-            task = await self._claim(job_id, asset)
+                return Attempt("canceled")
+            task = await self._claim(
+                job_id, account_id, asset, prior_attempts=prior_attempts, reset_attempts=reset_attempts,
+            )
             if task is None:
-                return "skipped"
+                return Attempt("skipped")
             try:
                 await self._check_space()
                 if asset.role == "cover_thumb":
                     result = await self._thumbnail(work, task)
                     if result is None:
-                        await self._finish(
-                            task, "canceled", "unavailable", "Origin cover unavailable"
-                        )
-                        return "unavailable"
+                        await self._finish(task, "canceled", "unavailable", "Origin cover unavailable")
+                        return Attempt("unavailable")
                     path, mime, written = result
                 else:
                     path, mime, written = await self._mirrors(work, asset, task, canceled)
                 try:
                     probe = asdict(await probe_media(path))
                 except (OSError, ValueError, TimeoutError):
-                    # MIME and magic were already validated. Preserve the original even
-                    # when ffprobe cannot extract optional technical metadata.
+                    # Keep a validated original even if ffprobe cannot extract optional metadata.
                     probe = {}
                 await self._finish(
-                    task,
-                    "succeeded",
-                    "ready",
-                    rel_path=path.relative_to(self.layout.root),
-                    mime_type=mime,
-                    **asdict(written),
-                    **probe,
+                    task, "succeeded", "ready", rel_path=path.relative_to(self.layout.root),
+                    mime_type=mime, **asdict(written), **probe,
                 )
-                return "succeeded"
+                return Attempt("succeeded")
             except DownloadCanceled:
-                await self._finish(task, "canceled", "pending", "Download canceled")
-                return "canceled"
-            except ExpiredUrl:
-                await self._finish(task, "url_expired", "failed", "Media URL expired")
-                return "url_expired"
-            except NoCandidateUrl:
-                await self._finish(task, "failed", "failed", "No media URL is available")
-                return "needs_refresh"
+                await self._finish(task, "canceled", "pending", error_code="USER_CANCELED")
+                return Attempt("canceled")
+            except (ExpiredUrl, NoCandidateUrl) as error:
+                expired = isinstance(error, ExpiredUrl)
+                status = "url_expired" if expired else "failed"
+                row = await self._finish(task, status, "failed", error_code=error.code, defer_refresh=defer_refresh)
+                return Attempt(("url_expired" if expired else "needs_refresh") if defer_refresh else "failed", row)
             except DiskSpaceLowError:
-                await self._finish(
-                    task, "failed", "failed", "Insufficient free space for archiving"
-                )
+                await self._finish(task, "failed", "failed", error_code="DISK_SPACE_LOW")
                 raise
             except asyncio.CancelledError:
-                await self._finish(task, "queued", "pending", "Download interrupted")
+                await self._finish(task, "queued", "pending", error_code="STARTUP_RECOVERY")
                 raise
-            except (OSError, ValueError, InvalidMedia, TimeoutError, httpx.HTTPError):
-                await self._finish(task, "failed", "failed", "Media download failed")
-                return "failed"
+            except DownloadError as error:
+                await self._finish(
+                    task, "failed", "failed", error_code=error.code,
+                    retry_after=error.retry_after_seconds if isinstance(error, TransientDownloadError) else None,
+                )
+                return Attempt("failed")
+            except OSError as error:
+                if error.errno in {errno.ENOSPC, errno.EDQUOT}:
+                    await self._finish(task, "failed", "failed", error_code="DISK_SPACE_LOW")
+                    raise DiskSpaceLowError from None
+                await self._finish(task, "failed", "failed", error_code="DOWNLOAD_IO_ERROR")
+                return Attempt("failed")
+            except TimeoutError:
+                await self._finish(task, "failed", "failed", error_code="DOWNLOAD_TIMEOUT")
+                return Attempt("failed")
+            except ValueError:
+                await self._finish(task, "failed", "failed", error_code="DOWNLOAD_INVALID_MEDIA")
+                return Attempt("failed")
             finally:
                 self.bus.clear_progress(task.id)
 
@@ -437,23 +753,31 @@ class MediaDownloader:
             for name, value in json.loads(asset.required_headers_json).items()
             if name.lower() in {"referer", "user-agent"}
         }
-        expired = 0
+        expired = False
+        transient = None
+        permanent = None
         for url in urls:
             try:
                 return await self._mirror(work, asset, task, url, headers, canceled)
             except ExpiredUrl:
-                expired += 1
-            except OSError as error:
-                if error.errno in {errno.ENOSPC, errno.EDQUOT}:
-                    raise DiskSpaceLowError from error
-                raise
-            except (AppError, httpx.HTTPError, InvalidMedia, ValueError):
-                continue
+                expired = True
+            except TransientDownloadError as error:
+                if transient is None or (
+                    error.retry_after_seconds is not None and (
+                        transient.retry_after_seconds is None
+                        or error.retry_after_seconds > transient.retry_after_seconds
+                    )
+                ):
+                    transient = error
+            except DownloadError as error:
+                permanent = error
         if not urls:
             raise NoCandidateUrl
-        if expired == len(urls):
+        if transient is not None:
+            raise transient
+        if expired:
             raise ExpiredUrl
-        raise InvalidMedia
+        raise permanent or InvalidMedia()
 
     async def _mirror(
         self,
@@ -468,11 +792,11 @@ class MediaDownloader:
         for hop in range(6):
             if canceled():
                 raise DownloadCanceled
-            url = sanitize_and_validate_url(url, allowed_domains=None, upgrade_http=True)
             # A raw Request excludes client cookies, default auth, and client headers.
-            request = httpx.Request("GET", url, headers=headers)
             response = None
             try:
+                url = sanitize_and_validate_url(url, allowed_domains=None, upgrade_http=True)
+                request = httpx.Request("GET", url, headers=headers)
                 response = await self.client.send(
                     request, stream=True, auth=None, follow_redirects=False
                 )
@@ -490,13 +814,34 @@ class MediaDownloader:
                     continue
                 if response.status_code in {403, 410}:
                     raise ExpiredUrl
+                if response.status_code == 429:
+                    raise TransientDownloadError("DOWNLOAD_RATE_LIMITED", retry_after_seconds(
+                        response.headers.get("retry-after"), self.settings.current.download_retry_max_delay_sec,
+                    ))
+                if response.status_code in {408, 425} or 500 <= response.status_code <= 599:
+                    raise TransientDownloadError("DOWNLOAD_UPSTREAM_5XX")
                 if response.status_code != 200:
-                    raise InvalidMedia
+                    raise DownloadError("DOWNLOAD_HTTP_4XX")
                 return await self._write_response(work, asset, task, response, canceled)
+            except AppError:
+                raise DownloadError("SSRF_BLOCKED") from None
+            except (TimeoutError, httpx.TimeoutException):
+                raise TransientDownloadError("DOWNLOAD_TIMEOUT") from None
+            except httpx.RemoteProtocolError:
+                raise TransientDownloadError("DOWNLOAD_INCOMPLETE") from None
+            except httpx.TransportError as error:
+                code = (
+                    "DOWNLOAD_INCOMPLETE" if response is not None and isinstance(error, httpx.ReadError)
+                    else "DOWNLOAD_NETWORK_ERROR"
+                )
+                raise TransientDownloadError(code) from None
+            except (ValueError, httpx.HTTPError, httpx.InvalidURL):
+                raise InvalidMedia from None
             finally:
                 try:
                     if response is not None:
-                        await response.aclose()
+                        with suppress(httpx.HTTPError, OSError):
+                            await response.aclose()
                 finally:
                     self.client.cookies.clear()
         raise InvalidMedia
@@ -517,7 +862,9 @@ class MediaDownloader:
         )
         length = response.headers.get("content-length")
         total = int(length) if length is not None else None
-        if total is not None and not 0 < total <= limit:
+        if total is not None and total > limit:
+            raise DownloadError("DOWNLOAD_TOO_LARGE")
+        if total is not None and total <= 0:
             raise InvalidMedia
         if response.headers.get("content-encoding", "identity").lower() != "identity":
             total = None
@@ -534,8 +881,10 @@ class MediaDownloader:
                     if canceled():
                         raise DownloadCanceled
                     size += len(chunk)
-                    if size > limit or total is not None and size > total:
-                        raise InvalidMedia
+                    if size > limit:
+                        raise DownloadError("DOWNLOAD_TOO_LARGE")
+                    if total is not None and size > total:
+                        raise TransientDownloadError("DOWNLOAD_INCOMPLETE")
                     if destination is None:
                         header.extend(chunk[: 64 - len(header)])
                         if len(header) == 64:
@@ -547,14 +896,16 @@ class MediaDownloader:
                     digest.update(chunk)
                     self.bus.progress(
                         task.id, size, total,
-                        job_id=task.job_id, work_id=task.work_id, asset_id=task.asset_id,
+                        job_id=task.job_id, work_id=task.work_id, asset_id=task.asset_id, account_id=task.account_id,
                     )
                     if size >= next_space_check:
                         await self._check_space()
                         next_space_check += _SPACE_CHECK_BYTES
                     if canceled():
                         raise DownloadCanceled
-                if not size or total is not None and size != total:
+                if total is not None and size != total:
+                    raise TransientDownloadError("DOWNLOAD_INCOMPLETE")
+                if not size:
                     raise InvalidMedia
                 if destination is None:
                     filename = asset_filename(

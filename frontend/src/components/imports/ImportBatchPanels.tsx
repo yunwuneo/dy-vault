@@ -68,8 +68,8 @@ export function ImportConfirmation({ title, description, label, onClose, onConfi
       <p>{description}</p>
       <ErrorNotice error={action.error} />
       <div className="actions wrap">
-        <button className="button" disabled={action.pending} onClick={onClose}>返回</button>
-        <button className={`button ${primary ? 'primary' : 'danger'}`} disabled={action.pending} onClick={() => void action.run(async () => {
+        <button type="button" className="button" disabled={action.pending} onClick={onClose}>返回</button>
+        <button type="button" className={`button ${primary ? 'primary' : 'danger'}`} disabled={action.pending} onClick={() => void action.run(async () => {
           await onConfirm()
           onClose()
         })}>{action.pending ? '正在处理…' : label}</button>

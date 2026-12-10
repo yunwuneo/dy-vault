@@ -1,13 +1,13 @@
 import asyncio
 import json
 import logging
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
 from typing import TypeVar
 from weakref import WeakValueDictionary
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import aliased
 
 from app.api.errors import AppError
@@ -38,9 +38,10 @@ from app.db.models import (
     format_utc,
     utc_now,
 )
-from app.repositories.jobs_repo import JobsRepository
+from app.repositories.jobs_repo import JobsRepository, account_fields
 from app.repositories.works_repo import WorksRepository
 from app.services.account_service import AUTH_FAILURES, AccountService
+from app.services.download_retry import due_retry_conditions, pending_retry_condition
 from app.services.downloader import DiskSpaceLowError, MediaDownloader
 from app.services.event_bus import EventBus
 from app.services.notifier import Notifier
@@ -61,8 +62,11 @@ class JobCanceled(Exception):
     pass
 
 
-def job_payload(job: SyncJob) -> dict:
-    return {column.name: getattr(job, column.name) for column in SyncJob.__table__.columns}
+def job_payload(job: SyncJob, account: Account | None = None) -> dict:
+    return {
+        **{column.name: getattr(job, column.name) for column in SyncJob.__table__.columns},
+        **account_fields(account, empty_label=True),
+    }
 
 
 @dataclass
@@ -125,17 +129,60 @@ class SyncCoordinator:
         self._finish_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self.enqueue_lock = asyncio.Lock()
         self._stopping = False
+        self._slots = asyncio.Condition()
+        self._waiting: deque[int] = deque()
+        self._active_accounts: set[int] = set()
+        self._last_start: tuple[int, float] | None = None
+
+    async def settings_changed(self) -> None:
+        async with self._slots:
+            self._slots.notify_all()
+
+    async def _acquire_slot(self, job: SyncJob, cancellation: asyncio.Event) -> bool:
+        account_id = job.account_id
+        loop = asyncio.get_running_loop()
+        async with self._slots:
+            if account_id not in self._waiting:
+                self._waiting.append(account_id)
+            try:
+                current = await self.jobs.get(SyncJob, job.id)
+                if current is None or current.status != "queued":
+                    return False
+                while not self._stopping and not cancellation.is_set():
+                    delay = None
+                    config = self.settings.current
+                    if (self._waiting[0] == account_id
+                            and len(self._active_accounts) < config.max_concurrent_sync_accounts):
+                        delay = 0
+                        if self._last_start and self._last_start[0] != account_id:
+                            delay = self._last_start[1] + config.account_sync_stagger_sec - loop.time()
+                        if delay <= 0:
+                            self._active_accounts.add(account_id)
+                            self._last_start = (account_id, loop.time())
+                            return True
+                    try:
+                        async with asyncio.timeout(delay):
+                            await self._slots.wait()
+                    except TimeoutError:
+                        continue
+                return False
+            finally:
+                self._waiting.remove(account_id)
+                self._slots.notify_all()
+
+    async def _release_slot(self, account_id: int) -> None:
+        async with self._slots:
+            self._active_accounts.discard(account_id)
+            self._slots.notify_all()
 
     async def start(self) -> None:
         queued_retry = aliased(SyncJob)
         async with self.jobs.db.read_session() as session:
             queued = list(
                 await session.scalars(
-                    select(SyncJob.account_id)
-                    .where(
-                        SyncJob.status == "queued",
-                    )
-                    .distinct()
+                    select(SyncJob.account_id).join(Account)
+                    .where(SyncJob.status == "queued", Account.archived_at.is_(None))
+                    .group_by(SyncJob.account_id).order_by(func.min(SyncJob.id))
                 )
             )
             recovered = list(
@@ -147,11 +194,13 @@ class SyncCoordinator:
                         SyncJob.error_code == "STARTUP_RECOVERY",
                         DownloadTask.status == "queued",
                         Account.auth_status == "active",
+                        Account.archived_at.is_(None),
                         ~select(queued_retry.id)
                         .where(
                             queued_retry.account_id == SyncJob.account_id,
                             queued_retry.scope == "retry_downloads",
                             queued_retry.status == "queued",
+                            queued_retry.current_stage.is_(None),
                         )
                         .exists(),
                     )
@@ -166,13 +215,14 @@ class SyncCoordinator:
                     account_id, "retry_downloads", "single", trigger="startup_recovery"
                 )
             except AppError as error:
-                if error.code != "UPSTREAM_RATE_LIMITED":
+                if error.code not in {"UPSTREAM_RATE_LIMITED", "ACCOUNT_ARCHIVED"}:
                     raise
 
     async def close(self) -> None:
         self._stopping = True
         for event in self._cancel.values():
             event.set()
+        await self.settings_changed()
         workers = list(self._workers.values())
         if workers:
             _, pending = await asyncio.wait(workers, timeout=5)
@@ -190,9 +240,11 @@ class SyncCoordinator:
         trigger: str = "manual",
         work_id: int | None = None,
         failed_only: bool = False,
+        auto_retry: bool = False,
     ) -> SyncJob:
         async with self.enqueue_lock:
-            self.accounts.require_sync_ready(await self.accounts.get(account_id))
+            account = await self.accounts.get(account_id)
+            self.accounts.require_sync_ready(account)
             async with self.jobs.db.write_transaction() as session:
                 if collection_id is not None:
                     collection = await session.get(Collection, collection_id)
@@ -212,6 +264,11 @@ class SyncCoordinator:
                     raise AppError(
                         409, "CONFLICT_JOB_RUNNING", "A list sync is already queued or running"
                     )
+                if auto_retry and await session.scalar(select(SyncJob.id).where(
+                    SyncJob.account_id == account_id, SyncJob.scope == "retry_downloads",
+                    SyncJob.status.in_(ACTIVE_JOB_STATUSES),
+                ).limit(1)) is not None:
+                    raise AppError(409, "CONFLICT_JOB_RUNNING", "An automatic retry is already queued or running")
                 job = SyncJob(
                     account_id=account_id,
                     scope=scope,
@@ -223,27 +280,30 @@ class SyncCoordinator:
                         if work_id is not None
                         else "retry_failed"
                         if failed_only
-                        else None
+                        else "auto_retry" if auto_retry else None
                     ),
                 )
                 session.add(job)
                 await session.flush()
-            self.submitted(job)
+            await self.submitted(job, account)
             return job
 
-    def submitted(self, job: SyncJob) -> None:
-        self.bus.publish("job.updated", job_payload(job))
+    async def submitted(self, job: SyncJob, account: Account | None = None) -> None:
+        account = account or await self.jobs.get(Account, job.account_id)
+        self.bus.publish("job.updated", job_payload(job, account))
         self.wake(job.account_id)
 
     def wake(self, account_id: int) -> None:
         if not self._stopping and account_id not in self._workers:
+            self._waiting.append(account_id)
             self._workers[account_id] = asyncio.create_task(self._worker(account_id))
 
     async def _change(self, job: SyncJob, **values) -> None:
+        account = await self.jobs.get(Account, job.account_id)
         updated = await self.jobs.update(SyncJob, job.id, **values)
         for key, value in values.items():
             setattr(job, key, value)
-        self.bus.publish("job.updated", job_payload(updated))
+        self.bus.publish("job.updated", job_payload(updated, account))
 
     async def cancel_job(self, job_id: int) -> SyncJob:
         async with self._finish_locks.setdefault(job_id, asyncio.Lock()):
@@ -252,6 +312,9 @@ class SyncCoordinator:
                 raise AppError(404, "NOT_FOUND", "Sync job not found")
             if job.status == "queued":
                 await self._terminal(job, "canceled", "USER_CANCELED", "Canceled by the user")
+                if cancellation := self._cancel.get(job.id):
+                    cancellation.set()
+                await self.settings_changed()
             elif job.status == "running":
                 self._cancel.setdefault(job.id, asyncio.Event()).set()
                 await self._change(job, current_stage="canceling")
@@ -266,6 +329,11 @@ class SyncCoordinator:
         **fields,
     ) -> None:
         await self.downloader.close_queued(job.id, recover=code == "STARTUP_RECOVERY")
+        if status in {"paused_auth", "paused_verification"}:
+            async with self.jobs.db.write_transaction() as session:
+                await session.execute(update(DownloadTask).where(
+                    DownloadTask.job_id == job.id, DownloadTask.next_retry_at.is_not(None),
+                ).values(next_retry_at=None))
         if status in {"paused_auth", "paused_verification", "failed", "canceled"}:
             async with self.jobs.db.read_session() as session:
                 latest = (
@@ -316,8 +384,20 @@ class SyncCoordinator:
                     )
                 if job is None:
                     return
-                await self._run(job)
+                cancellation = self._cancel.setdefault(job.id, asyncio.Event())
+                try:
+                    if await self._acquire_slot(job, cancellation):
+                        try:
+                            await self._run(job)
+                        finally:
+                            await self._release_slot(account_id)
+                finally:
+                    self._cancel.pop(job.id, None)
         finally:
+            async with self._slots:
+                if account_id in self._waiting:
+                    self._waiting.remove(account_id)
+                    self._slots.notify_all()
             self._workers.pop(account_id, None)
             # A submission can race the last SELECT and the worker's exit.
             if not self._stopping:
@@ -383,11 +463,10 @@ class SyncCoordinator:
                             *AUTH_FAILURES[status],
                         )
                     case RateLimitedError():
-                        seconds = min(3600.0, max(60.0, error.retry_after_seconds or 0.0))
                         async with self.accounts.lock(account.id):
                             current = await self.accounts.get(account.id)
                             if current.credentials_updated_at == account.credentials_updated_at:
-                                until = format_utc(datetime.now(UTC) + timedelta(seconds=seconds))
+                                until = format_utc(error.account_cooldown_until)
                                 await self.accounts.update(current, cooldown_until=until)
                         await self._problem(job, "UPSTREAM_RATE_LIMITED", "Douyin request rate limited")
                     case JobCanceled() if not self._stopping:
@@ -538,7 +617,10 @@ class SyncCoordinator:
         run.refresh_failures += 1
         return False
 
-    async def _download(self, run: Run, work: Work, *, failed_only: bool = False) -> None:
+    async def _download(
+        self, run: Run, work: Work, *, failed_only: bool = False,
+        reset_attempts: bool = False, due_asset_ids: set[int] | None = None,
+    ) -> None:
         run.check_canceled()
         if work.availability != "active" and run.job.scope != "retry_downloads":
             return
@@ -556,7 +638,11 @@ class SyncCoordinator:
             work,
             lambda work, expired: self._refresh(run, work, expired),
             canceled,
+            account_id=run.account.id,
             failed_only=failed_only,
+            reset_attempts=reset_attempts,
+            due_asset_ids=due_asset_ids,
+            refresh_budget_exhausted=run.refresh_failures >= 5,
         )
         if succeeded or failed:
             await self._change(
@@ -592,50 +678,86 @@ class SyncCoordinator:
         )
         await self._download(run, work)
 
-    async def _retry(self, run: Run, stage: str | None) -> None:
-        failed_only = stage == "retry_failed"
+    async def _retry_due(self, run: Run) -> None:
+        if not self.settings.current.download_auto_retry_enabled:
+            return
         async with self.jobs.db.read_session() as session:
-            wanted = select(Work).where(
-                select(MediaAsset.id)
-                .where(
-                    MediaAsset.work_id == Work.id,
-                    MediaAsset.status.in_(("failed",) if failed_only else ("pending", "failed")),
-                )
-                .exists()
+            due = (
+                select(DownloadTask.work_id, DownloadTask.asset_id, DownloadTask.next_retry_at, DownloadTask.id)
+                .join(Account, Account.id == DownloadTask.account_id)
+                .join(MediaAsset, MediaAsset.id == DownloadTask.asset_id)
+                .join(Work, Work.id == DownloadTask.work_id)
+                .where(DownloadTask.account_id == run.account.id, *due_retry_conditions(utc_now()))
+                .cte()
             )
-            if stage and stage.startswith("retry_work:"):
+            first_works = (
+                select(due.c.work_id, func.min(due.c.next_retry_at).label("due_at"))
+                .group_by(due.c.work_id).order_by("due_at", due.c.work_id).limit(20)
+                .subquery()
+            )
+            rows = await session.execute(
+                select(Work, due.c.asset_id)
+                .join(first_works, first_works.c.work_id == Work.id)
+                .join(due, due.c.work_id == Work.id)
+                .order_by(first_works.c.due_at, Work.id, due.c.id)
+            )
+            targets = {}
+            for work, asset_id in rows:
+                targets.setdefault(work.id, (work, set()))[1].add(asset_id)
+        await self._change(run.job, current_stage="downloading")
+        for work, asset_ids in targets.values():
+            if not is_local_work_id(work.aweme_id) and self.settings.current.download_auto_retry_enabled:
+                await self._download(run, work, due_asset_ids=asset_ids)
+
+    async def _retry(self, run: Run, stage: str | None) -> None:
+        if stage == "auto_retry":
+            await self._retry_due(run)
+            return
+        failed_only = stage == "retry_failed"
+        specific_work = bool(stage and stage.startswith("retry_work:"))
+        async with self.jobs.db.read_session() as session:
+            candidates = select(MediaAsset.id).where(
+                MediaAsset.work_id == Work.id, MediaAsset.status.in_(("pending", "failed")),
+            )
+            owned_tasks = select(DownloadTask.id).where(
+                DownloadTask.work_id == Work.id,
+                or_(
+                    DownloadTask.account_id == run.account.id,
+                    (DownloadTask.account_id.is_(None) & select(SyncJob.id).where(
+                        SyncJob.id == DownloadTask.job_id, SyncJob.account_id == run.account.id,
+                    ).exists()),
+                ),
+            )
+            if failed_only:
+                candidates = candidates.where(or_(
+                    MediaAsset.status == "failed",
+                    owned_tasks.where(
+                        DownloadTask.asset_id == MediaAsset.id,
+                        or_(DownloadTask.status == "queued", pending_retry_condition()),
+                    ).correlate(Work, MediaAsset).exists(),
+                ))
+            wanted = select(Work).where(candidates.exists())
+            if specific_work:
                 wanted = wanted.where(Work.id == int(stage.split(":")[1]))
             else:
-                wanted = wanted.where(
-                    or_(
-                        select(WorkRelation.id)
-                        .where(
-                            WorkRelation.work_id == Work.id,
-                            WorkRelation.account_id == run.account.id,
-                        )
-                        .exists(),
-                        select(CollectionItem.id)
-                        .join(Collection)
-                        .where(
-                            CollectionItem.work_id == Work.id,
-                            Collection.account_id == run.account.id,
-                        )
-                        .exists(),
-                        select(DownloadTask.id)
-                        .join(SyncJob)
-                        .where(
-                            DownloadTask.work_id == Work.id,
-                            DownloadTask.status == "queued",
-                            SyncJob.account_id == run.account.id,
-                        )
-                        .exists(),
-                    )
-                )
+                wanted = wanted.where(or_(
+                    select(WorkRelation.id).where(
+                        WorkRelation.work_id == Work.id, WorkRelation.account_id == run.account.id,
+                    ).exists(),
+                    select(CollectionItem.id).join(Collection).where(
+                        CollectionItem.work_id == Work.id, Collection.account_id == run.account.id,
+                    ).exists(),
+                    owned_tasks.where(DownloadTask.status.in_(
+                        ("queued", "failed", "url_expired") if failed_only else ("queued",)
+                    )).exists(),
+                ))
             works = list(await session.scalars(wanted.order_by(Work.id)))
         await self._change(run.job, current_stage="downloading")
         for work in works:
             if not is_local_work_id(work.aweme_id):
-                await self._download(run, work, failed_only=failed_only)
+                await self._download(
+                    run, work, failed_only=failed_only, reset_attempts=failed_only or specific_work,
+                )
 
     async def _sync(self, run: Run) -> None:
         job = run.job

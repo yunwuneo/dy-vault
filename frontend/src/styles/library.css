@@ -591,6 +591,14 @@
 .stage-backdrop { z-index: -1; filter: blur(24px) brightness(.38); transform: scale(1.06); }
 
 .decode-card {
+  color-scheme: dark;
+  --bg-surface: var(--overlay-pill-bg);
+  --border-default: var(--overlay-pill-border);
+  --accent: #91a7ff;
+  --accent-hover: #a5b7ff;
+  --accent-fg: #0b1020;
+  --accent-text: #afbeff;
+  backdrop-filter: blur(12px);
   width: min(420px, calc(100% - 24px));
   max-height: calc(100% - 24px);
   margin: 12px;
@@ -604,6 +612,17 @@
 
 .decode-card > svg,
 .decode-card > code { color: var(--overlay-codec-text); }
+
+.decode-card .account-select {
+  border-color: var(--border-default);
+  background: var(--bg-surface);
+  color: var(--overlay-pill-text);
+}
+
+.decode-card .account-select option {
+  background: #181b23;
+  color: var(--overlay-pill-text);
+}
 
 .inspector {
   display: flex;

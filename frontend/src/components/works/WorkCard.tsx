@@ -3,7 +3,7 @@ import { memo } from 'react'
 import { Link } from 'react-router-dom'
 import type { WorkSummary } from '../../api/types'
 import { formatDuration } from '../../utils/format'
-import { archiveLabels, statusTone } from '../../utils/labels'
+import { archiveLabels, formatCodecLabel, statusTone } from '../../utils/labels'
 import { Avatar, MediaImage, Placeholder, Time, WorkProgress } from '../ui'
 
 export const WorkCard = memo(function WorkCard({ work, href, overlay }: {
@@ -14,7 +14,7 @@ export const WorkCard = memo(function WorkCard({ work, href, overlay }: {
   const wide = Boolean(work.primary_width && work.primary_height && work.primary_width / work.primary_height > 1.25)
   const preserved = work.availability !== 'active' && ['archived', 'partial'].includes(work.archive_status)
   const stub = work.availability !== 'active' && (work.is_stub || work.archive_status === 'metadata_only')
-  const codec = work.is_h265 ? 'HEVC' : work.primary_codec?.toUpperCase()
+  const codec = formatCodecLabel(work.primary_codec, work.is_h265, true)
   const state = ['pending', 'downloading', 'failed', 'partial'].includes(work.archive_status)
   const title = work.desc_text || (work.is_stub ? '上游已失效（无正文快照）' : '无文案作品')
   const duration = formatDuration(work.duration_ms)

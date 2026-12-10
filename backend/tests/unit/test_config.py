@@ -87,3 +87,11 @@ def test_trusted_proxies_from_environment(monkeypatch):
     monkeypatch.setenv("DY_VAULT_TRUSTED_PROXIES", "172.17.0.0/16, invalid")
     with pytest.raises(ValidationError):
         Settings()
+
+
+def test_notification_allowlist_is_validated_when_constructing_settings(monkeypatch):
+    monkeypatch.setenv("DY_VAULT_WEBHOOK_ALLOWED_HOSTS", " alerts.example.com, 10.0.0.0/8, ::1 ")
+    assert Settings().webhook_allowed_hosts == ["alerts.example.com", "10.0.0.0/8", "::1"]
+    monkeypatch.setenv("DY_VAULT_WEBHOOK_ALLOWED_HOSTS", "alerts.example.com,10.0.0.0/99")
+    with pytest.raises(ValidationError, match="webhook_allowed_hosts"):
+        Settings()

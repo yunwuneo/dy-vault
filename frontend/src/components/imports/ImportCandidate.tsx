@@ -179,8 +179,8 @@ export function ImportCandidate({ item, draft, onDraft, onPatch, disabled, patch
       </div>
       <small className="muted nowrap import-file-count">{formatNumber(item.files.length)} 个文件 · <Bytes value={item.total_source_bytes} /></small>
       <div className="row import-candidate-actions">
-        {canSelect && <button className="button small" disabled={disabled} onClick={() => toggleSelected(!item.selected)}>{item.selected ? '忽略' : '恢复'}</button>}
-        <button className="button small icon-button" aria-label={expanded ? '收起候选详情' : '展开候选详情'} aria-expanded={expanded}
+        {canSelect && <button type="button" className="button small" disabled={disabled} onClick={() => toggleSelected(!item.selected)}>{item.selected ? '忽略' : '恢复'}</button>}
+        <button type="button" className="button small icon-button" aria-label={expanded ? '收起候选详情' : '展开候选详情'} aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}>{expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}</button>
       </div>
     </div>

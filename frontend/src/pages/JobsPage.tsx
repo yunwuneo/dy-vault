@@ -1,7 +1,11 @@
+import { Fragment } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import { AccountScopeSelect } from '../components/AccountSelect'
+import { useVault } from '../components/Layout/VaultProvider'
 import { DownloadQueue, EventsFeed, JobsHistory, TriggerSync } from '../components/jobs/JobPanels'
 
 export function JobsPage() {
+  const { selectedAccountId, selectedAccount } = useVault()
   const [params, setParams] = useSearchParams()
   function change(values: Record<string, string | undefined>) {
     void setParams((current) => {
@@ -14,12 +18,14 @@ export function JobsPage() {
     }, { replace: true })
   }
   return <section className="page jobs-page">
-    <div className="page-heading"><h1>同步与任务</h1></div>
-    <div className="jobs-grid">
-      <TriggerSync />
-      <DownloadQueue params={params} change={change} />
-    </div>
-    <JobsHistory params={params} change={change} />
-    <EventsFeed params={params} change={change} />
+    <div className="page-heading"><h1>同步与任务</h1><AccountScopeSelect /></div>
+    {(selectedAccountId === undefined || selectedAccount) && <Fragment key={selectedAccountId ?? 'all'}>
+      <div className="jobs-grid">
+        <TriggerSync />
+        <DownloadQueue params={params} change={change} />
+      </div>
+      <JobsHistory params={params} change={change} />
+      <EventsFeed params={params} change={change} />
+    </Fragment>}
   </section>
 }

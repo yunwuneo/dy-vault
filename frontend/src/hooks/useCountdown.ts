@@ -4,10 +4,23 @@ export function useCountdown(until: number) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (!until) return
-    const tick = () => setNow(Date.now())
-    const timer = setInterval(tick, 200)
-    tick()
-    return () => clearInterval(timer)
+    let timer: ReturnType<typeof setTimeout>
+    function tick() {
+      clearTimeout(timer)
+      const time = Date.now()
+      setNow(time)
+      const remaining = until - time
+      if (remaining > 0) {
+        const delay = remaining > 60_000 ? Math.min(15_000, remaining - 60_000) : Math.min(1000, remaining)
+        timer = setTimeout(tick, delay)
+      }
+    }
+    timer = setTimeout(tick, 0)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', tick)
+    }
   }, [until])
-  return Math.max(0, Math.ceil((until - now) / 1000))
+  return until ? Math.max(0, Math.ceil((until - now) / 1000)) : 0
 }

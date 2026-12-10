@@ -75,6 +75,20 @@
   --neutral-bg: #eff1f4;
   --neutral-border: rgba(15, 23, 42, 0.14);
 
+  /* 账号身份 */
+  --acct-0-bg: #e0e6f6;
+  --acct-0-fg: #34456d;
+  --acct-1-bg: #dceae5;
+  --acct-1-fg: #2b5149;
+  --acct-2-bg: #f0e4e6;
+  --acct-2-fg: #72444c;
+  --acct-3-bg: #eee7da;
+  --acct-3-fg: #624d26;
+  --acct-4-bg: #e8e3f0;
+  --acct-4-fg: #58456e;
+  --acct-5-bg: #e1e8ed;
+  --acct-5-fg: #3b5262;
+
   /* ── 语义：编码技术标签（HEVC / VVC / other） ── */
   --codec-text: #5b4694;
   --codec-bg: rgba(109, 89, 173, 0.1);
@@ -198,6 +212,20 @@
   --neutral-text: #a6aebd;
   --neutral-bg: #1d2129;
   --neutral-border: rgba(255, 255, 255, 0.12);
+
+  /* 账号身份 */
+  --acct-0-bg: #303b57;
+  --acct-0-fg: #c7d4f6;
+  --acct-1-bg: #283e3b;
+  --acct-1-fg: #afd9ce;
+  --acct-2-bg: #472f38;
+  --acct-2-fg: #eac5cc;
+  --acct-3-bg: #423928;
+  --acct-3-fg: #e6d4ab;
+  --acct-4-bg: #393146;
+  --acct-4-fg: #d9c8ea;
+  --acct-5-bg: #2c3b47;
+  --acct-5-fg: #bfd6e3;
 
   --codec-text: #c4b5fd;
   --codec-bg: rgba(167, 139, 250, 0.14);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { api, authExpired, setAuthMode } from './api/client'
 import type { AuthView } from './api/types'
@@ -13,8 +13,9 @@ import { ImportPage } from './pages/ImportPage'
 import { JobsPage } from './pages/JobsPage'
 import { LibraryPage } from './pages/LibraryPage'
 import { LoginPage } from './pages/LoginPage'
-import { SettingsPage } from './pages/SettingsPage'
 import { safeRedirect } from './utils/safety'
+
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then(({ SettingsPage }) => ({ default: SettingsPage })))
 
 function VaultRoutes() {
   const location = useLocation()
@@ -57,7 +58,9 @@ function VaultRoutes() {
       <Route path="works/:workId" element={<WorkDetailPage />} />
       <Route path="import" element={<ImportPage />} />
       <Route path="jobs" element={<JobsPage />} />
-      <Route path="settings" element={<SettingsPage />} />
+      <Route path="settings" element={<Suspense fallback={<p className="page muted" role="status">正在加载设置…</p>}>
+        <SettingsPage />
+      </Suspense>} />
     </Route>
     <Route path="*" element={<Navigate replace to="/" />} />
   </Routes>

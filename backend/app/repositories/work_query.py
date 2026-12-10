@@ -15,6 +15,7 @@ from app.db.models import (
     AVAILABILITIES,
     SOURCE_TYPES,
     WORK_TYPES,
+    Account,
     Collection,
     CollectionItem,
     Work,
@@ -107,6 +108,16 @@ def _correlated_sources(
     return relations, memberships
 
 
+def work_belongs_to_account(account_id: int, *, include_removed: bool = True):
+    relations, memberships = _correlated_sources(account_id, "all", None, include_removed)
+    return or_(relations.exists(), memberships.exists())
+
+
+def work_has_present_source():
+    relations, memberships = _correlated_sources(None, "all", None, False)
+    return or_(relations.exists(), memberships.exists())
+
+
 async def list_works(
     session: AsyncSession,
     *,
@@ -147,6 +158,21 @@ async def list_works(
     ):
         if value != "all" and value not in allowed:
             raise ValueError(f"Invalid works filter: {value}")
+
+    if source == "local_import" and account_id is not None:
+        raise ValueError("Local imports have no source account")
+    if sort == "source_order":
+        if source == "local_import" or (collection_id is None) == (source == "all"):
+            raise ValueError("source_order requires exactly one remote source or collection_id")
+        if collection_id is None and account_id is None:
+            ids = list(await session.scalars(select(Account.id).limit(2)))
+            if len(ids) > 1:
+                raise ValueError("source_order requires an account ID for this source")
+            if not ids:
+                if cursor is not None:
+                    _read_cursor(cursor, sort)
+                return WorksPage([], 0, None if cursor is not None else (page or 1), page_size, None)
+            account_id = ids[0]
 
     filters = []
     search_filter = build_search_filter(q)
@@ -193,8 +219,6 @@ async def list_works(
         filters.append(Work.published_at <= format_utc(latest))
 
     if sort == "source_order":
-        if (collection_id is None) == (source == "all"):
-            raise ValueError("source_order requires exactly one of a source or collection_id")
         order_query, position = (
             (memberships, CollectionItem.sort_position)
             if collection_id is not None

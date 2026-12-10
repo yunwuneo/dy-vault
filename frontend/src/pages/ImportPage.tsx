@@ -77,9 +77,9 @@ export function ImportPage() {
     </header>
     <ImportSteps step={step} />
     {batchParam === null && <div className="segmented import-source-tabs" role="group" aria-label="导入来源">
-      <button className={mode === 'upload' ? 'selected' : ''} aria-pressed={mode === 'upload'} disabled={uploading}
+      <button type="button" className={mode === 'upload' ? 'selected' : ''} aria-pressed={mode === 'upload'} disabled={uploading}
         onClick={() => source('upload')}>上传文件 / 文件夹</button>
-      <button className={mode === 'scan' ? 'selected' : ''} aria-pressed={mode === 'scan'} disabled={uploading}
+      <button type="button" className={mode === 'scan' ? 'selected' : ''} aria-pressed={mode === 'scan'} disabled={uploading}
         onClick={() => source('scan')}>扫描服务器目录</button>
     </div>}
     {batchParam === null && <ErrorNotice error={config.error} retry={config.reload} />}
@@ -90,10 +90,10 @@ export function ImportPage() {
           ? errorText(error.code, error.message) : '批次仍在暂存，请从批次页继续操作。', 'warn')} />
       : <ImportDirectory config={config.data} reloadConfig={config.reload} onBatch={onBatch} useUpload={() => source('upload')} />)}
     {batchParam !== null && !batchId && <EmptyState title="批次编号无效"
-      action={<button className="button" onClick={onNew}>返回来源选择</button>} />}
+      action={<button type="button" className="button" onClick={onNew}>返回来源选择</button>} />}
     {selected.loading && <p className="muted" role="status">正在读取批次…</p>}
     <ErrorNotice error={selected.error} retry={reload}>
-      {!batch && batchId && <button className="button small" onClick={onNew}>返回来源选择</button>}
+      {!batch && batchId && <button type="button" className="button small" onClick={onNew}>返回来源选择</button>}
     </ErrorNotice>
     {batch && (batch.status === 'uploading' ? <StagedUpload key={batch.id} batch={batch} onBatch={onBatch} />
       : batch.status === 'scanning' ? <ImportScanning key={batch.id} batch={batch} onBatch={onBatch} />

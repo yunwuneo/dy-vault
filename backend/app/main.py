@@ -16,6 +16,7 @@ from starlette.types import Receive, Scope, Send
 from app import __version__
 from app.api.errors import AppError, install_error_handlers
 from app.api.v1.auth import LoginLimiter
+from app.api.v1.notifications import NotificationRequestMiddleware
 from app.api.v1.router import router
 from app.collectors.registry import CollectorRegistry, registry
 from app.config import Settings
@@ -29,12 +30,14 @@ from app.repositories.works_repo import WorksRepository
 from app.security.auth import compute_password_fingerprint, hash_password, require_authenticated
 from app.security.crypto import CredentialCipher, load_or_create_master_key
 from app.security.redaction import install_log_redaction
+from app.security.url_guard import OutboundUrlPolicy
 from app.services.account_service import AccountService
 from app.services.downloader import MediaDownloader
 from app.services.event_bus import EventBus
 from app.services.ingest_service import IngestService
 from app.services.media_streaming import MediaStreaming
-from app.services.notifier import InAppEventNotifier
+from app.services.notification_service import NotificationDispatcher
+from app.services.notifier import CompositeNotifier, InAppEventNotifier
 from app.services.runtime_settings import SettingsStore
 from app.services.scheduler import SyncScheduler
 from app.services.sync_coordinator import SyncCoordinator
@@ -123,14 +126,22 @@ async def _lifespan(app: FastAPI):
             jobs = state.jobs = JobsRepository(database, works)
             runtime_settings = state.runtime_settings = SettingsStore(database)
             await runtime_settings.load()
-            notifier = state.notifier = InAppEventNotifier(jobs, event_bus)
+            cipher = CredentialCipher(state.master_key)
+            dispatcher = state.notification_dispatcher = NotificationDispatcher(
+                jobs, cipher, OutboundUrlPolicy(
+                    settings.allow_private_webhooks, tuple(settings.webhook_allowed_hosts),
+                ), transport=state.notification_transport,
+            )
+            cleanup.push_async_callback(dispatcher.close)
+            dispatcher.start()
+            notifier = state.notifier = CompositeNotifier(InAppEventNotifier(jobs, event_bus), dispatcher)
             accounts = state.accounts = AccountService(
-                jobs, CredentialCipher(state.master_key), state.collector_registry,
+                jobs, cipher, state.collector_registry,
                 runtime_settings, event_bus, notifier,
             )
             downloader = state.downloader = MediaDownloader(
                 jobs, works, runtime_settings, event_bus,
-                client=state.media_client, transport=state.media_transport,
+                client=state.media_client, transport=state.media_transport, notifier=notifier,
             )
             cleanup.push_async_callback(downloader.close)
             coordinator = state.coordinator = SyncCoordinator(
@@ -227,6 +238,7 @@ def create_app(
     settings: Settings | None = None, *, collectors: CollectorRegistry | None = None,
     media_client: httpx.AsyncClient | None = None, media_transport: httpx.AsyncBaseTransport | None = None,
     resolver_client: httpx.AsyncClient | None = None,
+    notification_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     settings = settings if settings is not None else Settings()
     app = FastAPI(
@@ -243,9 +255,11 @@ def create_app(
     app.state.media_client = media_client
     app.state.media_transport = media_transport
     app.state.resolver_client = resolver_client
+    app.state.notification_transport = notification_transport
     app.state.password_hash = None
     app.state.password_fingerprint = None
     install_error_handlers(app)
+    app.add_middleware(NotificationRequestMiddleware)
     app.include_router(router)
     if settings.docs_enabled:
         _install_docs(app, settings)

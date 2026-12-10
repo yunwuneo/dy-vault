@@ -93,6 +93,7 @@ class EventBus:
         job_id: int,
         work_id: int,
         asset_id: int,
+        account_id: int | None = None,
     ) -> None:
         self.live_progress[task_id] = (downloaded, total)
         now = time.monotonic()
@@ -104,6 +105,7 @@ class EventBus:
                     "id": task_id,
                     "task_id": task_id,
                     "job_id": job_id,
+                    "account_id": account_id,
                     "work_id": work_id,
                     "asset_id": asset_id,
                     "status": "running",

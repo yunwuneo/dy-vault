@@ -172,8 +172,8 @@ export function ImportUpload({ config, onBatch, onStagedError }: {
       <strong>{read.pending ? '正在读取文件夹…' : '拖放文件或多级文件夹到这里'}</strong>
       <p className="muted">可混合选择视频、图片、音频和 JSON、NFO、TXT 元数据。</p>
       <div className="row wrap">
-        <button className="button" disabled={disabled} onClick={() => filePicker.current?.click()}><FilePlus size={16} />选择文件</button>
-        <button className="button" disabled={disabled} onClick={() => folderPicker.current?.click()}><FolderOpen size={16} />选择文件夹</button>
+        <button type="button" className="button" disabled={disabled} onClick={() => filePicker.current?.click()}><FilePlus size={16} />选择文件</button>
+        <button type="button" className="button" disabled={disabled} onClick={() => folderPicker.current?.click()}><FolderOpen size={16} />选择文件夹</button>
       </div>
       <input hidden ref={filePicker} type="file" multiple onChange={(event) => acceptPicked(event.currentTarget)} />
       <input hidden ref={folderPicker} type="file" multiple {...folderInput} onChange={(event) => acceptPicked(event.currentTarget)} />
@@ -182,10 +182,10 @@ export function ImportUpload({ config, onBatch, onStagedError }: {
     {(files.length > 0 || ignored > 0 || duplicates > 0) && <section className="stack tight" aria-label="已选择文件">
       <div className="spread wrap"><strong>已选择 {formatNumber(files.length)} 个文件</strong>
         <div className="row wrap">
-          {files.length > 0 && <button className="button small" disabled={disabled} onClick={() => filePicker.current?.click()}>继续添加</button>}
-          {oversized > 0 && <button className="button small" disabled={disabled} onClick={() => removeIssue('超出单文件上限')}>移除超限项</button>}
-          {invalidPaths > 0 && <button className="button small" disabled={disabled} onClick={() => removeIssue('路径不受支持')}>移除异常路径</button>}
-          <button className="button small" disabled={disabled} onClick={() => { setFiles([]); setIgnored(0); setDuplicates(0) }}>清空</button>
+          {files.length > 0 && <button type="button" className="button small" disabled={disabled} onClick={() => filePicker.current?.click()}>继续添加</button>}
+          {oversized > 0 && <button type="button" className="button small" disabled={disabled} onClick={() => removeIssue('超出单文件上限')}>移除超限项</button>}
+          {invalidPaths > 0 && <button type="button" className="button small" disabled={disabled} onClick={() => removeIssue('路径不受支持')}>移除异常路径</button>}
+          <button type="button" className="button small" disabled={disabled} onClick={() => { setFiles([]); setIgnored(0); setDuplicates(0) }}>清空</button>
         </div>
       </div>
       {(oversized > 0 || invalidPaths > 0) && <p className="notice tone-warn" role="alert">
@@ -204,7 +204,7 @@ export function ImportUpload({ config, onBatch, onStagedError }: {
           <Pill tone={issue && issue !== '将忽略' ? 'warn' : 'neutral'}>
             {issue ?? (entry.file.type || entry.file.name.split('.').at(-1)?.toUpperCase() || '文件')}
           </Pill>
-          <button className="button flat small icon-button" disabled={disabled} aria-label={`移除 ${entry.path}`}
+          <button type="button" className="button flat small icon-button" disabled={disabled} aria-label={`移除 ${entry.path}`}
             onClick={() => setFiles(files.filter(({ path }) => path !== entry.path))}><X size={15} /></button>
         </li>)}
       </ul>}
@@ -229,7 +229,7 @@ export function ImportUpload({ config, onBatch, onStagedError }: {
       <ProgressBar label="上传进度" value={ratio} />
       <div className="spread wrap">
         <p className="muted mono"><Bytes value={progress.bytes} /> / <Bytes value={total} /> · 已接收 {formatNumber(progress.files)} / {formatNumber(candidates.length)} 个 · {formatRate(progress.rate)}</p>
-        <button className="button small" disabled={startingScan || canceling} onClick={() => {
+        <button type="button" className="button small" disabled={startingScan || canceling} onClick={() => {
           setCanceling(true)
           controller.current?.abort('user')
         }}>取消上传</button>

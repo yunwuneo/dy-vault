@@ -25,5 +25,6 @@ async def patch_settings(request: Request, data: SettingsPatch) -> RuntimeSettin
     state = request.app.state
     settings = await state.runtime_settings.patch(data.model_dump(exclude_unset=True))
     state.accounts.refresh_pacers()
+    await state.coordinator.settings_changed()
     await state.downloader.settings_changed()
     return settings

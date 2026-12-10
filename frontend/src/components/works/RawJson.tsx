@@ -81,7 +81,7 @@ export function RawJson({ work, active, preferred }: { work: WorkDetail; active:
   const missing = error instanceof ApiError && error.status === 404
   return <div className="stack" hidden={!active}>
     <div className="segmented options" role="group" aria-label="原始 JSON 变体">
-      {variants.filter((value) => value !== 'import_source' || work.has_import_source).map((value) => <button key={value} disabled={!available[value]} className={value === variant ? 'selected' : ''}
+      {variants.filter((value) => value !== 'import_source' || work.has_import_source).map((value) => <button type="button" key={value} disabled={!available[value]} className={value === variant ? 'selected' : ''}
         aria-pressed={value === variant} title={!available[value] ? '此快照暂无文件' : undefined}
         onClick={() => { setSelection(value); setPlain(false) }}>{labels[value]}</button>)}
     </div>
@@ -91,13 +91,13 @@ export function RawJson({ work, active, preferred }: { work: WorkDetail; active:
           : <>
             <div className="row wrap">
               {!decoded?.large && decoded?.tree !== undefined && <>
-                <button className="button small" onClick={() => setPlain(!plain)}>{plain ? '树形视图' : '原文'}</button>
-                {!plain && <button className="button small" onClick={() => setExpansion((value) => ({
+                <button type="button" className="button small" onClick={() => setPlain(!plain)}>{plain ? '树形视图' : '原文'}</button>
+                {!plain && <button type="button" className="button small" onClick={() => setExpansion((value) => ({
                   expanded: !value.expanded, revision: value.revision + 1,
                 }))}>{expansion.expanded ? '收起至 2 层' : '展开全部'}</button>}
               </>}
               <CopyButton value={source} label="复制 JSON" />
-              <button className="button small" onClick={() => downloadRaw(source, work.aweme_id, variant)}>
+              <button type="button" className="button small" onClick={() => downloadRaw(source, work.aweme_id, variant)}>
                 <Download size={14} />下载 JSON
               </button>
             </div>

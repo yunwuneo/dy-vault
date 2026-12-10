@@ -6,7 +6,7 @@ from app.collectors.base import CollectorAdapter
 from app.collectors.cookie_parser import parse_credentials as parse_credentials
 from app.collectors.errors import CollectorError
 from app.collectors.f2_adapter.adapter import F2DouyinAdapter
-from app.collectors.pacer import RequestPacer
+from app.collectors.pacer import CompositeRequestPacer, RequestPacer
 
 DEFAULT_ADAPTER = "f2"
 
@@ -23,7 +23,7 @@ class CollectorRegistry:
         self._factories[name] = factory
 
     def get(
-        self, name: str = DEFAULT_ADAPTER, *, pacer: RequestPacer | None = None
+        self, name: str = DEFAULT_ADAPTER, *, pacer: RequestPacer | CompositeRequestPacer | None = None
     ) -> CollectorAdapter:
         factory = self._factories.get(name)
         if factory is None:
@@ -35,6 +35,6 @@ registry = CollectorRegistry()
 
 
 def get_adapter(
-    name: str = DEFAULT_ADAPTER, *, pacer: RequestPacer | None = None
+    name: str = DEFAULT_ADAPTER, *, pacer: RequestPacer | CompositeRequestPacer | None = None
 ) -> CollectorAdapter:
     return registry.get(name, pacer=pacer)

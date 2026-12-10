@@ -9,6 +9,7 @@ export type AssetRole = 'video_primary' | 'image_slide' | 'live_photo_video' | '
 export type AssetStatus = 'pending' | 'downloading' | 'ready' | 'failed' | 'unavailable'
 export type JobScope = 'all' | 'like' | 'bookmark' | 'collections' | 'single_collection' | 'manual_url' | 'retry_downloads'
 export type JobStatus = 'queued' | 'running' | 'paused_auth' | 'paused_verification' | 'succeeded' | 'partial_succeeded' | 'failed' | 'canceled'
+export type RetryState = 'none' | 'scheduled' | 'paused_account' | 'exhausted' | 'non_retryable'
 export type DownloadStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'url_expired' | 'canceled'
 export type EventLevel = 'info' | 'warning' | 'error'
 export type EventCategory = 'auth' | 'verification' | 'sync' | 'download' | 'availability' | 'system' | 'import'
@@ -30,9 +31,11 @@ export interface ApiKeyView {
 }
 export interface IssuedKey extends ApiKeyView { key: string }
 export interface Stats {
+  account_id: number | null
   total_works: number
   archived_works: number
   pending_or_failed_works: number
+  pending_retry_downloads: number
   unavailable_works: number
   by_work_type: Record<WorkType, number>
   by_archive_status: Record<string, number>
@@ -61,6 +64,11 @@ export interface CredentialsMeta {
   detected_format: string | null
 }
 export interface AccountView {
+  archived_at: string | null
+  is_archived: boolean
+  works_count: number
+  collections_count: number
+  can_delete: boolean
   id: number
   platform: string
   label: string
@@ -83,6 +91,7 @@ export interface AccountView {
   updated_at: string
 }
 export type AccountPatch = Partial<Pick<AccountView, 'label' | 'sec_uid' | 'sync_enabled' | 'sync_scopes' | 'poll_interval_minutes' | 'deep_sync_interval_days'>>
+export type AccountCreate = AccountPatch & { adapter_name?: string }
 export interface CredentialsInput {
   raw: string
   format?: CookieFormat
@@ -91,6 +100,14 @@ export interface CredentialsInput {
   verify_now?: boolean
 }
 export interface RuntimeSettings {
+  max_concurrent_sync_accounts: number
+  account_sync_stagger_sec: number
+  global_request_delay_min_sec: number
+  global_request_delay_max_sec: number
+  download_auto_retry_enabled: boolean
+  download_max_attempts: number
+  download_retry_base_delay_sec: number
+  download_retry_max_delay_sec: number
   request_delay_min_sec: number
   request_delay_max_sec: number
   download_concurrency: number
@@ -105,6 +122,9 @@ export interface RuntimeSettings {
   jitter_minutes: number
 }
 export interface JobView {
+  account_label: string
+  account_nickname: string | null
+  account_archived_at: string | null
   id: number
   account_id: number
   scope: JobScope
@@ -131,8 +151,15 @@ export type JobInput = { account_id: number } & (
   | { scope: 'single_collection'; mode?: 'incremental' | 'deep' | null; collection_id: number }
   | { scope: 'retry_downloads'; mode?: 'single' | null; collection_id?: null }
 )
-export interface JobQuery extends PageParams { status?: JobStatus; scope?: JobScope }
+export interface JobQuery extends PageParams { account_id?: number; status?: JobStatus; scope?: JobScope }
 export interface DownloadView {
+  account_id: number | null
+  account_label: string | null
+  account_nickname: string | null
+  account_archived_at: string | null
+  error_code: string | null
+  retry_scheduled: boolean
+  retry_state: RetryState
   id: number
   job_id: number | null
   work_id: number
@@ -153,8 +180,11 @@ export interface DownloadView {
   asset_role: AssetRole | null
   asset_sort_order: number
 }
-export interface DownloadQuery extends PageParams { status?: DownloadStatus[] }
+export interface DownloadQuery extends PageParams { account_id?: number; job_id?: number; retry_pending?: boolean; status?: DownloadStatus[] }
 export interface EventView {
+  account_label: string | null
+  account_nickname: string | null
+  account_archived_at: string | null
   id: number
   account_id: number | null
   job_id: number | null
@@ -168,11 +198,21 @@ export interface EventView {
   created_at: string
 }
 export interface EventQuery extends PageParams {
+  account_id?: number
   level?: EventLevel
   category?: EventCategory
   unacknowledged_only?: boolean
 }
+export interface WorkAccountSummary {
+  id: number
+  label: string
+  nickname: string | null
+  archived_at: string | null
+  sources: ('like' | 'bookmark' | 'collection' | 'manual_url')[]
+  has_present_relation: boolean
+}
 export interface WorkSummary {
+  accounts: WorkAccountSummary[]
   id: number
   platform: string
   aweme_id: string
@@ -223,11 +263,17 @@ interface RelatedWork {
   removed_at: string | null
 }
 export interface WorkRelationView extends RelatedWork {
+  account_label: string | null
+  account_nickname: string | null
+  account_archived_at: string | null
   account_id: number | null
   source_type: Source
   source_input_url: string | null
 }
 export interface MembershipView extends RelatedWork {
+  account_label: string | null
+  account_nickname: string | null
+  account_archived_at: string | null
   collection_id: number
   account_id: number
   remote_id: string
@@ -235,6 +281,12 @@ export interface MembershipView extends RelatedWork {
   collection_state: RelationState
 }
 export interface AssetView {
+  error_code: string | null
+  attempt_count: number | null
+  max_attempts: number | null
+  next_retry_at: string | null
+  retry_scheduled: boolean
+  retry_state: RetryState
   id: number
   role: AssetRole
   sort_order: number
@@ -317,6 +369,9 @@ export interface IngestView {
   job_id: number | null
 }
 export interface CollectionView {
+  account_label: string
+  account_nickname: string | null
+  account_archived_at: string | null
   id: number
   account_id: number
   remote_id: string
@@ -333,16 +388,21 @@ export interface CollectionView {
   last_sync_at: string | null
   cover_thumb_urls: string[]
 }
-export interface DownloadUpdate extends Pick<DownloadView, 'id' | 'job_id' | 'work_id' | 'asset_id' | 'status' | 'bytes_downloaded' | 'bytes_total' | 'last_error'> {
+export interface DownloadProgress extends Pick<DownloadView, 'id' | 'job_id' | 'account_id' | 'work_id' | 'asset_id' | 'bytes_downloaded' | 'bytes_total'> {
+  task_id: number
+  status: 'running'
+}
+export interface DownloadUpdate extends Pick<DownloadView, 'id' | 'job_id' | 'work_id' | 'asset_id' | 'status' | 'bytes_downloaded' | 'bytes_total' | 'last_error'
+  | 'account_id' | 'attempt_count' | 'max_attempts' | 'next_retry_at' | 'error_code' | 'retry_scheduled' | 'retry_state'> {
   task_id: number
 }
-export type DownloadProgress = Omit<DownloadUpdate, 'last_error' | 'status'> & { status: 'running' }
 export interface StreamEvents {
   'job.updated': JobView
   'download.updated': DownloadUpdate
   'download.progress': DownloadProgress
   'work.archived': { id: number; work_id: number; aweme_id: string; archive_status: ArchiveStatus }
-  'account.status_changed': Pick<AccountView, 'id' | 'auth_status' | 'auth_status_reason'> & { account_id: number }
+  'account.status_changed': Pick<AccountView, 'id' | 'auth_status' | 'auth_status_reason' | 'archived_at'> & { account_id: number }
+  'account.deleted': { id: number; account_id: number }
   'event.created': EventView
   'import.updated': ImportBatchView
   'import.progress': ImportProgressEvent

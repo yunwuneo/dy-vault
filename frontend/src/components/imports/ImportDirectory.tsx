@@ -27,8 +27,8 @@ export function ImportDirectory({ config, reloadConfig, useUpload, onBatch }: {
   }
   if (!config.directory_scan_enabled) return <section className="panel stack import-source-panel">
     <EmptyState title="服务器导入目录未挂载或未启用"
-      action={<div className="row wrap"><button className="button" onClick={retry}>重新检测</button>
-        <button className="button primary" onClick={useUpload}>改用上传文件</button></div>}>
+      action={<div className="row wrap"><button type="button" className="button" onClick={retry}>重新检测</button>
+        <button type="button" className="button primary" onClick={useUpload}>改用上传文件</button></div>}>
       将来源目录以只读方式挂载到容器后，再检测挂载状态。
     </EmptyState>
     <pre className="import-compose mono"><code>{`services:

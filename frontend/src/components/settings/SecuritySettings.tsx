@@ -63,10 +63,10 @@ export function SecuritySettings() {
   return <section className="panel stack" id="security" aria-labelledby="security-title">
     <div className="panel-heading"><h2 id="security-title">访问安全</h2><Pill>password</Pill></div>
     <div className="spread wrap"><p className="muted">管理员登录使用 HttpOnly 会话 Cookie。</p>
-      <button className="button" disabled={logoutAction.pending} onClick={() => void logoutAction.run(logout)}><LogOut size={15} />退出登录</button></div>
+      <button type="button" className="button" disabled={logoutAction.pending} onClick={() => void logoutAction.run(logout)}><LogOut size={15} />退出登录</button></div>
     <ErrorNotice error={logoutAction.error} />
     <div className="panel-heading"><h3>API Key</h3>
-      <button className="button primary" onClick={() => setCreating(true)}><KeyRound size={15} />创建 API Key</button></div>
+      <button type="button" className="button primary" onClick={() => setCreating(true)}><KeyRound size={15} />创建 API Key</button></div>
     {keys.loading && <p className="muted" role="status">正在读取密钥列表…</p>}
     <ErrorNotice error={keys.error} retry={keys.reload} />
     {keys.data?.length === 0 && <p className="panel-empty">尚未创建 API Key。</p>}
@@ -75,7 +75,7 @@ export function SecuritySettings() {
       <tbody>{keys.data.map((item) => <tr key={item.id}>
         <td>{item.name}</td><td><code>{item.key_prefix}••••</code></td><td><Time value={item.last_used_at} fallback="尚未使用" /></td>
         <td><Pill tone={item.revoked_at ? 'neutral' : 'ok'} dot>{item.revoked_at ? '已吊销' : '有效'}</Pill></td>
-        <td>{!item.revoked_at && <button className="button small" onClick={() => { revoke.setError(undefined); setRevoking(item) }}>吊销</button>}</td>
+        <td>{!item.revoked_at && <button type="button" className="button small" onClick={() => { revoke.setError(undefined); setRevoking(item) }}>吊销</button>}</td>
       </tr>)}</tbody>
     </table></div>}
     {creating && <CreateKey close={() => setCreating(false)} refresh={keys.reload} />}
@@ -83,8 +83,8 @@ export function SecuritySettings() {
       <div className="dialog-body stack"><p>确认吊销 <strong>{revoking.name}</strong> <code>{revoking.key_prefix}••••</code>？</p>
         <p className="muted">使用此密钥的客户端将立即失去访问权限。此操作不可撤销。</p>
         <ErrorNotice error={revoke.error} /><div className="actions">
-          <button className="button" disabled={revoke.pending} onClick={() => setRevoking(undefined)}>返回</button>
-          <button className="button danger" disabled={revoke.pending} onClick={() => void revoke.run(async () => {
+          <button type="button" className="button" disabled={revoke.pending} onClick={() => setRevoking(undefined)}>返回</button>
+          <button type="button" className="button danger" disabled={revoke.pending} onClick={() => void revoke.run(async () => {
             await api.revokeKey(revoking.id)
             setRevoking(undefined)
             keys.reload()

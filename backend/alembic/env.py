@@ -13,9 +13,43 @@ def include_object(object_, name, type_, reflected, compare_to) -> bool:
     return type_ != "table" or not name.startswith("works_fts")
 
 
+def _reflect_inline_foreign_key_actions(engine):
+    # SQLite's dialect gets inline FK columns from PRAGMA but reads actions only
+    # from table-level FOREIGN KEY declarations. ALTER ADD COLUMN uses inline DDL.
+    original = engine.dialect.get_foreign_keys
+
+    def get_foreign_keys(connection, table_name, schema=None, **kwargs):
+        reflected = original(connection, table_name, schema=schema, **kwargs)
+        if table_name != "download_tasks":
+            return reflected
+        rows = connection.exec_driver_sql(
+            'SELECT "from", "table", "to", on_delete, on_update '
+            'FROM pragma_foreign_key_list(?, ?)',
+            (table_name, schema or "main"),
+        )
+        actions = {
+            (source, target, column): {
+                key: value for key, value in (("ondelete", on_delete), ("onupdate", on_update))
+                if value != "NO ACTION"
+            }
+            for source, target, column, on_delete, on_update in rows
+        }
+        return [
+            {**fk, "options": {
+                **fk["options"],
+                **actions.get((fk["constrained_columns"][0], fk["referred_table"], fk["referred_columns"][0]), {}),
+            }}
+            if len(fk["constrained_columns"]) == len(fk["referred_columns"]) == 1 else fk
+            for fk in reflected
+        ]
+
+    engine.dialect.get_foreign_keys = get_foreign_keys
+
+
 def run_migrations_online() -> None:
     url = make_url(database_url).set(drivername="sqlite")
     engine = create_engine(url, hide_parameters=True)
+    _reflect_inline_foreign_key_actions(engine)
     # A future batch revision that recreates a referenced table must be run with this
     # attribute set. SQLite cannot toggle foreign_keys inside an active transaction.
     rebuild = config.attributes.get("sqlite_batch_rebuild", False)
