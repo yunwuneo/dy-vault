@@ -47,13 +47,15 @@ class IngestService:
         self.client = client
 
     async def ingest(self, account_id: int, input_text: str) -> IngestResult:
+        self.works.storage.require_writable_layout()
         self.accounts.require_sync_ready(await self.accounts.get(account_id))
         resolved = await resolve_douyin_work_url(input_text, client=self.client)
         aweme_id = resolved.aweme_id
         async with self.works.ingest_lock(aweme_id), self.coordinator.enqueue_lock:
+            layout = self.works.storage.require_writable_layout()
             self.accounts.require_sync_ready(await self.accounts.get(account_id))
             job = None
-            async with self.works.archive_transaction() as (session, affected):
+            async with self.works.archive_transaction(layout=layout) as (session, affected):
                 now = utc_now()
                 work = await session.scalar(
                     select(Work).where(
@@ -69,7 +71,7 @@ class IngestService:
                         availability="active",
                         archive_status="pending",
                         is_stub=1,
-                        storage_rel_dir=self.works.layout.compute_work_rel_dir(aweme_id, None),
+                        storage_rel_dir=layout.compute_work_rel_dir(aweme_id, None),
                         first_seen_at=now,
                         last_seen_at=now,
                     )
@@ -186,6 +188,7 @@ class IngestService:
         )
 
     async def retry_work(self, work_id: int, account_id: int | None) -> SyncJob:
+        self.works.storage.require_writable_layout()
         work = await self.works.get_work(work_id)
         if work is None:
             raise AppError(404, "NOT_FOUND", "Work not found")

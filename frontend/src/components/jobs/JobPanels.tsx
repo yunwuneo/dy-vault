@@ -53,7 +53,7 @@ function Filter({ label, value, options, onChange }: {
 
 export function TriggerSync({ params }: { params: URLSearchParams }) {
   const { nonArchivedAccounts, activeAccounts, selectedAccount, selectedAccountId, showAccountContext,
-    collections, listJobForAccount, updateJob, notify } = useVault()
+    collections, listJobForAccount, updateJob, notify, writePause } = useVault()
   const initialCreatorId = params.get('trigger_scope') === 'single_creator' ? positiveId(params.get('creator_id')) : undefined
   const [creatorId, setCreatorId] = useState(initialCreatorId)
   const creator = useResource(creatorId ? String(creatorId) : null, (signal) => api.creator(creatorId!, signal), 'creators')
@@ -73,13 +73,13 @@ export function TriggerSync({ params }: { params: URLSearchParams }) {
   const available = collections.data?.some((item) => item.id === targetId && item.account_id === account?.id && item.state === 'present')
   const creatorAvailable = creator.data?.account_id === account?.id && creator.data?.kind === 'online'
     && creator.data.state === 'active' && !creatorUnavailable(creator.data)
-  const disabled = Boolean(creatorAccountIssue(account)) || Boolean(listJob) || action.pending
+  const disabled = !!writePause || Boolean(creatorAccountIssue(account)) || Boolean(listJob) || action.pending
     || (scope === 'single_collection' && !available) || (scope === 'single_creator' && !creatorAvailable)
   return <section className="panel stack" aria-labelledby="trigger-title">
     <div className="panel-heading"><h2 id="trigger-title">手动触发同步</h2>
       {selectedAccountId === undefined && nonArchivedAccounts.length >= 2 &&
-        <button type="button" className="button primary small" disabled={action.pending || !idleAccounts.length}
-          title="为没有运行中或排队同步任务的正常账号提交增量同步"
+        <button type="button" className="button primary small" disabled={!!writePause || action.pending || !idleAccounts.length}
+          title={writePause?.message ?? '为没有运行中或排队同步任务的正常账号提交增量同步'}
           onClick={() => void action.run(async () => {
             let queued = 0
             try {
@@ -152,8 +152,9 @@ export function TriggerSync({ params }: { params: URLSearchParams }) {
         </p>
       </div>
       <ErrorNotice error={action.error} />
-      <button className="button primary fit" type="submit" disabled={disabled}><CirclePlay size={16} />
+      <button className="button primary fit" type="submit" disabled={disabled} title={writePause?.message}><CirclePlay size={16} />
         {listJob ? '列表同步进行中' : action.pending ? '正在提交…' : mode === 'deep' ? creatorScope ? confirmDeep ? '确认并执行深度全量' : '深度全量…' : '确认并执行深度对账' : '执行增量同步'}</button>
+      {writePause && <small className="muted" role="status">{writePause.message}同步。</small>}
       {confirmDeep && <button type="button" className="text-button fit" onClick={() => setConfirmDeep(false)}>返回</button>}
       {account?.auth_status !== 'active' && <span className="muted"><Link to={account ? accountSettingsLink(account.id) : '/settings#account'}>账号状态 · {account ? accountLabels[account.auth_status] : '待配置'}</Link></span>}
     </form>
@@ -185,7 +186,7 @@ function DownloadRow({ item }: { item: DownloadView }) {
   const total = live?.bytes_total ?? item.bytes_total
   const ratio = total ? current / total : null
   const retryable = item.status === 'failed' || item.status === 'url_expired'
-  const { accountMap, activeAccounts, selectedAccount, selectedAccountId, showAccountContext, notify, updateJob } = useVault()
+  const { accountMap, activeAccounts, selectedAccount, selectedAccountId, showAccountContext, notify, updateJob, writePause } = useVault()
   const account = item.account_id === null ? undefined : accountMap.get(item.account_id)
   const retryAllowed = !selectedAccount?.is_archived && (account ? !account.is_archived && account.auth_status === 'active' : activeAccounts.length > 0)
   const action = useAction()
@@ -207,9 +208,9 @@ function DownloadRow({ item }: { item: DownloadView }) {
           {item.last_error && <p>{item.last_error}</p>}
         </div>
       </Disclosure> : <span />}
-      {retryable && <button type="button" className="button small" disabled={action.pending || !retryAllowed}
-        title={item.status === 'url_expired' || item.error_code === 'DOWNLOAD_URL_EXPIRED'
-          ? '媒体链接已过期，重试时会刷新作品详情。' : '重试该作品全部待下载与失败资产'}
+      {retryable && <button type="button" className="button small" disabled={!!writePause || action.pending || !retryAllowed}
+        title={writePause?.message ?? (item.status === 'url_expired' || item.error_code === 'DOWNLOAD_URL_EXPIRED'
+          ? '媒体链接已过期，重试时会刷新作品详情。' : '重试该作品全部待下载与失败资产')}
         onClick={() => void action.run(async () => {
           const job = await api.retryWork(item.work_id, account?.id)
           updateJob(job)
@@ -225,7 +226,7 @@ export function DownloadQueue({ params, change }: PanelProps) {
   const tab = enumParam(params.get('download_status'), downloadTabs) ?? 'active'
   const status = downloadTabs[tab]?.status
   const page = positiveId(params.get('download_page')) ?? 1
-  const { selectedAccountId, selectedAccount, allAccounts, nonArchivedAccounts, activeAccounts, notify, updateJob } = useVault()
+  const { selectedAccountId, selectedAccount, allAccounts, nonArchivedAccounts, activeAccounts, notify, updateJob, writePause } = useVault()
   const rows = useResource(`downloads:${selectedAccountId}:${tab}:${page}`,
     (signal) => api.downloads({ account_id: selectedAccountId, status, page, page_size: 20 }, signal), 'downloads')
   const { mutate } = rows
@@ -242,6 +243,7 @@ export function DownloadQueue({ params, change }: PanelProps) {
   const targets = selectedAccount ? activeAccounts.filter(({ id }) => id === selectedAccount.id) : activeAccounts
   const retryLabel = allAccounts.length > 1 && selectedAccountId !== undefined ? '重试本账号失败' : '重试全部失败'
   function retry(account: AccountView) {
+    if (writePause) return
     void action.run(async () => {
       const job = await api.retryFailed(account.id)
       updateJob(job)
@@ -251,7 +253,7 @@ export function DownloadQueue({ params, change }: PanelProps) {
   }
   return <section className="panel stack" aria-labelledby="downloads-title">
     <div className="panel-heading"><h2 id="downloads-title">下载队列</h2>
-      {!selectedAccount && nonArchivedAccounts.length >= 2 ? <details className="popover account-sync-menu" onKeyDown={(event) => {
+      {!writePause && !selectedAccount && nonArchivedAccounts.length >= 2 ? <details className="popover account-sync-menu" onKeyDown={(event) => {
         if (event.key !== 'Escape' || !event.currentTarget.open) return
         event.preventDefault()
         event.stopPropagation()
@@ -268,9 +270,10 @@ export function DownloadQueue({ params, change }: PanelProps) {
               retry(account)
             }}><AccountBadge account={account} label /></button>)}
         </div>
-      </details> : <button type="button" className="button small" disabled={action.pending || !targets.length}
+      </details> : <button type="button" className="button small" disabled={!!writePause || action.pending || !targets.length} title={writePause?.message}
         onClick={() => { if (targets[0]) retry(targets[0]) }}><RefreshCw size={14} />{retryLabel}</button>}
     </div>
+    {writePause && <small className="muted" role="status">{writePause.message}下载重试。</small>}
     <div className="segmented options fit" role="group" aria-label="下载状态">
       {Object.entries(downloadTabs).map(([key, item]) => <button type="button" key={key} className={key === tab ? 'selected' : ''}
         aria-pressed={key === tab} onClick={() => change({ download_status: key === 'active' ? undefined : key, download_page: undefined })}>{item.label}</button>)}

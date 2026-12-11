@@ -136,7 +136,7 @@ const switches = [
 type SettingsDraft = Partial<Record<NumericKey, string> & Pick<RuntimeSettings, typeof switches[number]['key']>>
 
 export function DownloadSettings({ settings }: { settings: RuntimeSettings }) {
-  const { settings: resource, stats, notify } = useVault()
+  const { settings: resource, stats, storage, notify } = useVault()
   const [draft, setDraft] = useState<SettingsDraft>({})
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const fieldId = useId()
@@ -200,10 +200,16 @@ export function DownloadSettings({ settings }: { settings: RuntimeSettings }) {
         </div>
       </div>
     }
-    const freeSpace = key === 'min_free_disk_mb' && stats.data && <small className="subtle settings-free-space">
-      可用 /library <Bytes value={stats.data.library_free_bytes} /> · /data <Bytes value={stats.data.data_free_bytes} />
+    if (key !== 'min_free_disk_mb') return numberField(field)
+    const archive = storage.data
+    const freeSpace = (archive || stats.data) && <small className="subtle settings-free-space">
+      可用 <abbr title={archive?.configured_path}>媒体库</abbr> <Bytes value={archive ? archive.library_disk.free_bytes : stats.data?.library_free_bytes} />
+      {' · 数据卷 '}<Bytes value={archive?.data.free_bytes ?? stats.data?.data_free_bytes} />
     </small>
-    return numberField(field, freeSpace)
+    return <div className="stack tight" key={key}>
+      {numberField(field, freeSpace)}
+      {archive && <Link className="text-button fit" to="#storage">管理存储位置</Link>}
+    </div>
   }
   return <form className="panel stack" id="download-settings" aria-labelledby="download-settings-title" onSubmit={(event) => {
     event.preventDefault()

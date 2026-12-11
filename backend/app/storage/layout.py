@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 
@@ -99,9 +100,16 @@ def asset_filename(role: str, sort_order: int, extension: str) -> str:
     raise ValueError("Invalid role, sort order or media extension")
 
 
+@dataclass(frozen=True, init=False)
 class LibraryLayout:
+    root: Path
+
     def __init__(self, library_root: Path) -> None:
-        self.root = library_root.resolve()
+        object.__setattr__(self, "root", library_root.resolve())
+
+    @property
+    def vault_marker_path(self) -> Path:
+        return self._unalias(".dy-vault-library.json")
 
     @property
     def tmp_dir(self) -> Path:
@@ -146,7 +154,7 @@ class LibraryLayout:
             raise ValueError("Invalid library path")
         try:
             path = (self.root / relative).resolve()
-        except (OSError, RuntimeError) as exc:
+        except RuntimeError as exc:
             raise ValueError("Invalid library path") from exc
         if not path.is_relative_to(self.root):
             raise ValueError("Library path escapes the archive root")

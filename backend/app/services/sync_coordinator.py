@@ -55,6 +55,14 @@ from app.services.event_bus import EventBus
 from app.services.notifier import Notifier
 from app.services.runtime_settings import SettingsStore
 from app.storage.layout import is_local_work_id
+from app.storage.manager import StorageUnavailableError, StorageWriteFrozenError
+
+_RECOVER_DOWNLOAD_CODES = (
+    "STARTUP_RECOVERY",
+    "STORAGE_OFFLINE",
+    "STORAGE_READ_ONLY",
+    "STORAGE_MIGRATION_ACTIVE",
+)
 
 logger = logging.getLogger(__name__)
 ACTIVE_JOB_STATUSES = ("queued", "running")
@@ -146,6 +154,8 @@ class SyncCoordinator:
         self._finish_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self.enqueue_lock = asyncio.Lock()
         self._stopping = False
+        self.startup_lock = asyncio.Lock()
+        self._startup_initialized = False
         self._slots = asyncio.Condition()
         self._waiting: deque[int] = deque()
         self._active_accounts: set[int] = set()
@@ -168,11 +178,15 @@ class SyncCoordinator:
                 while not self._stopping and not cancellation.is_set():
                     delay = None
                     config = self.settings.current
-                    if (self._waiting[0] == account_id
-                            and len(self._active_accounts) < config.max_concurrent_sync_accounts):
+                    if (
+                        self._waiting[0] == account_id
+                        and len(self._active_accounts) < config.max_concurrent_sync_accounts
+                    ):
                         delay = 0
                         if self._last_start and self._last_start[0] != account_id:
-                            delay = self._last_start[1] + config.account_sync_stagger_sec - loop.time()
+                            delay = (
+                                self._last_start[1] + config.account_sync_stagger_sec - loop.time()
+                            )
                         if delay <= 0:
                             self._active_accounts.add(account_id)
                             self._last_start = (account_id, loop.time())
@@ -192,15 +206,31 @@ class SyncCoordinator:
             self._active_accounts.discard(account_id)
             self._slots.notify_all()
 
+    def has_active_workers(self) -> bool:
+        return any(not worker.done() for worker in self._workers.values())
+
     async def start(self) -> None:
-        await self.works.cleanup_ignored_article_works()
+        await self.on_storage_online(force_startup_checks=True)
+
+    async def on_storage_online(self, *, force_startup_checks: bool = False) -> None:
+        async with self.startup_lock:
+            if self._stopping or not self.works.storage.is_writable:
+                return
+            if force_startup_checks or not self._startup_initialized:
+                await self.works.cleanup_ignored_article_works()
+                self._startup_initialized = True
+            await self._recover_queued_jobs()
+
+    async def _recover_queued_jobs(self) -> None:
         queued_retry = aliased(SyncJob)
         async with self.jobs.db.read_session() as session:
             queued = list(
                 await session.scalars(
-                    select(SyncJob.account_id).join(Account)
+                    select(SyncJob.account_id)
+                    .join(Account)
                     .where(SyncJob.status == "queued", Account.archived_at.is_(None))
-                    .group_by(SyncJob.account_id).order_by(func.min(SyncJob.id))
+                    .group_by(SyncJob.account_id)
+                    .order_by(func.min(SyncJob.id))
                 )
             )
             recovered = list(
@@ -209,7 +239,7 @@ class SyncCoordinator:
                     .join(DownloadTask, DownloadTask.job_id == SyncJob.id)
                     .join(Account, Account.id == SyncJob.account_id)
                     .where(
-                        SyncJob.error_code == "STARTUP_RECOVERY",
+                        SyncJob.error_code.in_(_RECOVER_DOWNLOAD_CODES),
                         DownloadTask.status == "queued",
                         Account.auth_status == "active",
                         Account.archived_at.is_(None),
@@ -233,7 +263,13 @@ class SyncCoordinator:
                     account_id, "retry_downloads", "single", trigger="startup_recovery"
                 )
             except AppError as error:
-                if error.code not in {"UPSTREAM_RATE_LIMITED", "ACCOUNT_ARCHIVED"}:
+                if error.code not in {
+                    "UPSTREAM_RATE_LIMITED",
+                    "ACCOUNT_ARCHIVED",
+                    "STORAGE_OFFLINE",
+                    "STORAGE_READ_ONLY",
+                    "STORAGE_MIGRATION_ACTIVE",
+                }:
                     raise
 
     async def close(self) -> None:
@@ -261,14 +297,14 @@ class SyncCoordinator:
         failed_only: bool = False,
         auto_retry: bool = False,
     ) -> SyncJob:
-        if (
-            (scope == "single_creator") != (creator_id is not None)
-            or (scope == "single_collection") != (collection_id is not None)
-        ):
+        if (scope == "single_creator") != (creator_id is not None) or (
+            scope == "single_collection"
+        ) != (collection_id is not None):
             raise AppError(422, "VALIDATION_ERROR", "Invalid sync scope and target combination")
         if scope in {"creators", "single_creator"} and mode not in {"incremental", "deep"}:
             raise AppError(422, "VALIDATION_ERROR", "Invalid creator sync mode")
         async with self.enqueue_lock:
+            self.works.storage.require_writable_layout()
             account = await self.accounts.get(account_id)
             async with self.jobs.db.write_transaction() as session:
                 if creator_id is not None:
@@ -293,23 +329,40 @@ class SyncCoordinator:
                     raise AppError(
                         409, "CONFLICT_JOB_RUNNING", "A list sync is already queued or running"
                     )
-                if auto_retry and await session.scalar(select(SyncJob.id).where(
-                    SyncJob.account_id == account_id, SyncJob.scope == "retry_downloads",
-                    SyncJob.status.in_(ACTIVE_JOB_STATUSES),
-                ).limit(1)) is not None:
-                    raise AppError(409, "CONFLICT_JOB_RUNNING", "An automatic retry is already queued or running")
+                if (
+                    auto_retry
+                    and await session.scalar(
+                        select(SyncJob.id)
+                        .where(
+                            SyncJob.account_id == account_id,
+                            SyncJob.scope == "retry_downloads",
+                            SyncJob.status.in_(ACTIVE_JOB_STATUSES),
+                        )
+                        .limit(1)
+                    )
+                    is not None
+                ):
+                    raise AppError(
+                        409,
+                        "CONFLICT_JOB_RUNNING",
+                        "An automatic retry is already queued or running",
+                    )
                 job = SyncJob(
                     account_id=account_id,
                     scope=scope,
                     mode=mode,
                     trigger=trigger,
-                    target_ref=str(creator_id or collection_id) if creator_id or collection_id else None,
+                    target_ref=str(creator_id or collection_id)
+                    if creator_id or collection_id
+                    else None,
                     current_stage=(
                         f"retry_work:{work_id}"
                         if work_id is not None
                         else "retry_failed"
                         if failed_only
-                        else "auto_retry" if auto_retry else None
+                        else "auto_retry"
+                        if auto_retry
+                        else None
                     ),
                 )
                 session.add(job)
@@ -323,7 +376,11 @@ class SyncCoordinator:
         self.wake(job.account_id)
 
     def wake(self, account_id: int) -> None:
-        if not self._stopping and account_id not in self._workers:
+        if (
+            not self._stopping
+            and self.works.storage.is_writable
+            and account_id not in self._workers
+        ):
             self._waiting.append(account_id)
             self._workers[account_id] = asyncio.create_task(self._worker(account_id))
 
@@ -357,12 +414,17 @@ class SyncCoordinator:
         message: str | None = None,
         **fields,
     ) -> None:
-        await self.downloader.close_queued(job.id, recover=code == "STARTUP_RECOVERY")
+        await self.downloader.close_queued(job.id, recover=code in _RECOVER_DOWNLOAD_CODES)
         if status in {"paused_auth", "paused_verification"}:
             async with self.jobs.db.write_transaction() as session:
-                await session.execute(update(DownloadTask).where(
-                    DownloadTask.job_id == job.id, DownloadTask.next_retry_at.is_not(None),
-                ).values(next_retry_at=None))
+                await session.execute(
+                    update(DownloadTask)
+                    .where(
+                        DownloadTask.job_id == job.id,
+                        DownloadTask.next_retry_at.is_not(None),
+                    )
+                    .values(next_retry_at=None)
+                )
         if status in {"paused_auth", "paused_verification", "failed", "canceled"}:
             async with self.jobs.db.read_session() as session:
                 latest = (
@@ -400,7 +462,7 @@ class SyncCoordinator:
     async def _worker(self, account_id: int) -> None:
         try:
             # Jobs are durable; read each next ID rather than keeping a second in-memory queue.
-            while not self._stopping:
+            while not self._stopping and self.works.storage.is_writable:
                 async with self.jobs.db.read_session() as session:
                     job = await session.scalar(
                         select(SyncJob)
@@ -429,7 +491,7 @@ class SyncCoordinator:
                     self._slots.notify_all()
             self._workers.pop(account_id, None)
             # A submission can race the last SELECT and the worker's exit.
-            if not self._stopping:
+            if not self._stopping and self.works.storage.is_writable:
                 async with self.jobs.db.read_session() as session:
                     queued = await session.scalar(
                         select(SyncJob.id)
@@ -454,6 +516,7 @@ class SyncCoordinator:
                 job, status="running", started_at=utc_now(), current_stage="starting"
             )
         try:
+            self.works.storage.require_writable_layout()
             async with self.accounts.lock(job.account_id):
                 account = await self.accounts.get(job.account_id)
                 self.accounts.require_sync_ready(account)
@@ -493,11 +556,17 @@ class SyncCoordinator:
                         )
                     case RateLimitedError():
                         await self.accounts.apply_rate_limit(
-                            account.id, account.credentials_updated_at, error.account_cooldown_until,
+                            account.id,
+                            account.credentials_updated_at,
+                            error.account_cooldown_until,
                         )
-                        await self._problem(job, "UPSTREAM_RATE_LIMITED", "Douyin request rate limited")
+                        await self._problem(
+                            job, "UPSTREAM_RATE_LIMITED", "Douyin request rate limited"
+                        )
                     case JobCanceled() if not self._stopping:
-                        await self._terminal(job, "canceled", "USER_CANCELED", "Canceled by the user")
+                        await self._terminal(
+                            job, "canceled", "USER_CANCELED", "Canceled by the user"
+                        )
                     case JobCanceled() | asyncio.CancelledError():
                         await self._terminal(
                             job, "failed", "STARTUP_RECOVERY", "Interrupted by shutdown"
@@ -512,6 +581,8 @@ class SyncCoordinator:
                         await self._problem(
                             job, "DISK_SPACE_LOW", "Insufficient free space for archiving"
                         )
+                    case StorageUnavailableError() | StorageWriteFrozenError():
+                        await self._terminal(job, "failed", error.code, error.message)
                     case AppError():
                         paused = {
                             "ACCOUNT_SESSION_EXPIRED": "paused_auth",
@@ -521,7 +592,11 @@ class SyncCoordinator:
                             job, paused.get(error.code, "failed"), error.code, error.message
                         )
                     case CollectorError(code="INCOMPLETE_POST_PAGE"):
-                        await self._problem(job, "INCOMPLETE_POST_PAGE", "Douyin returned an incomplete creator page")
+                        await self._problem(
+                            job,
+                            "INCOMPLETE_POST_PAGE",
+                            "Douyin returned an incomplete creator page",
+                        )
                     case CollectorError():
                         await self._record_upstream_failure(job, account)
                     case _:
@@ -564,6 +639,7 @@ class SyncCoordinator:
     async def _page_request(self, run: Run, call: Callable[[], Awaitable[T]]) -> T:
         for attempt in range(3):
             run.check_canceled()
+            self.works.storage.require_writable_layout()
             try:
                 return await call()
             except RateLimitedError as error:
@@ -609,7 +685,11 @@ class SyncCoordinator:
         )
 
     async def _refresh(self, run: Run, work: Work, expired: set[int]) -> bool:
-        if is_local_work_id(work.aweme_id) or work.aweme_id in run.refreshed or run.refresh_failures >= 5:
+        if (
+            is_local_work_id(work.aweme_id)
+            or work.aweme_id in run.refreshed
+            or run.refresh_failures >= 5
+        ):
             return False
         run.check_canceled()
         run.refreshed.add(work.aweme_id)
@@ -651,8 +731,13 @@ class SyncCoordinator:
         return False
 
     async def _download(
-        self, run: Run, work: Work, *, failed_only: bool = False,
-        reset_attempts: bool = False, due_asset_ids: set[int] | None = None,
+        self,
+        run: Run,
+        work: Work,
+        *,
+        failed_only: bool = False,
+        reset_attempts: bool = False,
+        due_asset_ids: set[int] | None = None,
     ) -> None:
         run.check_canceled()
         if work.availability != "active" and run.job.scope != "retry_downloads":
@@ -722,7 +807,12 @@ class SyncCoordinator:
             return
         async with self.jobs.db.read_session() as session:
             due = (
-                select(DownloadTask.work_id, DownloadTask.asset_id, DownloadTask.next_retry_at, DownloadTask.id)
+                select(
+                    DownloadTask.work_id,
+                    DownloadTask.asset_id,
+                    DownloadTask.next_retry_at,
+                    DownloadTask.id,
+                )
                 .join(Account, Account.id == DownloadTask.account_id)
                 .join(MediaAsset, MediaAsset.id == DownloadTask.asset_id)
                 .join(Work, Work.id == DownloadTask.work_id)
@@ -731,7 +821,9 @@ class SyncCoordinator:
             )
             first_works = (
                 select(due.c.work_id, func.min(due.c.next_retry_at).label("due_at"))
-                .group_by(due.c.work_id).order_by("due_at", due.c.work_id).limit(20)
+                .group_by(due.c.work_id)
+                .order_by("due_at", due.c.work_id)
+                .limit(20)
                 .subquery()
             )
             rows = await session.execute(
@@ -760,41 +852,61 @@ class SyncCoordinator:
         specific_work = bool(stage and stage.startswith("retry_work:"))
         async with self.jobs.db.read_session() as session:
             candidates = select(MediaAsset.id).where(
-                MediaAsset.work_id == Work.id, MediaAsset.status.in_(("pending", "failed")),
+                MediaAsset.work_id == Work.id,
+                MediaAsset.status.in_(("pending", "failed")),
             )
             owned_tasks = select(DownloadTask.id).where(
                 DownloadTask.work_id == Work.id,
                 or_(
                     DownloadTask.account_id == run.account.id,
-                    (DownloadTask.account_id.is_(None) & select(SyncJob.id).where(
-                        SyncJob.id == DownloadTask.job_id, SyncJob.account_id == run.account.id,
-                    ).exists()),
+                    (
+                        DownloadTask.account_id.is_(None)
+                        & select(SyncJob.id)
+                        .where(
+                            SyncJob.id == DownloadTask.job_id,
+                            SyncJob.account_id == run.account.id,
+                        )
+                        .exists()
+                    ),
                 ),
             )
             if failed_only:
-                candidates = candidates.where(or_(
-                    MediaAsset.status == "failed",
-                    owned_tasks.where(
-                        DownloadTask.asset_id == MediaAsset.id,
-                        or_(DownloadTask.status == "queued", pending_retry_condition()),
-                    ).correlate(Work, MediaAsset).exists(),
-                ))
+                candidates = candidates.where(
+                    or_(
+                        MediaAsset.status == "failed",
+                        owned_tasks.where(
+                            DownloadTask.asset_id == MediaAsset.id,
+                            or_(DownloadTask.status == "queued", pending_retry_condition()),
+                        )
+                        .correlate(Work, MediaAsset)
+                        .exists(),
+                    )
+                )
             wanted = select(Work).where(candidates.exists())
             if specific_work:
                 wanted = wanted.where(Work.id == int(stage.split(":")[1]))
             else:
-                wanted = wanted.where(or_(
-                    work_belongs_to_account(run.account.id),
-                    owned_tasks.where(DownloadTask.status.in_(
-                        ("queued", "failed", "url_expired") if failed_only else ("queued",)
-                    )).exists(),
-                ))
+                wanted = wanted.where(
+                    or_(
+                        work_belongs_to_account(run.account.id),
+                        owned_tasks.where(
+                            DownloadTask.status.in_(
+                                ("queued", "failed", "url_expired") if failed_only else ("queued",)
+                            )
+                        ).exists(),
+                    )
+                )
             works = list(await session.scalars(wanted.order_by(Work.id)))
         await self._change(run.job, current_stage="downloading")
         for work in works:
-            if not is_local_work_id(work.aweme_id) and not await self.works.ignore_article_if_needed(work):
+            if not is_local_work_id(
+                work.aweme_id
+            ) and not await self.works.ignore_article_if_needed(work):
                 await self._download(
-                    run, work, failed_only=failed_only, reset_attempts=failed_only or specific_work,
+                    run,
+                    work,
+                    failed_only=failed_only,
+                    reset_attempts=failed_only or specific_work,
                 )
 
     async def _sync(self, run: Run) -> None:
@@ -817,12 +929,18 @@ class SyncCoordinator:
             elif scope in {"creators", "single_creator"}:
                 if scope == "single_creator":
                     async with self.jobs.db.read_session() as session:
-                        creator = require_creator(await session.get(Creator, int(job.target_ref)), job.account_id)
+                        creator = require_creator(
+                            await session.get(Creator, int(job.target_ref)), job.account_id
+                        )
                         require_syncable_creator(creator)
                     creators = [creator]
                 else:
                     async with self.jobs.db.read_session() as session:
-                        creators = list(await session.scalars(enabled_creators(job.account_id).order_by(Creator.id)))
+                        creators = list(
+                            await session.scalars(
+                                enabled_creators(job.account_id).order_by(Creator.id)
+                            )
+                        )
                     creators_scanned = True
                 for creator in creators:
                     run.check_canceled()
@@ -873,7 +991,9 @@ class SyncCoordinator:
                 job,
                 "partial_succeeded" if job.assets_failed or run.anomalous else "succeeded",
                 run.anomaly_code,
-                "Skipped an incomplete or unavailable upstream dimension" if run.anomalous else None,
+                "Skipped an incomplete or unavailable upstream dimension"
+                if run.anomalous
+                else None,
                 works_disappeared=len(missing),
             )
 
@@ -895,20 +1015,32 @@ class SyncCoordinator:
         if dimension.creator is not None:
             detail["creator_id"] = dimension.creator.id
         await self.notifier.notify(
-            "warning", "sync", code, "Skipped an incomplete or unavailable upstream dimension",
-            account_id=run.account.id, job_id=run.job.id, detail=detail,
+            "warning",
+            "sync",
+            code,
+            "Skipped an incomplete or unavailable upstream dimension",
+            account_id=run.account.id,
+            job_id=run.job.id,
+            detail=detail,
         )
 
     async def _profile_changed(self, creator: Creator) -> None:
-        self.bus.publish("creator.updated", {
-            "id": creator.id, "creator_id": creator.id, "account_id": creator.account_id,
-            "state": creator.state,
-        })
+        self.bus.publish(
+            "creator.updated",
+            {
+                "id": creator.id,
+                "creator_id": creator.id,
+                "account_id": creator.account_id,
+                "state": creator.state,
+            },
+        )
         if self.creator_meta_refresh is not None:
             await self.creator_meta_refresh(creator.id)
 
     async def _refresh_creator(
-        self, run: Run, dimension: Dimension,
+        self,
+        run: Run,
+        dimension: Dimension,
     ) -> tuple[Creator, bool, bool]:
         creator = dimension.creator
         fresh = creator.profile_synced_at and (
@@ -917,11 +1049,17 @@ class SyncCoordinator:
         if run.job.mode != "deep" and fresh:
             return creator, False, creator.upstream_status not in {"banned", "not_found"}
         try:
-            profile = await self._page_request(run, lambda: run.adapter.fetch_user_profile(
-                run.credentials, creator.sec_uid,
-            ))
+            profile = await self._page_request(
+                run,
+                lambda: run.adapter.fetch_user_profile(
+                    run.credentials,
+                    creator.sec_uid,
+                ),
+            )
             if profile.sec_uid != creator.sec_uid:
-                raise CollectorError("Douyin returned a different creator", code="UNEXPECTED_SEC_UID")
+                raise CollectorError(
+                    "Douyin returned a different creator", code="UNEXPECTED_SEC_UID"
+                )
         except CreatorUnavailableError as error:
             async with self.jobs.db.write_transaction() as session:
                 current = require_creator(await session.get(Creator, creator.id), run.account.id)
@@ -934,7 +1072,11 @@ class SyncCoordinator:
         return current, True, not profile.is_banned
 
     async def _save_creator_profile(
-        self, creator_id: int, profile: CollectedCreatorProfile, *, authoritative: bool,
+        self,
+        creator_id: int,
+        profile: CollectedCreatorProfile,
+        *,
+        authoritative: bool,
     ) -> Creator:
         async with self.jobs.db.write_transaction() as session:
             creator = require_creator(await session.get(Creator, creator_id))
@@ -942,10 +1084,15 @@ class SyncCoordinator:
             now = utc_now()
             apply_creator_profile(creator, profile, now, authoritative=authoritative)
             record_change(session, "creator", creator.id, "upsert", now)
-        self.bus.publish("creator.updated", {
-            "id": creator.id, "creator_id": creator.id, "account_id": creator.account_id,
-            "state": creator.state,
-        })
+        self.bus.publish(
+            "creator.updated",
+            {
+                "id": creator.id,
+                "creator_id": creator.id,
+                "account_id": creator.account_id,
+                "state": creator.state,
+            },
+        )
         if previous_nickname != creator.nickname and self.creator_meta_refresh is not None:
             await self.creator_meta_refresh(creator.id)
         return creator
@@ -1000,14 +1147,29 @@ class SyncCoordinator:
                 items = unique_items
                 seen_count = len(seen_aweme_ids)
                 if not refreshed:
-                    profile_item = next((item for item in items if (
-                        item.author_sec_uid == creator.sec_uid and not item.is_stub and not item.is_ignored
-                    )), None)
+                    profile_item = next(
+                        (
+                            item
+                            for item in items
+                            if (
+                                item.author_sec_uid == creator.sec_uid
+                                and not item.is_stub
+                                and not item.is_ignored
+                            )
+                        ),
+                        None,
+                    )
                     if profile_item is not None:
-                        await self._save_creator_profile(creator.id, CollectedCreatorProfile(
-                            sec_uid=creator.sec_uid, nickname=profile_item.author_nickname,
-                            unique_id=profile_item.author_unique_id, signature=profile_item.author_signature,
-                        ), authoritative=False)
+                        await self._save_creator_profile(
+                            creator.id,
+                            CollectedCreatorProfile(
+                                sec_uid=creator.sec_uid,
+                                nickname=profile_item.author_nickname,
+                                unique_id=profile_item.author_unique_id,
+                                signature=profile_item.author_signature,
+                            ),
+                            authoritative=False,
+                        )
                         refreshed = True
             else:
                 seen_count += len(items)
@@ -1043,10 +1205,14 @@ class SyncCoordinator:
                         return False
                     if creator is not None:
                         await self._scan_warning(run, dimension, "ANOMALOUS_EMPTY_SYNC")
-                        await self.jobs.upsert_sync_cursor(job.account_id, key, last_incremental_at=utc_now())
+                        await self.jobs.upsert_sync_cursor(
+                            job.account_id, key, last_incremental_at=utc_now()
+                        )
                         return False
                 if (
-                    deep and creator is not None and previous >= 30
+                    deep
+                    and creator is not None
+                    and previous >= 30
                     and seen_count < max(10, int(previous * 0.3))
                     and reported >= int(previous * 0.8)
                 ):
@@ -1084,13 +1250,17 @@ class SyncCoordinator:
                 tail = True
                 seen_cursors = {cursor}
         progress = {"backfill_cursor": progress_cursor} if creator is not None else {}
-        await self.jobs.upsert_sync_cursor(job.account_id, key, last_incremental_at=utc_now(), **progress)
+        await self.jobs.upsert_sync_cursor(
+            job.account_id, key, last_incremental_at=utc_now(), **progress
+        )
         return True
 
     async def _fetch(self, run: Run, dimension: Dimension, cursor: str | None):
         adapter, credentials = run.adapter, run.credentials
         if dimension.creator is not None:
-            return await adapter.fetch_user_posts_page(credentials, dimension.creator.sec_uid, cursor)
+            return await adapter.fetch_user_posts_page(
+                credentials, dimension.creator.sec_uid, cursor
+            )
         if dimension.collection:
             return await adapter.fetch_collection_items_page(
                 credentials, dimension.collection.remote_id, cursor
@@ -1146,8 +1316,10 @@ class SyncCoordinator:
             existing = await self._lookup(item.aweme_id)
             known = False
             if existing and (
-                item.is_ignored and job.mode == "deep"
-                or not item.is_ignored and existing.archive_status in {"archived", "metadata_only"}
+                item.is_ignored
+                and job.mode == "deep"
+                or not item.is_ignored
+                and existing.archive_status in {"archived", "metadata_only"}
             ):
                 async with self.jobs.db.read_session() as session:
                     known = bool(
@@ -1180,7 +1352,11 @@ class SyncCoordinator:
             position = {"backfill": True} if tail else {"offset_in_scope": offset + index}
             if dimension.creator is not None:
                 await self.works.upsert_creator_work(
-                    dimension.creator.id, work.id, job_id=job.id, is_pinned=item.is_top, **position,
+                    dimension.creator.id,
+                    work.id,
+                    job_id=job.id,
+                    is_pinned=item.is_top,
+                    **position,
                 )
             elif dimension.collection:
                 await self.works.upsert_collection_item(

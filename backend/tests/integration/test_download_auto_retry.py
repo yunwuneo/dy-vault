@@ -155,7 +155,7 @@ async def test_scheduler_skips_unavailable_retries(vault, monkeypatch, blocked_b
     await client.patch(f"{API}/accounts/{account_id}", json={"sync_enabled": False})
     _, task = await seed_retry(app, account_id, one_slide("100"))
 
-    async def low_disk():
+    async def low_disk(_layout):
         raise DiskSpaceLowError
 
     if blocked_by == "disk":

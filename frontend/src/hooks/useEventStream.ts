@@ -2,7 +2,8 @@ import { useEffect, useEffectEvent, useState } from 'react'
 import { expireSession } from '../api/client'
 import type { StreamEvent } from '../api/types'
 import { downloadProgressStore } from '../stores/downloadProgressStore'
-import { emit, invalidate, invalidateSoon } from '../stores/updates'
+import { clearStorageMigrationProgress, rememberStorageCancellation, setStorageMigrationProgress } from '../stores/migrationProgressStore'
+import { emit, invalidate, invalidateSoon, invalidateStorage } from '../stores/updates'
 
 type StreamStatus = 'connecting' | 'connected' | 'reconnecting' | 'fallback'
 
@@ -62,6 +63,23 @@ function dispatch(event: StreamEvent) {
     case 'import.progress':
       emit(event.name, event.data)
       break
+    case 'storage.migration.progress':
+      setStorageMigrationProgress(event.data)
+      break
+    case 'storage.migration.updated': {
+      const { id, status, cleanup_status } = event.data
+      rememberStorageCancellation(event.data)
+      if (status !== 'running' && status !== 'switching' && cleanup_status !== 'running') clearStorageMigrationProgress(id)
+      emit(event.name, event.data)
+      invalidateStorage()
+      invalidateSoon(`storage-migration:${id}`)
+      invalidateSoon('storage-migrations')
+      break
+    }
+    case 'storage.location.updated':
+      emit(event.name, event.data)
+      invalidateStorage(true)
+      break
     case 'work.archived':
       emit(event.name, event.data)
       invalidateSoon('stats')
@@ -94,6 +112,7 @@ function dispatch(event: StreamEvent) {
       break
     case 'resync.required':
       downloadProgressStore.clear()
+      clearStorageMigrationProgress()
       invalidateSoon('resync', 300)
       break
   }
@@ -122,6 +141,7 @@ export function useEventStream(enabled: boolean, onAuthExpired: () => void) {
     function lostConnection() {
       offline = true
       downloadProgressStore.clear()
+      clearStorageMigrationProgress()
       warning ??= setTimeout(() => {
         if (!fallback) setStatus('reconnecting')
       }, 5000)
@@ -209,6 +229,7 @@ export function useEventStream(enabled: boolean, onAuthExpired: () => void) {
       clearTimeout(watchdog)
       clearTimeout(warning)
       downloadProgressStore.clear()
+      clearStorageMigrationProgress()
     }
   }, [enabled, attempt])
   return { status, reconnect: () => setAttempt((value) => value + 1) }

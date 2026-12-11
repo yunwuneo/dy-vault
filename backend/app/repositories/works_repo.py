@@ -61,6 +61,7 @@ from app.storage.layout import (
     validate_archive_work_id,
     validate_aweme_id,
 )
+from app.storage.manager import StorageManager, StorageUnavailableError, StorageWriteFrozenError
 
 logger = logging.getLogger(__name__)
 
@@ -254,12 +255,22 @@ async def clear_work_retries(session: AsyncSession, work_ids: list[int]) -> None
 
 
 class WorksRepository:
-    def __init__(self, db: DatabaseManager, layout: LibraryLayout) -> None:
+    def __init__(self, db: DatabaseManager, layout: StorageManager | LibraryLayout) -> None:
         self.db = db
-        self.layout = layout
+        self.storage = layout if isinstance(layout, StorageManager) else StorageManager.from_layout(layout)
         self._work_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._meta_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self._ingest_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+    @property
+    def layout(self) -> LibraryLayout:
+        return self.storage.layout
+
+    def _writable_layout(self, layout: LibraryLayout | None) -> LibraryLayout:
+        current = self.storage.require_writable_layout()
+        if layout is not None and layout != current:
+            raise StorageWriteFrozenError()
+        return layout or current
 
     def work_lock(self, aweme_id: str) -> asyncio.Lock:
         return self._work_locks.setdefault(validate_archive_work_id(aweme_id), asyncio.Lock())
@@ -278,26 +289,40 @@ class WorksRepository:
 
     @asynccontextmanager
     async def archive_transaction(
-        self,
+        self, *, layout: LibraryLayout | None = None,
     ) -> AsyncIterator[tuple[AsyncSession, set[int]]]:
         affected = set()
+        snapshot = layout or (self.layout if self.storage.is_writable else None)
 
         async def export_after_commit(session: AsyncSession) -> None:
-            for work_id in sorted(affected):
-                await self._export_meta(work_id, session)
+            if snapshot is not None:
+                for work_id in sorted(affected):
+                    await self._export_meta(work_id, session, layout=snapshot)
 
         async with self.db.write_transaction(after_commit=export_after_commit) as session:
             yield session, affected
 
-    async def _export_meta(self, work_id: int, session: AsyncSession) -> None:
+    async def _export_meta(
+        self, work_id: int, session: AsyncSession, *, layout: LibraryLayout | None = None,
+    ) -> None:
         async with self._meta_locks.setdefault(work_id, asyncio.Lock()):
+            if not self.storage.is_writable:
+                return
+            snapshot = layout or self.layout
             work = await session.get(Work, work_id, populate_existing=True)
-            if work is None:
+            if work is None or not self.storage.is_writable or snapshot != self.layout:
                 return
             try:
-                await export_committed_work(session, self.layout, work)
+                await self.storage.verify_writable_layout(snapshot)
+                await export_committed_work(session, snapshot, work)
+            except (StorageUnavailableError, StorageWriteFrozenError):
+                return
             except OSError as exc:
-                logger.warning("Could not export metadata for work %s (%s)", work_id, exc)
+                self.storage.schedule_io_recheck(exc, root=snapshot.root)
+                logger.warning(
+                    "Could not export metadata for work %s (%s)", work_id,
+                    redact_text(exc.strerror or str(exc)),
+                )
 
     async def refresh_work_meta(self, work_id: int) -> None:
         async with self.db.read_session() as session:
@@ -356,19 +381,19 @@ class WorksRepository:
                 record_change(session, "work", work_id, "upsert", now)
                 affected.add(work_id)
 
-    def _has_article_payload(self, work: Work) -> bool:
+    def _has_article_payload(self, layout: LibraryLayout, work: Work) -> bool:
         try:
-            directory = self.layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
+            directory = layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
         except ValueError:
             return False
         for name in ("raw_latest.json", "raw_initial.json"):
             try:
-                path = self.layout.work_file(directory / name)
+                path = layout.work_file(directory / name)
                 with open(
                     path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW)
                 ) as source:
                     payload = json.load(source)
-            except (OSError, ValueError, RecursionError):
+            except (FileNotFoundError, ValueError, RecursionError):
                 continue
             if isinstance(payload, Mapping):
                 return is_article_item(payload)
@@ -382,9 +407,16 @@ class WorksRepository:
         except ValueError:
             return False
         async with lock:
-            if work.upstream_reason == UNSUPPORTED_ARTICLE or await run_file_io(
-                self._has_article_payload, work
-            ):
+            unsupported = work.upstream_reason == UNSUPPORTED_ARTICLE
+            if not unsupported and self.storage.is_readable:
+                try:
+                    async with self.storage.track_read() as layout:
+                        unsupported = await run_file_io(self._has_article_payload, layout, work)
+                except OSError as exc:
+                    await self.storage.report_io_error(exc, root=layout.root)
+                except StorageUnavailableError:
+                    pass
+            if unsupported:
                 await self.ignore_unsupported_work(work.id)
                 return True
         return False
@@ -420,6 +452,7 @@ class WorksRepository:
         assets: Iterable[AssetCandidate] = (),
     ) -> Work:
         validate_aweme_id(aweme_id)
+        layout = self.storage.require_writable_layout()
         payload_id = payload.get("aweme_id")
         if payload_id is not None and str(payload_id) != aweme_id:
             raise ValueError("Payload belongs to a different work")
@@ -445,6 +478,7 @@ class WorksRepository:
         identity = (Work.platform == platform, Work.aweme_id == aweme_id)
         # Serialize sidecar publication and DB commits for this work in the single worker.
         async with self.ingest_lock(aweme_id):
+            await self.storage.verify_writable_layout(layout)
             async with self.db.read_session() as session:
                 existing = await session.scalar(select(Work).where(*identity))
                 existing_rel_dir = existing.storage_rel_dir if existing is not None else None
@@ -465,34 +499,41 @@ class WorksRepository:
                 if existing is None or (
                     published is not None
                     and self.is_ingest_placeholder(existing)
-                    and await self._can_move_placeholder(session, existing)
+                    and await self._can_move_placeholder(session, existing, layout)
                 ):
-                    storage_rel_dir = self.layout.compute_work_rel_dir(aweme_id, published)
+                    storage_rel_dir = layout.compute_work_rel_dir(aweme_id, published)
                 collision = select(Work.id).where(Work.storage_rel_dir == storage_rel_dir)
                 if storage_rel_dir != existing_rel_dir and await session.scalar(collision) is not None:
                     raise ValueError("Archive path already belongs to a different platform")
 
-            directory = self.layout.work_dir(storage_rel_dir, aweme_id=aweme_id)
-            raw_sha = None
-            if valid:
-                await run_file_io(
-                    write_raw_initial_once,
-                    directory,
-                    payload,
-                    availability=observed,
-                    work_type=kind,
-                )
-                raw_sha = await run_file_io(
-                    write_raw_latest,
-                    directory,
-                    payload,
-                    availability=observed,
-                    work_type=kind,
-                )
-            elif existing_rel_dir is None or observed in _TOMBSTONE_STATES:
-                raw_sha = await run_file_io(write_raw_tombstone, directory, payload)
+            self._writable_layout(layout)
+            try:
+                directory = await run_file_io(layout.work_dir, storage_rel_dir, aweme_id=aweme_id)
+                raw_sha = None
+                if valid:
+                    await run_file_io(
+                        write_raw_initial_once,
+                        directory,
+                        payload,
+                        availability=observed,
+                        work_type=kind,
+                    )
+                    raw_sha = await run_file_io(
+                        write_raw_latest,
+                        directory,
+                        payload,
+                        availability=observed,
+                        work_type=kind,
+                    )
+                elif existing_rel_dir is None or observed in _TOMBSTONE_STATES:
+                    raw_sha = await run_file_io(write_raw_tombstone, directory, payload)
+            except OSError as exc:
+                await self.storage.report_io_error(exc, root=layout.root)
+                if not self.storage.is_writable:
+                    self.storage.require_writable_layout()
+                raise
 
-            async with self.archive_transaction() as (session, affected):
+            async with self.archive_transaction(layout=layout) as (session, affected):
                 now = utc_now()
                 work = await session.scalar(select(Work).where(*identity))
                 fresh = work is None
@@ -569,7 +610,9 @@ class WorksRepository:
                 affected.add(work.id)
         return work
 
-    async def _can_move_placeholder(self, session: AsyncSession, work: Work) -> bool:
+    async def _can_move_placeholder(
+        self, session: AsyncSession, work: Work, layout: LibraryLayout,
+    ) -> bool:
         ready_asset = await session.scalar(
             select(MediaAsset.id)
             .where(MediaAsset.work_id == work.id, MediaAsset.status == "ready")
@@ -579,7 +622,7 @@ class WorksRepository:
             return False
 
         def has_archive_sidecars() -> bool:
-            directory = self.layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
+            directory = layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
             return any(
                 (directory / name).exists(follow_symlinks=False)
                 for name in (
@@ -676,9 +719,12 @@ class WorksRepository:
             work.archived_at = now
 
     async def set_asset_status(self, asset_id: int, status: str, **fields: Any) -> MediaAsset:
-        async with self.archive_transaction() as (session, affected):
+        layout = self.storage.require_writable_layout() if status == "ready" or fields.get("rel_path") else None
+        if layout is not None:
+            await self.storage.verify_writable_layout(layout)
+        async with self.archive_transaction(layout=layout) as (session, affected):
             asset = await self.update_asset_in_transaction(
-                session, affected, asset_id, status, **fields
+                session, affected, asset_id, status, layout=layout, **fields,
             )
         return asset
 
@@ -688,6 +734,8 @@ class WorksRepository:
         affected: set[int],
         asset_id: int,
         status: str,
+        *,
+        layout: LibraryLayout | None = None,
         **fields: Any,
     ) -> MediaAsset:
         if status not in ASSET_STATUSES or fields.keys() - _ASSET_FIELDS:
@@ -706,6 +754,7 @@ class WorksRepository:
         previous_archive = work.archive_status
         now = utc_now()
         if status == "ready":
+            layout = self._writable_layout(layout)
             relative = Path(fields.get("rel_path") or "")
             size = fields.get("file_size_bytes")
             sha256 = fields.get("sha256")
@@ -719,11 +768,14 @@ class WorksRepository:
                 raise ValueError(
                     "A ready asset requires its canonical file path, MIME, size and digest"
                 )
-            path = self.layout.work_file(self.layout.root / relative)
-            if not path.is_file() or path.stat().st_size != size:
-                raise ValueError("Ready asset is absent or its size differs from the archived file")
-            with path.open("rb") as file:
-                extension = media_extension(fields["mime_type"], file.read(64))
+            def read_extension() -> str:
+                path = layout.work_file(layout.root / relative)
+                if not path.is_file() or path.stat().st_size != size:
+                    raise ValueError("Ready asset is absent or its size differs from the archived file")
+                with path.open("rb") as file:
+                    return media_extension(fields["mime_type"], file.read(64))
+
+            extension = await run_file_io(read_extension)
             expected = Path(work.storage_rel_dir) / asset_filename(
                 asset.role, asset.sort_order, extension
             )
@@ -737,11 +789,9 @@ class WorksRepository:
             relative = Path(fields["rel_path"])
             if not relative.is_relative_to(work.storage_rel_dir):
                 raise ValueError("Asset path must belong to its work")
-            fields["rel_path"] = (
-                self.layout.work_file(self.layout.root / relative)
-                .relative_to(self.layout.root)
-                .as_posix()
-            )
+            layout = self._writable_layout(layout)
+            path = await run_file_io(layout.work_file, layout.root / relative)
+            fields["rel_path"] = path.relative_to(layout.root).as_posix()
         if fields.get("last_error"):
             fields["last_error"] = redact_text(fields["last_error"])
         if "is_h265" in fields:
@@ -842,11 +892,12 @@ class WorksRepository:
         work_type: str, metadata: Mapping[str, Any],
         prepared: dict[tuple[str, int], dict[str, Any]],
         historical: Iterable[tuple[str, int]], has_raw_initial: bool, raw_latest_sha: str | None,
-        has_import_source: bool,
+        has_import_source: bool, layout: LibraryLayout | None = None,
     ) -> tuple[Work, bool, list[DownloadTask], list[str]]:
         """Commit the prepared import while the caller holds both per-work locks."""
         validate_archive_work_id(aweme_id)
-        self.layout.work_dir(storage_rel_dir, aweme_id=aweme_id)
+        layout = self._writable_layout(layout)
+        await run_file_io(layout.work_dir, storage_rel_dir, aweme_id=aweme_id)
         now = utc_now()
         work = await session.scalar(select(Work).where(
             Work.platform == "douyin", Work.aweme_id == aweme_id,
@@ -1021,8 +1072,9 @@ class WorksRepository:
         raw_meta: Mapping[str, Any] | None = None,
     ) -> Collection:
         if cover_rel_path is not None:
-            cover = self.layout.resolve_safe_path(cover_rel_path)
-            cover_rel_path = cover.relative_to(self.layout.root).as_posix()
+            layout = self.storage.require_writable_layout()
+            cover = await run_file_io(layout.resolve_safe_path, cover_rel_path)
+            cover_rel_path = cover.relative_to(layout.root).as_posix()
         async with self.archive_transaction() as (session, affected):
             now = utc_now()
             collection = await session.scalar(
@@ -1175,10 +1227,15 @@ class WorksRepository:
         """Apply the difference after a complete, non-anomalous scan and return missing work IDs."""
         if not completed:
             return set()
+        layout = self.storage.require_writable_layout()
+        await self.storage.verify_writable_layout(layout)
         sources = set() if completed_sources is None else set(completed_sources)
         collection_ids = set() if completed_collection_ids is None else set(completed_collection_ids)
         creator_ids = set(completed_creator_ids or ())
-        async with self.archive_transaction() as (session, affected):
+        async with (
+            self._report_reconcile_storage_errors(layout),
+            self.archive_transaction(layout=layout) as (session, affected),
+        ):
             job = await session.get(SyncJob, job_id)
             if job is None:
                 raise LookupError("Sync job does not exist")
@@ -1281,8 +1338,18 @@ class WorksRepository:
                 )
             return await self._settle_missing(
                 session, affected, now, previously_removed=previously_removed,
-                write_tombstones=write_missing_tombstones,
+                layout=layout if write_missing_tombstones else None,
             )
+
+    @asynccontextmanager
+    async def _report_reconcile_storage_errors(self, layout: LibraryLayout) -> AsyncIterator[None]:
+        try:
+            yield
+        except OSError as exc:
+            await self.storage.report_io_error(exc, root=layout.root)
+            if not self.storage.is_writable:
+                self.storage.require_writable_layout()
+            raise
 
     @staticmethod
     async def _reconcile_relations(
@@ -1378,7 +1445,7 @@ class WorksRepository:
         now: str,
         *,
         previously_removed=None,
-        write_tombstones: bool = False,
+        layout: LibraryLayout | None = None,
     ) -> set[int]:
         if not affected and previously_removed is None:
             return set()
@@ -1422,13 +1489,18 @@ class WorksRepository:
             _snapshot(session, work, "availability_changed", now, raw_sha=None)
             record_change(session, "work", work.id, "state_changed", now)
             affected.add(work.id)
-            if write_tombstones:
-                directory = self.layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
-                tombstone = self.layout.work_file(directory / "raw_tombstone.json")
-                if not tombstone.is_file():
-                    await run_file_io(write_raw_tombstone, directory, {
-                        "aweme_id": work.aweme_id, "availability": "missing_from_source",
-                        "disappeared_at": now,
-                    })
+            if layout is not None:
+                self._writable_layout(layout)
+
+                def write_missing() -> None:
+                    directory = layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
+                    tombstone = layout.work_file(directory / "raw_tombstone.json")
+                    if not tombstone.is_file():
+                        write_raw_tombstone(directory, {
+                            "aweme_id": work.aweme_id, "availability": "missing_from_source",
+                            "disappeared_at": now,
+                        })
+
+                await run_file_io(write_missing)
         await clear_work_retries(session, [work.id for work in rows])
         return {work.id for work in rows}

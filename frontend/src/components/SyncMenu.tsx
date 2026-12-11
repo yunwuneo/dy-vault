@@ -12,7 +12,7 @@ export function SyncMenu({ collectionId, creatorId, accountId, scope, removed, q
   creatorId?: number; scope?: 'creators' | 'single_creator'; blocked?: string;
   collectionId?: number; accountId?: number; removed?: boolean; quick?: boolean; quickLabel?: string; iconLabel?: string
 }) {
-  const { nonArchivedAccounts, selectedAccountId, accountMap, listJobForAccount, updateJob, notify } = useVault()
+  const { nonArchivedAccounts, selectedAccountId, accountMap, listJobForAccount, updateJob, notify, writePause } = useVault()
   const action = useAction()
   const menu = useRef<HTMLDetailsElement>(null)
   const deepConfirmButton = useRef<HTMLButtonElement>(null)
@@ -25,10 +25,11 @@ export function SyncMenu({ collectionId, creatorId, accountId, scope, removed, q
   const targets = scopeId === undefined ? nonArchivedAccounts : [accountMap.get(scopeId)].filter((account) => account !== undefined)
   const aggregate = scopeId === undefined && targets.length >= 2
   const idle = targets.filter((account) => account.auth_status === 'active' && !account.is_archived && !listJobForAccount(account.id))
-  const disabledReason = (account?: AccountView) => blocked ?? (removed ? '源收藏夹已移除，保留本地只读快照'
+  const disabledReason = (account?: AccountView) => writePause?.message ?? blocked ?? (removed ? '源收藏夹已移除，保留本地只读快照'
     : account?.is_archived ? '已归档账号只读' : account?.auth_status !== 'active' ? '账号就绪后可同步'
       : listJobForAccount(account.id) ? '已有列表同步任务' : undefined)
   function submit(accounts: AccountView[], mode: 'incremental' | 'deep') {
+    if (writePause) return
     setConfirm(undefined)
     if (menu.current) menu.current.open = false
     void action.run(async () => {
@@ -57,7 +58,7 @@ export function SyncMenu({ collectionId, creatorId, accountId, scope, removed, q
   const trigger = <><RefreshCw size={quick ? 15 : 14} />{(!quick || quickLabel) && label}</>
   const className = quick ? quickLabel ? 'button glass-pill' : 'button icon-button flat' : 'button'
   const reason = disabledReason(targets[0])
-  if (!aggregate && (quick || Boolean(reason) || action.pending)) {
+  if (writePause || (!aggregate && (quick || Boolean(reason) || action.pending))) {
     return <button className={className} type="button" aria-label={accessibleLabel}
       title={reason && iconLabel ? `${iconLabel} · ${reason}` : reason ?? accessibleLabel} disabled={Boolean(reason) || action.pending}
       onClick={() => submit(targets, 'incremental')}>{trigger}</button>

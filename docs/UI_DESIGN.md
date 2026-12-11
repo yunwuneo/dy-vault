@@ -479,12 +479,17 @@ Banner 置于顶栏正下方、页面滚动区上方；**绝不使用全屏阻�
 
 | 优先级 | 触发条件 | 色系与形态 | 文案规范（合规、无恐慌） | 可关闭性 | 操作按钮 |
 |---|---|---|---|---|---|
+| **P0** | 媒体库 `health` 为 `offline` 或 `read_only` | 掉盘用 `danger`，只读用 `warn`，均带左侧竖条和 `ShieldAlert` | **「媒体库不可访问」**或**「媒体库为只读」**，展示配置路径与已暂停的写入操作。只读时已有媒体可正常播放。 | 不可关闭（存储恢复后消失） | `排查存储`（`/settings#storage`） |
 | **P1** | `account.auth_status === "verification_required"` | `danger` 浅底 + 左侧 `3px` `--danger-solid` 竖条 + `ShieldAlert` | **「抖音触发安全验证，自动同步已熔断暂停」** — 附脱敏 `auth_status_reason`；补充说明「已归档的本地作品仍可正常离线浏览。请在官方页面完成人工验证后，重新导入 Cookie 或点击恢复。」 | **不可关闭**（状态解除自动消失） | `前往续期 / 恢复`（`/settings#account`）、`查看事件`（`/jobs?category=verification`） |
 | **P2** | `account.auth_status === "session_expired"` | `warn` 浅底 + 左侧 `3px` `--warn-dot` 竖条 + `KeyRound` | **「抖音登录态已过期，定时同步已暂停」** — 「已归档内容不受影响。请重新导入个人 Cookie 并验证后恢复。」 | **不可关闭** | `更新 Cookie`（`/settings?action=import-cookie`）、`重新探测`（调用 `check-session`，带 10s 节流） |
 | **P3** | `account.auth_status === "error"` | `danger` 浅底 + `AlertOctagon` | **「账号状态异常」** — 展示脱敏 `auth_status_reason`（若涉及凭据解密失败提示重新导入 Cookie 或核查主密钥 `/data/secret.key` / `DY_VAULT_SECRET_KEY`）。 | **不可关闭** | `前往账号设置`（`/settings#account`） |
 | **P4** | `auth/me` 返回 `auth_mode === "local"` **且**非回环无鉴权风险标志为 `true` | `warn` 柔和提示条 + `ShieldOff` | **「当前处于无鉴权 local 模式且检测到非本机访问」** — 「如经局域网、Tailscale 或反向代理暴露，请立即设置 `DY_VAULT_AUTH_MODE=password` 与管理员口令。」 | 仅允许**当前标签页临时收起**（`sessionStorage`，重启浏览器重新提醒） | 无虚假“一键开启”按钮（该项须改环境变量重启） |
 | **P5** | 无账号或 `account.auth_status === "unconfigured"`（仅 `/` 与 `/collections` 显示） | `accent-soft` 轻底 + `Info` | **「尚未配置抖音账号凭据」** — 「导入 Cookie 即可开始自动备份点赞、默认收藏与自定义收藏夹，或提交单链入库。」 | 不可关闭（完成导入即消失） | `配置账号`（`/settings?action=import-cookie`） |
-| **P6** | `library_free_bytes` 或 `data_free_bytes` 低于 `settings.min_free_disk_mb * 1024 * 1024` | `warn` 紧凑细条 + `HardDrive` | **「磁盘剩余空间低于预留阈值」** — 展示 `/library` 与 `/data` 当前剩余字节，提示新下载任务可能因 `DISK_SPACE_LOW` 中止。 | 可在当前会话收起 | `查看存储设置`（`/settings#download-settings`） |
+| **P5′** | 迁移、切换或旧目录清理进行中（设置页在存储分区展示详情） | `progress` ＋ `ArrowRightLeft`，复制阶段显示实时百分比，正在停止时用 `warn` | **「正在迁移媒体库」**或**「正在切换媒体库路径」**，提示新的同步、下载与导入已暂停，源存储可读时已有视频可播放。旧目录清理显示**「正在清理媒体库旧目录 · 不影响同步与下载」**。 | 当前标签页可收起该阶段的提示 | `查看进度`（`/settings#storage`） |
+| **P5″** | 最新迁移失败、中断、取消，或清理失败、中断、部分失败，且结果未读 | `warn` ＋ `TriangleAlert` | **「媒体库迁移未完成」**，正文为「媒体库仍在使用原路径，视频可正常播放。」清理未完成时为「已切换到新路径，部分旧文件未删除。」 | `知道了`按迁移 ID、更新时间和状态记为已读，结果卡、横幅、导航圆点与标题胶囊同步更新 | `查看详情`（`/settings#storage`） |
+| **P6** | `library_free_bytes` 或 `data_free_bytes` 低于 `settings.min_free_disk_mb * 1024 * 1024` | `warn` 紧凑细条 + `HardDrive` | **「磁盘剩余空间低于预留阈值」** — 展示当前媒体库路径与 `/data` 的可用空间，提示新下载任务可能因 `DISK_SPACE_LOW` 中止。 | 可在当前会话收起 | `存储设置`（`/settings#storage`） |
+
+写入暂停期间统一禁用发起同步、重试下载、提交单链归档、上传及执行导入的入口，并显示暂停原因。非写入操作继续可用，媒体能否播放取决于当前目录的读取状态。切换完成后，仅清理旧目录时继续允许写入。
 
 > 正常本机回环（`127.0.0.1:8080`）且账号 `active`、磁盘充足时，**Banner 区域高度为 `0px`**。
 
@@ -497,7 +502,7 @@ Banner 置于顶栏正下方、页面滚动区上方；**绝不使用全屏阻�
 | `/collections` | 自定义收藏夹列表 | 已鉴权或 `local` | 可选 `state=present\|removed_from_source`、`q`（前端过滤） |
 | `/collections/:collectionId` | 单个自定义收藏夹作品列表 | 已鉴权或 `local` | 复用 `/` 全部筛选/排序/分页与 `work` Query 参数（额外支持默认启用 `sort=source_order`） |
 | `/jobs` | 同步与下载控制台 | 已鉴权或 `local` | `download_status`、`job_status`、`job_scope`、`level`、`category`、`unacknowledged_only`、`job_id`（高亮并展开详情） |
-| `/settings` | 账号凭据与全局设置 | 已鉴权或 `local` | Hash `#account` / `#sync` / `#download-settings` / `#security`；`?action=import-cookie` 自动展开 Cookie 导入抽屉 |
+| `/settings` | 账号凭据与全局设置 | 已鉴权或 `local` | Hash `#account` / `#notifications` / `#storage` / `#download-settings` / `#security`（仅 `password`）。旧链接 `#sync` 定位到账号分区。`?action=import-cookie` 自动展开 Cookie 导入抽屉。 |
 | `/login` | 管理员登录页 | 仅 `password` 未登录态 | `?redirect=<relative_path>`（严格校验单 `/` 开头且非 `//`）；`local` 模式或已登录自动重定向至 `/` |
 | `*` | 轻量 404 页面 | 同上 | 提示路径不存在并提供「返回作品库」按钮（后端 SPA fallback 不拦截 `/api/*`） |
 
@@ -517,7 +522,7 @@ Banner 置于顶栏正下方、页面滚动区上方；**绝不使用全屏阻�
 与页面标题 `作品库` 同行右对齐（移动端折至标题下方横向排列），**禁用高大仪表盘 KPI 卡片**，保持高度 `30px` 的极简胶囊：
 1. **已归档胶囊**：`ok-dot` + `已归档` + `{archived} / {total}`（`tabular-nums`）；Tooltip 展示 `pending` / `downloading` / `partial` / `metadata_only` / `failed` 与视频/图文/实况分布。
 2. **已失效护盾胶囊**（可点击按钮）：`ShieldCheck`（`--preserved-dot`）+ `已失效护盾` + `{unavailable}`；当 `unavailable > 0` 且当前激活「已失效专区」时高亮 `--preserved-bg` + `--preserved-border`；点击切换 `availability=unavailable`。
-3. **档案占用胶囊**：`HardDrive` + `{formatBytes(total_size_bytes)}`；Tooltip 展示 `/library` 与 `/data` 剩余可用空间（`library_free_bytes`、`data_free_bytes`）。
+3. **档案占用胶囊**：`HardDrive` + `{formatBytes(total_size_bytes)}`；Tooltip 展示当前媒体库路径与 `/data` 的可用空间（`library_free_bytes`、`data_free_bytes`）。
 4. **条件失败胶囊**（仅 `failed > 0` 时出现）：`danger` 浅底链接胶囊 `{failed} 项失败`，点击跳转 `/?archive_status=failed`。
 
 #### 筛选工具条（`WorkFilterBar.tsx`）
@@ -838,7 +843,7 @@ Banner 置于顶栏正下方、页面滚动区上方；**绝不使用全屏阻�
 ### 3.6 账号与设置页（`/settings`）与登录页（`/login`）
 
 #### `/settings` 整体结构
-单列舒适阅读宽度（`max-w-[880px]`），顶部吸顶轻量锚点条（`账号与凭据` · `同步策略` · `下载与限速` · 仅 `password` 模式显示 `访问安全`），下方为 `space-y-5` 卡片组（`bg-surface border border-border-subtle rounded-[var(--radius-lg)] p-6`）。各表单卡片独立追踪脏状态与独立提交，互不覆盖。
+单列最大宽度为 `1060px`，顶部为吸顶的 `settings-nav glass-pill` 锚点条，依次是「账号管理」、「告警推送」、「存储与迁移」、「同步与下载」，以及 `password` 模式下的「访问安全」。各表单卡片独立追踪修改并提交。
 
 #### 区块 1：账号健康卡片（`#account`）
 - **API**：`GET /api/v1/accounts`、`POST /api/v1/accounts`、`PATCH /api/v1/accounts/{id}`、`POST /api/v1/accounts/{id}/check-session`、`POST /api/v1/accounts/{id}/pause`、`POST /api/v1/accounts/{id}/resume`。
@@ -884,6 +889,15 @@ Banner 置于顶栏正下方、页面滚动区上方；**绝不使用全屏阻�
   - `深度对账周期`（`deep_sync_interval_days`）：单位`天`，校验 `≥ 1`，推荐 **`7`**；说明「完整扫描并标记已移出源列表的关系」。
 - 底部操作行：`还原更改` + `保存同步策略`（无脏改时禁用）。
 
+#### 存储与迁移（`#storage`）
+
+- **状态与容量**：导航圆点标记进行中的操作、存储异常和未完成的迁移或清理。分区分别展示可移动媒体库和固定的 `/data` 卷，显示容器内路径、文件系统、容量和归档统计。媒体库容量条标注由 `min_free_disk_mb` 设置的预留阈值。掉盘或只读时提供重新检测和 Docker 挂载排查。
+- **更换存储位置**：可选挂载点或输入容器内绝对路径，检测目录、读写权限、容量、已有归档和文件系统。更改路径或模式后需重新检测。迁移默认开启读回校验并保留源目录。只读源盘可抢救迁移并保留源文件。仅切换按后端抽样结果提示播放风险。活跃任务结束后才能提交，上传暂存批次可在确认后放弃。
+- **进度与结果**：迁移通过 SSE 展示阶段、字节、作品和文件计数，切换阶段禁用取消。终态明确标出媒体库使用的路径，可预填目标重新检测并重试。失败明细支持分页和复制路径。迁移记录按每页 10 条延迟加载。
+- **清理与恢复**：确认切换并校验新旧副本后才能清理旧文件。清理可安全停止，剩余副本可稍后再处理。收起结果或备份提示时，浏览器仅保存对应记录的显示偏好。外部存储可恢复部署环境配置的默认路径。
+
+接口见 [API.md](./API.md#5-外接存储管理)。
+
 #### 区块 3：全局下载与限速设置表单（`#download-settings`，`GET` / `PATCH /api/v1/settings`）
 分组排布，键名与默认值对齐 [DATA_MODEL.md](./DATA_MODEL.md) §2.9：
 1. **采集节拍与分页预算**
@@ -896,7 +910,7 @@ Banner 置于顶栏正下方、页面滚动区上方；**绝不使用全屏阻�
    - `最大下载并发`（`download_concurrency`）：采用 `1` / `2（推荐）` / `3` / `4` 四段式选择器（严格限制 `1..4`）。
    - `单视频体积上限`（`max_video_size_mb`，推荐 `2048` MB）。
    - `其他单资产体积上限`（`max_other_asset_size_mb`，推荐 `100` MB，覆盖图片/音频/封面/头像）。
-   - `最低预留磁盘空间`（`min_free_disk_mb`，推荐 `1024` MB；右下方以小字只读展示当前 `/library` 与 `/data` 可用空间作对照）。
+   - `最低预留磁盘空间`（`min_free_disk_mb`，推荐 `1024` MB）。表单同时展示当前媒体库路径与 `/data` 的可用空间。
 3. **附加归档资产**
    - `download_author_avatar`（默认开）：`保存作者头像快照` — 单作品目录自包含，失败不阻塞归档晋升为 `archived`。
    - `download_video_audio_track`（默认关）：`为视频额外提取/保存独立音轨` — 说明：**图文与实况作品的 BGM 始终强制下载**，不受此开关影响。
@@ -1107,7 +1121,7 @@ frontend/src/
 - `USER_CANCELED`：已按用户请求协作取消（深扫任务未执行失效对账）。
 - `CURSOR_LOOP_DETECTED`：检测到上游分页游标循环或触及深扫安全上限，已中止任务并跳过对账。
 - `ANOMALOUS_EMPTY_DEEP_SYNC`：检测到异常空列表响应，已触发软风控保护并跳过该维度失效对账。
-- `DISK_SPACE_LOW`：`/library` 或 `/data` 剩余空间低于预留阈值，已中止下载。
+- `DISK_SPACE_LOW`：当前媒体库路径或 `/data` 剩余空间低于预留阈值，已中止下载。
 
 **`download_tasks.status`**：
 `queued`（排队中 · `neutral`） · `running`（下载中 · `progress`） · `succeeded`（已完成 · `ok`） · `url_expired`（链接已过期 · `warn`） · `failed`（失败 · `danger`） · `canceled`（已取消 · `neutral`）

@@ -73,6 +73,7 @@ async def test_archive_clears_credentials_and_blocks_mutations(vault):
     ],
 )
 async def test_account_delete_checks_each_reference_independently(tmp_path, reference):
+    (tmp_path / "library").mkdir(exist_ok=True)
     app = create_app(Settings(
         data_dir=tmp_path / "data", library_dir=tmp_path / "library", scheduler_enabled=False,
     ))

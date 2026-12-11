@@ -185,13 +185,17 @@ class CreatorService:
         self.importer = importer
         self.resolver_client = resolver_client
         self._interactive: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
-        self._meta_queue: asyncio.Queue[int] = asyncio.Queue(maxsize=128)
+        self._meta_queue: asyncio.Queue[int] = asyncio.Queue()
         self._meta_queued: set[int] = set()
-        self._meta_lock = asyncio.Lock()
+        self._deferred_meta_ids: set[int] = set()
+        self._meta_paused = False
+        self._meta_idle = asyncio.Event()
+        self._meta_idle.set()
         self._meta_task: asyncio.Task | None = None
 
     def start(self) -> None:
-        self._meta_task = asyncio.create_task(self._refresh_metadata())
+        if self._meta_task is None:
+            self._meta_task = asyncio.create_task(self._refresh_metadata())
 
     async def close(self) -> None:
         if self._meta_task is not None:
@@ -201,48 +205,77 @@ class CreatorService:
                 await self._meta_task
             self._meta_task = None
 
+    async def pause_meta_refresh(self, timeout: float = 10.0) -> None:
+        self._meta_paused = True
+        self._deferred_meta_ids.update(self._meta_queued)
+        self._meta_queued.clear()
+        while not self._meta_queue.empty():
+            self._meta_queue.get_nowait()
+            self._meta_queue.task_done()
+        async with asyncio.timeout(timeout):
+            await self._meta_idle.wait()
+
+    def resume_meta_refresh(self) -> None:
+        self._meta_paused = False
+        if self.works.storage.is_writable:
+            for creator_id in self._deferred_meta_ids - self._meta_queued:
+                self._meta_queued.add(creator_id)
+                self._meta_queue.put_nowait(creator_id)
+            self._deferred_meta_ids.clear()
+
     async def refresh_metadata(self, creator_id: int) -> None:
-        if self._meta_task is not None:
-            async with self._meta_lock:
-                if creator_id not in self._meta_queued:
-                    self._meta_queued.add(creator_id)
-                    try:
-                        await self._meta_queue.put(creator_id)
-                    except asyncio.CancelledError:
-                        self._meta_queued.discard(creator_id)
-                        raise
+        if self._meta_paused or not self.works.storage.is_writable:
+            self._deferred_meta_ids.add(creator_id)
+        elif self._meta_task is not None and creator_id not in self._meta_queued:
+            self._meta_queued.add(creator_id)
+            self._meta_queue.put_nowait(creator_id)
 
     async def _refresh_metadata(self) -> None:
         while True:
             creator_id = await self._meta_queue.get()
             self._meta_queued.discard(creator_id)
             try:
-                after = 0
-                while True:
-                    async with self.db.read_session() as session:
-                        ids = list(
-                            await session.scalars(
-                                select(CreatorWork.work_id)
-                                .where(
-                                    CreatorWork.creator_id == creator_id,
-                                    CreatorWork.work_id > after,
-                                )
-                                .order_by(CreatorWork.work_id)
-                                .limit(64)
-                            )
-                        )
-                    if not ids:
-                        break
-                    for work_id in ids:
-                        try:
-                            await self.works.refresh_work_meta(work_id)
-                        except Exception:
-                            logger.exception("Failed to refresh metadata for work %s", work_id)
-                    after = ids[-1]
+                if not await self._refresh_creator_works(creator_id):
+                    if self._meta_paused or not self.works.storage.is_writable:
+                        self._deferred_meta_ids.add(creator_id)
+                    else:
+                        await self.refresh_metadata(creator_id)
             except Exception:
                 logger.exception("Failed to enumerate metadata for creator %s", creator_id)
             finally:
                 self._meta_queue.task_done()
+
+    async def _refresh_creator_works(self, creator_id: int) -> bool:
+        after = 0
+        generation = self.works.storage.layout_generation
+        while not self._meta_paused and self.works.storage.is_writable:
+            async with self.db.read_session() as session:
+                ids = list(
+                    await session.scalars(
+                        select(CreatorWork.work_id)
+                        .where(CreatorWork.creator_id == creator_id, CreatorWork.work_id > after)
+                        .order_by(CreatorWork.work_id)
+                        .limit(64)
+                    )
+                )
+            for work_id in ids:
+                if (
+                    self._meta_paused
+                    or not self.works.storage.is_writable
+                    or self.works.storage.layout_generation != generation
+                ):
+                    return False
+                self._meta_idle.clear()
+                try:
+                    await self.works.refresh_work_meta(work_id)
+                except Exception:
+                    logger.exception("Failed to refresh metadata for work %s", work_id)
+                finally:
+                    self._meta_idle.set()
+            if not ids:
+                return True
+            after = ids[-1]
+        return False
 
     async def _call_upstream[T](
         self,
@@ -712,7 +745,9 @@ class CreatorService:
                         .where(CreatorWork.creator_id == source.id, Work.author_sec_uid.is_(None))
                     )
                     for work in works:
-                        self._backfill_author(session, work, source.normalized_nickname, profile.sec_uid, now)
+                        self._backfill_author(
+                            session, work, source.normalized_nickname, profile.sec_uid, now
+                        )
                     apply_creator_profile(
                         target,
                         profile,
@@ -782,8 +817,13 @@ class CreatorService:
 
     @staticmethod
     def _backfill_author(session, work: Work, nickname: str, sec_uid: str | None, now: str) -> None:
-        if sec_uid and work.author_sec_uid is None and (
-            not work.author_nickname or normalize_creator_nickname(work.author_nickname) == nickname
+        if (
+            sec_uid
+            and work.author_sec_uid is None
+            and (
+                not work.author_nickname
+                or normalize_creator_nickname(work.author_nickname) == nickname
+            )
         ):
             work.author_sec_uid, work.updated_at = sec_uid, now
             record_change(session, "work", work.id, "upsert", now)

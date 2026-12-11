@@ -13,16 +13,16 @@ const statuses: ArchiveStatus[] = ['archived', 'downloading', 'pending', 'partia
 
 function AttentionRow({ item, scoped }: { item: DashboardAttentionDownload; scoped: (path: string) => string }) {
   const action = useAction()
-  const { accountMap, activeAccounts, selectedAccount, updateJob, notify } = useVault()
+  const { accountMap, activeAccounts, selectedAccount, updateJob, notify, writePause } = useVault()
   const account = item.account_id === null ? undefined : accountMap.get(item.account_id)
   const archivedView = selectedAccount && isArchived(selectedAccount)
   const archivedAccount = account ? isArchived(account) : Boolean(item.account_archived_at)
   const recovery = !archivedView && !archivedAccount && account && account.auth_status !== 'active' ? account : undefined
   const needsCookie = recovery?.auth_status === 'session_expired'
-  const retryDisabled = archivedView ? '已归档账号视角为只读，无法重试。'
+  const retryDisabled = writePause?.message ?? (archivedView ? '已归档账号视角为只读，无法重试。'
     : archivedAccount ? '此下载所属账号已归档，无法重试。'
     : activeAccounts.length === 0 ? '全库没有可用的活跃账号，无法重试。'
-    : item.account_id !== null && !account ? '暂时无法读取此下载所属账号，无法重试。' : undefined
+    : item.account_id !== null && !account ? '暂时无法读取此下载所属账号，无法重试。' : undefined)
   const paused = item.retry_state === 'paused_account'
   const state = paused ? '账号暂停' : item.retry_state === 'exhausted' ? '已耗尽' : item.status === 'url_expired' ? '过期' : '失败'
   const title = item.work_desc || `作品 ${item.aweme_id}`

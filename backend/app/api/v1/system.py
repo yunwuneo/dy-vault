@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel
@@ -48,6 +48,8 @@ class Stats(BaseModel):
     library_free_bytes: int
     last_sync_at: str | None
     unacknowledged_events: int
+    storage_status: Literal["online", "read_only", "offline"] = "online"
+    storage_migration_active: bool = False
 
 
 @router.get("/health")
@@ -68,7 +70,7 @@ async def stats(request: Request, account_id: RecordId | None = None) -> Stats:
         totals = await system_stats.read_work_totals(session, system_stats.scoped_works(account_id))
         activity = await system_stats.read_activity_totals(session, account_id)
         downloads = await system_stats.read_download_totals(session, account_id)
-    disk = await system_stats.read_disk_usage(state.settings.data_dir, state.settings.library_dir)
+    disk = await system_stats.read_disk_usage(state.settings.data_dir, state.storage_manager)
     return Stats(
         account_id=account_id,
         pending_retry_downloads=downloads.pending_retry,
@@ -81,13 +83,17 @@ async def stats(request: Request, account_id: RecordId | None = None) -> Stats:
         total_size_bytes=totals.total_size_bytes,
         data_free_bytes=disk["data_free_bytes"] or 0,
         library_free_bytes=disk["library_free_bytes"] or 0,
+        storage_status=state.storage_manager.health_status,
+        storage_migration_active=state.storage_service.has_active_migration(),
         **activity,
     )
 
 
 @router.get("/dashboard", dependencies=Protected)
 async def dashboard(
-    request: Request, response: Response, query: Annotated[DashboardQuery, Query()],
+    request: Request,
+    response: Response,
+    query: Annotated[DashboardQuery, Query()],
 ) -> DashboardResponse:
     state = request.app.state
     account_id = query.account_id
@@ -99,24 +105,34 @@ async def dashboard(
         activity = await system_stats.read_activity_totals(session, account_id)
         sources = await system_stats.read_sources(session, account_id)
         downloads = await system_stats.read_download_totals(
-            session, account_id, include_attention=True,
+            session,
+            account_id,
+            include_attention=True,
         )
         points = await system_stats.read_trend(
-            session, works, now=parse_utc(generated_at), days=query.days,
+            session,
+            works,
+            now=parse_utc(generated_at),
+            days=query.days,
             tz_offset_minutes=query.tz_offset_minutes,
         )
         recent_jobs = [
-            DashboardJobItem.model_validate(job).model_copy(update={
-                **account_fields(account, empty_label=True),
-                "error_message": system_stats.sanitize_summary_error(job.error_message),
-                "target_creator_nickname": nickname,
-            })
+            DashboardJobItem.model_validate(job).model_copy(
+                update={
+                    **account_fields(account, empty_label=True),
+                    "error_message": system_stats.sanitize_summary_error(job.error_message),
+                    "target_creator_nickname": nickname,
+                }
+            )
             for job, account, nickname in await system_stats.read_recent_jobs(
-                session, account_id, scope=query.scope,
-                include_creator_scopes=query.include_creator_scopes or has_creator_capability(request),
+                session,
+                account_id,
+                scope=query.scope,
+                include_creator_scopes=query.include_creator_scopes
+                or has_creator_capability(request),
             )
         ]
-    disk = await system_stats.read_disk_usage(state.settings.data_dir, state.settings.library_dir)
+    disk = await system_stats.read_disk_usage(state.settings.data_dir, state.storage_manager)
     response.headers["Cache-Control"] = "no-store"
     vary_capabilities(response)
     return DashboardResponse(
@@ -133,7 +149,11 @@ async def dashboard(
         ),
         downloads=DashboardDownloads.model_validate(downloads, from_attributes=True),
         storage=DashboardStorage(
-            total_size_bytes=totals.total_size_bytes, by_work_type=totals.size_by_work_type, **disk,
+            total_size_bytes=totals.total_size_bytes,
+            by_work_type=totals.size_by_work_type,
+            storage_status=state.storage_manager.health_status,
+            storage_migration_active=state.storage_service.has_active_migration(),
+            **disk,
         ),
         distributions=DashboardDistributions(
             by_archive_status=totals.by_archive_status,
@@ -143,7 +163,9 @@ async def dashboard(
             by_codec=totals.by_codec,
         ),
         trend=DashboardTrend(
-            days=query.days, tz_offset_minutes=query.tz_offset_minutes, points=points,
+            days=query.days,
+            tz_offset_minutes=query.tz_offset_minutes,
+            points=points,
         ),
         recent_jobs=recent_jobs,
     )

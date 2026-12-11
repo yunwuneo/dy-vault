@@ -3,7 +3,7 @@ import { api } from '../api/client'
 import type { DashboardResponse } from '../api/types'
 import { updates } from '../stores/updates'
 
-const topics = ['stats', 'jobs', 'accounts', 'downloads', 'resync']
+const topics = ['dashboard', 'stats', 'jobs', 'accounts', 'downloads', 'resync']
 const refreshDelay = 1500
 
 export function useDashboardResource(accountId: number | null, days: number, enabled = true) {

@@ -10,7 +10,8 @@ import { ImportPreview } from '../components/imports/ImportPreview'
 import { ImportTargetConfig } from '../components/imports/ImportTargetConfig'
 import { ImportUpload } from '../components/imports/ImportUpload'
 import { useVault } from '../components/Layout/VaultProvider'
-import { Bytes, EmptyState, ErrorNotice } from '../components/ui'
+import { StoragePath } from '../components/StoragePath'
+import { Bytes, EmptyState, ErrorNotice, Pill } from '../components/ui'
 import { useResource } from '../hooks/useResource'
 import { invalidate, onStream } from '../stores/updates'
 import { errorText, importWorking } from '../utils/labels'
@@ -25,7 +26,8 @@ export function ImportPage() {
   const batchId = positiveId(batchParam)
   const config = useResource('import-config', getImportConfig, 'import-config')
   const selected = useResource(batchId ? String(batchId) : null, (signal) => getImportBatch(batchId!, signal), `import:${batchId}`)
-  const { stats, notify, nonArchivedAccounts, importUploading: uploading } = useVault()
+  const { stats, storage, writePause, notify, nonArchivedAccounts, importUploading: uploading } = useVault()
+  const archive = storage.data
   const [defaultName, setDefaultName] = useState('')
   const selectedAccountId = positiveId(params.get('account_id'))
   const account = nonArchivedAccounts.find(({ id }) => id === selectedAccountId) ?? (selectedAccountId === undefined && nonArchivedAccounts.length === 1 ? nonArchivedAccounts[0] : undefined)
@@ -87,8 +89,15 @@ export function ImportPage() {
         <h1>本地导入</h1>
         <p className="muted">上传文件或扫描挂载目录导入作品</p>
       </div>
-      {stats.data && <span className="heading-meta tabular-nums">/library 剩余 <Bytes value={stats.data.library_free_bytes} /></span>}
+      {writePause ? <Pill tone={writePause.tone}>{writePause.title}</Pill>
+        : (archive || stats.data) && <span className="heading-meta row wrap tabular-nums">
+          {archive ? <StoragePath path={archive.configured_path} compact /> : '媒体库'}
+          <span>剩余 <Bytes value={archive ? archive.library_disk.free_bytes : stats.data?.library_free_bytes} /></span>
+        </span>}
     </header>
+    {writePause && <p className={`notice tone-${writePause.tone}`} role="status">
+      {writePause.message}导入。{writePause.reason === 'migration' ? '迁移完成后可继续。' : '存储恢复后可继续。'}
+    </p>}
     <ImportSteps step={step} />
     {batchParam === null && <ImportTargetConfig target={target} disabled={uploading}
       onTarget={(creator) => targetParams({ target: creator ? 'creator' : undefined })}

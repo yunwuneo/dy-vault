@@ -70,6 +70,7 @@ def png(pixel: bytes) -> bytes:
 
 
 def app_for(tmp_path, **settings):
+    (tmp_path / "library").mkdir(parents=True, exist_ok=True)
     return create_app(
         Settings(
             data_dir=tmp_path / "data",

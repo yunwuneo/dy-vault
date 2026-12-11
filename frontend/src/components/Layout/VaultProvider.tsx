@@ -9,11 +9,12 @@ import { useEventStream } from '../../hooks/useEventStream'
 import { useResource } from '../../hooks/useResource'
 import { invalidate, invalidateSoon, onStream } from '../../stores/updates'
 import { accountLabels, activeJob, errorText, importWorking } from '../../utils/labels'
+import { shortPath, writePausedReason } from '../../utils/storage'
 
 const emptyAccounts: AccountView[] = []
 const emptyJobs: JobView[] = []
 
-function useVaultData(onExpired: () => void) {
+function useVaultData(authenticated: boolean, onExpired: () => void) {
   const accounts = useResource('accounts', api.accounts, 'accounts')
   const { pathname, search } = useLocation()
   const selectedAccountId = readAccountScope(pathname, search)
@@ -33,6 +34,27 @@ function useVaultData(onExpired: () => void) {
   const hasMultipleAccounts = nonArchivedAccounts.length > 1
   const scopeKey = selectedAccountId !== undefined && !selectedAccount ? null : String(selectedAccountId ?? 'all')
   const stats = useResource(scopeKey, (signal) => api.stats(selectedAccountId, signal), 'stats')
+  const storage = useResource(authenticated ? 'storage' : null, async (signal) => {
+    try {
+      return await api.storageStatus(signal)
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 403) return null
+      throw error
+    }
+  }, 'storage')
+  const writePause = writePausedReason(storage.data, stats.data)
+  const storageOperationActive = Boolean(storage.data?.active_migration) || stats.data?.storage_migration_active === true
+  const refreshStorage = storage.reload
+  const refreshStats = stats.reload
+  const storageAllowed = storage.data !== null
+  useEffect(() => {
+    if (!authenticated || !storageOperationActive) return
+    const timer = setInterval(() => {
+      if (storageAllowed) refreshStorage()
+      refreshStats()
+    }, 5000)
+    return () => clearInterval(timer)
+  }, [authenticated, storageOperationActive, refreshStats, refreshStorage, storageAllowed])
   const settings = useResource('settings', api.settings, 'settings')
   const collections = useResource(scopeKey, (signal) => api.collections(selectedAccountId, signal), 'collections')
   const jobs = useResource('active-jobs', async (signal) => {
@@ -48,12 +70,26 @@ function useVaultData(onExpired: () => void) {
   const activeImportStatus = importUploading ? 'uploading'
     : importBatches.data?.items.find(({ status }) => importWorking(status))?.status
       ?? importBatches.data?.items.find(({ status }) => status === 'preview_ready')?.status
-  const stream = useEventStream(true, onExpired)
+  const stream = useEventStream(authenticated, onExpired)
   const [probeUntilById, setProbeUntilById] = useState<Map<number, number>>(() => new Map())
   const [probePendingIds, setProbePendingIds] = useState<ReadonlySet<number>>(() => new Set())
   const pendingProbes = useRef(new Set<number>())
   const [notice, setNotice] = useState<{ text: string; tone: 'ok' | 'warn' | 'danger' | 'neutral' }>()
   const notify = useCallback((text: string, tone: 'ok' | 'warn' | 'danger' | 'neutral' = 'ok') => setNotice({ text, tone }), [])
+  useEffect(() => {
+    if (!authenticated || !storageAllowed) return
+    const controller = new AbortController()
+    const seen = new Set<number>()
+    const stop = onStream('storage.migration.updated', (migration) => {
+      if (migration.status !== 'succeeded' || !migration.switched_at || migration.updated_at !== migration.switched_at
+        || (migration.cleanup_status !== 'pending' && migration.cleanup_status !== 'not_requested') || seen.has(migration.id)) return
+      seen.add(migration.id)
+      void api.storageMigration(migration.id, controller.signal).then(({ target_path }) => {
+        if (!controller.signal.aborted) notify(`媒体库已切换到 ${shortPath(target_path)}`)
+      }).catch(() => { /* The storage resource still refreshes independently. */ })
+    })
+    return () => { stop(); controller.abort() }
+  }, [authenticated, notify, storageAllowed])
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(undefined), 4800)
@@ -127,7 +163,8 @@ function useVaultData(onExpired: () => void) {
   }
   return { accounts, allAccounts, nonArchivedAccounts, archivedAccounts, activeAccounts, accountMap, hasMultipleAccounts,
     selectedAccountId, selectedAccount, isUnknownAccount, showAccountContext, runningJobs, runningSyncAccounts, listJobForAccount, currentJob,
-    stats, settings, collections, downloadCount, activeImportStatus, stream, importUploading, setImportUploading,
+    stats, storage, writePause, settings, collections, downloadCount,
+    activeImportStatus, stream, importUploading, setImportUploading,
     notice, notify, updateJob, updateAccount, probeAccount, probePendingIds, probeUntilById }
 }
 
@@ -137,7 +174,7 @@ const VaultContext = createContext<Vault | null>(null)
 export function VaultProvider({ auth, version, onExpired, children }: {
   auth: AuthView; version?: string; onExpired: () => void; children: ReactNode
 }) {
-  const data = useVaultData(onExpired)
+  const data = useVaultData(auth.authenticated, onExpired)
   const { notice } = data
   const toast = useRef<HTMLDivElement>(null)
   useEffect(() => {

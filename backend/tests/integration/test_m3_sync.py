@@ -1,4 +1,5 @@
 import asyncio
+import errno
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -199,6 +200,7 @@ async def vault(tmp_path, media_files):
         return FileResponse(media_files[0], media_type="image/png")
 
     cdn = Starlette(routes=[Route("/{folder}/{name}", media)])
+    (tmp_path / "library").mkdir(exist_ok=True)
     app = create_app(
         Settings(
             data_dir=tmp_path / "data", library_dir=tmp_path / "library", scheduler_enabled=False
@@ -873,6 +875,29 @@ async def test_full_scan_accounts_for_moved_work_and_collection_covers(vault):
     assert detail["collections"][0]["name"] == "Research"
 
 
+async def test_download_io_detach_requeues_without_charging_an_attempt(vault, monkeypatch):
+    app, client, adapter, account_id, _ = vault
+    original = album("100")
+    adapter.pages = {None: page([replace(original, media_candidates=original.media_candidates[:1])])}
+    storage = app.state.storage_manager
+
+    async def detach(layout, *_args):
+        layout.root.rename(layout.root.with_name("removed-drive"))
+        layout.root.mkdir()
+        raise OSError(errno.ESTALE, "Archive volume detached")
+
+    monkeypatch.setattr(app.state.downloader, "_mirrors", detach)
+    job = await finish(client, await trigger(client, account_id))
+    assert job["status"] == "failed" and job["error_code"] == "STORAGE_OFFLINE"
+    assert storage.health_code == "STORAGE_VOLUME_DETACHED"
+    assert not app.state.downloader.has_running()
+    downloads = (await client.get(f"{API}/downloads", params={"job_id": job["id"]})).json()["items"]
+    assert downloads and all(
+        row["status"] == "queued" and row["attempt_count"] == 0 for row in downloads
+    )
+    assert not list(storage.configured_dir.iterdir())
+
+
 async def test_low_disk_fails_job_before_cdn_requests(vault):
     app, client, adapter, account_id, calls = vault
     update = await client.patch(f"{API}/settings", json={"min_free_disk_mb": 2**30})
@@ -922,7 +947,7 @@ async def test_interrupted_media_stream_cleans_up(
         async def aclose(self):
             closed.set()
 
-    async def check_space():
+    async def check_space(_layout):
         if low_space.is_set():
             raise DiskSpaceLowError
 

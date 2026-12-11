@@ -7,6 +7,7 @@ import { useDebounce } from '../../hooks/useDebounce'
 import { useResource } from '../../hooks/useResource'
 import { formatNumber } from '../../utils/format'
 import { Disclosure } from '../Disclosure'
+import { useVault } from '../Layout/VaultProvider'
 import { CopyButton, EmptyState, ErrorNotice } from '../ui'
 import { importTargetIssue } from './ImportTargetConfig'
 import { ImportDirectoryCreatorForecast } from './ImportCreatorForecast'
@@ -20,6 +21,7 @@ export function ImportDirectory({ config, target, reloadConfig, useUpload, onBat
   config: ImportConfig; target: ImportCreatorOptions; reloadConfig: () => void; useUpload: () => void; onBatch: (batch: ImportBatchView) => void
   onSingle: () => void
 }) {
+  const { writePause } = useVault()
   const [subpath, setSubpath] = useState('')
   const [browsing, setBrowsing] = useState('')
   const [recursive, setRecursive] = useState(true)
@@ -62,7 +64,7 @@ export function ImportDirectory({ config, target, reloadConfig, useUpload, onBat
     <p className="subtle">只读扫描 {root}，确认后复制到归档库。</p>
     <form className="stack" onSubmit={(event) => {
       event.preventDefault()
-      if (targetIssue) return
+      if (targetIssue || writePause) return
       void scan.run(async () => onBatch(await startDirectoryScan({ ...target, subpath: subpath.trim(), recursive, note: note.trim() || null })))
     }}>
       <label className="field">相对子路径
@@ -101,7 +103,8 @@ export function ImportDirectory({ config, target, reloadConfig, useUpload, onBat
       <ErrorNotice error={scan.error} />
       <div className="actions">
         {targetIssue && <small id={issueId} className="text-warn">{targetIssue}</small>}
-        <button className="button primary" type="submit" disabled={scan.pending || Boolean(targetIssue)} aria-describedby={targetIssue ? issueId : undefined}>
+        <button className="button primary" type="submit" disabled={scan.pending || Boolean(targetIssue) || !!writePause}
+          title={writePause?.message} aria-describedby={targetIssue ? issueId : undefined}>
           <FolderSearch size={16} />{scan.pending ? '正在启动扫描…' : creatorMode ? '开始扫描并识别博主' : '开始扫描并识别'}</button>
       </div>
     </form>

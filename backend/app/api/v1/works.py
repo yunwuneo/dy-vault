@@ -148,7 +148,7 @@ async def _summaries(request: Request, session, works: list[Work]) -> list[WorkS
         if source not in summary.sources:
             summary.sources.append(source)
         summary.has_present_relation |= bool(present)
-    tombstones = await has_tombstones(request.app.state.library_layout, works)
+    tombstones = await has_tombstones(request.app.state.storage_manager, works)
     result = []
     for work in works:
         view = WorkSummary.model_validate(work)
@@ -352,7 +352,7 @@ async def raw(
     work = await state.works.get_work(work_id)
     if work is None:
         raise not_found("Work not found")
-    return await read_raw(state.library_layout, work, variant)
+    return await read_raw(state.storage_manager, work, variant)
 
 
 @router.post("/works/{work_id}/retry", status_code=202)

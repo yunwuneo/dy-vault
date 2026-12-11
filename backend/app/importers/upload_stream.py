@@ -17,7 +17,7 @@ from starlette.requests import ClientDisconnect, Request
 
 from app.api.errors import AppError
 from app.importers.sources import validate_relative_path
-from app.storage.atomic import run_file_io
+from app.storage.atomic import fsync_directory_best_effort, run_file_io
 from app.storage.disk_space import DiskSpaceLowError
 
 MAX_CHUNK_FILES = 100
@@ -213,7 +213,7 @@ class UploadStream:
                 if type(value) is not int or not 0 <= value < 2**63:
                     raise _invalid("Invalid last_modified_ms value")
                 file.last_modified_ms = value
-        os.fsync(self.directory_fd)
+        fsync_directory_best_effort(self.directory_fd)
 
     async def consume(self, request: Request, check_space, canceled) -> list[UploadedBlob]:
         content_type, options = parse_options_header(request.headers.get("content-type", ""))

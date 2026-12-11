@@ -68,17 +68,19 @@ export function ImportMessages({ warnings, errorCode, errorMessage }: {
   </>
 }
 
-export function ImportConfirmation({ title, description, label, onClose, onConfirm, primary }: {
-  title: string; description: string; label: string; onClose: () => void; onConfirm: () => Promise<void>; primary?: boolean
+export function ImportConfirmation({ title, description, label, onClose, onConfirm, primary, blockedReason }: {
+  title: string; description: string; label: string; onClose: () => void; onConfirm: () => Promise<void>; primary?: boolean; blockedReason?: string
 }) {
   const action = useAction()
   return <Dialog title={title} onClose={onClose} dismissible={!action.pending}>
     <div className="dialog-body stack">
       <p>{description}</p>
+      {blockedReason && <p className="notice tone-warn" role="status">{blockedReason}</p>}
       <ErrorNotice error={action.error} />
       <div className="actions wrap">
         <button type="button" className="button" disabled={action.pending} onClick={onClose}>返回</button>
-        <button type="button" className={`button ${primary ? 'primary' : 'danger'}`} disabled={action.pending} onClick={() => void action.run(async () => {
+        <button type="button" className={`button ${primary ? 'primary' : 'danger'}`} disabled={action.pending || !!blockedReason}
+          title={blockedReason} onClick={() => void action.run(async () => {
           await onConfirm()
           onClose()
         })}>{action.pending ? '正在处理…' : label}</button>

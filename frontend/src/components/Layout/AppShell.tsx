@@ -214,7 +214,7 @@ export function AppShell() {
     return () => window.removeEventListener('keydown', listener)
   }, [])
   useEffect(() => {
-    if (!location.hash || !accountScopeReady) return
+    if (!location.hash || !accountScopeReady || /^\/jobs\/?$/i.test(location.pathname)) return
     const target = location.hash.slice(1)
     document.getElementById(target)?.scrollIntoView()
   }, [location, accountScopeReady])

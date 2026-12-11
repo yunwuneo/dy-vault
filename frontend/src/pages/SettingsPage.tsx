@@ -12,10 +12,12 @@ import { CookieImportDrawer } from '../components/settings/CookieImportDrawer'
 import { NotificationsSection } from '../components/settings/NotificationsSection'
 import { SecuritySettings } from '../components/settings/SecuritySettings'
 import { DownloadSettings } from '../components/settings/SettingsForms'
+import { StorageSection } from '../components/settings/storage/StorageSection'
+import { storageNavStatus, useStorageResultRead } from '../components/settings/storage/storageState'
 import { ErrorNotice } from '../components/ui'
 
 export function SettingsPage() {
-  const { auth, accounts, allAccounts, accountMap, nonArchivedAccounts, archivedAccounts, updateAccount, settings, notify } = useVault()
+  const { auth, accounts, allAccounts, accountMap, nonArchivedAccounts, archivedAccounts, updateAccount, settings, storage, notify } = useVault()
   const [params] = useSearchParams()
   const location = useLocation()
   const navigate = useNavigate()
@@ -38,7 +40,10 @@ export function SettingsPage() {
   const showArchivedGuidance = importRequested && targetId === undefined && onlyArchived
   const legacyScroll = location.hash === '#sync' || (importRequested && focusId === undefined && !drawerAccount && !createOpen)
   const anchor = legacyScroll ? (showArchivedGuidance ? 'archived-cookie-guidance' : 'account') : location.hash.slice(1)
-  const sectionReady = anchor !== 'download-settings' || Boolean(settings.data)
+  const sectionReady = anchor === 'storage' ? storage.data !== undefined || Boolean(storage.error)
+    : anchor !== 'download-settings' || Boolean(settings.data)
+  const storageResultRead = useStorageResultRead(storage.data?.latest_migration)
+  const storageStatus = storageNavStatus(storage.data, storageResultRead)
   useEffect(() => {
     if (sectionReady && anchor && !anchor.startsWith('account-')) document.getElementById(anchor)?.scrollIntoView()
   }, [anchor, location.key, sectionReady])
@@ -64,6 +69,11 @@ export function SettingsPage() {
     <nav className="settings-nav glass-pill" aria-label="设置分区">
       <Link to="#account" aria-current={anchor === 'account' ? 'location' : undefined}>账号管理</Link>
       <Link to="#notifications" aria-current={anchor === 'notifications' ? 'location' : undefined}>告警推送</Link>
+      <Link to="#storage" aria-current={anchor === 'storage' ? 'location' : undefined}>存储与迁移
+        {storageStatus && <><i className={`status-dot storage-nav-dot tone-${storageStatus.tone}${storageStatus.tone === 'progress' ? ' pulse' : ''}`} aria-hidden="true" />
+          <span className="sr-only">{storageStatus.label}</span>
+        </>}
+      </Link>
       <Link to="#download-settings" aria-current={anchor === 'download-settings' ? 'location' : undefined}>同步与下载</Link>
       {auth.auth_mode === 'password' && <Link to="#security" aria-current={anchor === 'security' ? 'location' : undefined}>访问安全</Link>}
     </nav>
@@ -81,6 +91,7 @@ export function SettingsPage() {
     <AccountsSection focusId={focusId} focusKey={focusId !== undefined ? location.key : undefined}
       onCreate={() => setLocalCreate(true)} onImport={setManualImport} />
     <NotificationsSection />
+    <StorageSection />
     <ErrorNotice error={settings.error} retry={settings.reload} />
     {settings.loading && <p className="muted" role="status">正在读取同步与下载设置…</p>}
     {settings.data && <DownloadSettings settings={settings.data} />}

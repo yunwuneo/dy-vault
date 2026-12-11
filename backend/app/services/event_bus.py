@@ -10,7 +10,9 @@ from uuid import uuid4
 
 from app.api.errors import AppError
 
-_TRANSIENT_EVENTS = frozenset({"download.progress", "import.progress"})
+_TRANSIENT_EVENTS = frozenset(
+    {"download.progress", "import.progress", "storage.migration.progress"}
+)
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,8 @@ class EventBus:
         self.seq = 0
         self.live_progress: dict[int, tuple[int, int | None]] = {}
         self.live_import_progress: dict[int, dict] = {}
+        self.live_storage_progress: dict[int, dict[str, Any]] = {}
+        self._last_storage_progress: dict[int, float] = {}
         self._last_import_progress: dict[int, float] = {}
         self._last_progress: dict[int, float] = {}
         self._history: deque[Event] = deque(maxlen=capacity)
@@ -126,12 +130,27 @@ class EventBus:
             self._last_import_progress[batch_id] = now
             self.publish("import.progress", progress)
 
+    def storage_migration_progress(self, payload: dict[str, Any]) -> None:
+        migration_id = payload["id"]
+        self.live_storage_progress[migration_id] = payload
+        now = time.monotonic()
+        if now - self._last_storage_progress.get(migration_id, float("-inf")) >= 0.5:
+            self._last_storage_progress[migration_id] = now
+            self.publish("storage.migration.progress", payload)
+
     def publish(self, name: str, data: dict[str, Any]) -> None:
         if name == "download.updated":
             self.clear_progress(data["id"])
         if name == "import.updated" and data["status"] not in {"scanning", "queued", "running"}:
             self.live_import_progress.pop(data["id"], None)
             self._last_import_progress.pop(data["id"], None)
+        if (
+            name == "storage.migration.updated"
+            and data["status"] not in {"running", "switching"}
+            and data["cleanup_status"] != "running"
+        ):
+            self.live_storage_progress.pop(data["id"], None)
+            self._last_storage_progress.pop(data["id"], None)
         if self._closed:
             return
         event = self._event(name, data)

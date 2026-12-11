@@ -40,6 +40,7 @@ from app.services.download_retry import (
     RETRYABLE_DOWNLOAD_ERROR_CODES,
     scheduled_retry_condition,
 )
+from app.storage.manager import StorageManager
 
 logger = logging.getLogger(__name__)
 
@@ -393,12 +394,21 @@ def _read_disk_usage(
         return None, None, None, None
 
 
-async def read_disk_usage(data_dir: Path, library_dir: Path) -> dict[str, int | bool | None]:
+async def read_disk_usage(data_dir: Path, storage: StorageManager) -> dict[str, int | bool | None]:
+    library_dir = storage.configured_dir
+
+    async def library_usage() -> tuple[int | None, int | None, int | None, int | None]:
+        if storage.is_readable:
+            try:
+                usage = await storage.run_probe(lambda: _read_disk_usage(library_dir, "library"))
+                if storage.is_readable and library_dir == storage.configured_dir:
+                    return usage
+            except TimeoutError:
+                pass
+        return None, None, None, None
+
     (data_total, data_used, data_free, data_dev), (lib_total, lib_used, lib_free, lib_dev) = (
-        await asyncio.gather(
-            asyncio.to_thread(_read_disk_usage, data_dir, "data"),
-            asyncio.to_thread(_read_disk_usage, library_dir, "library"),
-        )
+        await asyncio.gather(asyncio.to_thread(_read_disk_usage, data_dir, "data"), library_usage())
     )
     return {
         "data_total_bytes": data_total,

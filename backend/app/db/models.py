@@ -918,3 +918,198 @@ class ImportItem(RowId, Base):
     error_message: Mapped[str | None]
     created_at: Mapped[str] = mapped_column(default=utc_now)
     updated_at: Mapped[str] = mapped_column(default=utc_now)
+
+
+class StorageMigration(RowId, Base):
+    __tablename__ = "storage_migrations"
+    __table_args__ = (
+        CheckConstraint(
+            "mode IN ('migrate', 'switch_only')",
+            name="ck_storage_migrations_mode",
+        ),
+        CheckConstraint(
+            "status IN ('running', 'switching', 'succeeded', 'failed', 'canceled', 'interrupted')",
+            name="ck_storage_migrations_status",
+        ),
+        CheckConstraint(
+            "length(source_path) > 0 AND length(target_path) > 0 "
+            "AND source_path != target_path",
+            name="ck_storage_migrations_paths",
+        ),
+        CheckConstraint(
+            "source_policy IN ('keep_source', 'delete_source')",
+            name="ck_storage_migrations_source_policy",
+        ),
+        CheckConstraint(
+            "conflict_policy IN ('abort', 'skip')",
+            name="ck_storage_migrations_conflict_policy",
+        ),
+        CheckConstraint(
+            "verify_readback IN (0, 1)",
+            name="ck_storage_migrations_verify_readback",
+        ),
+        CheckConstraint(
+            "allow_missing_source_files IN (0, 1)",
+            name="ck_storage_migrations_allow_missing_source_files",
+        ),
+        CheckConstraint(
+            "same_filesystem IS NULL OR same_filesystem IN (0, 1)",
+            name="ck_storage_migrations_same_filesystem",
+        ),
+        CheckConstraint(
+            "works_total >= 0",
+            name="ck_storage_migrations_works_total",
+        ),
+        CheckConstraint(
+            "works_processed >= 0",
+            name="ck_storage_migrations_works_processed",
+        ),
+        CheckConstraint(
+            "works_copied >= 0",
+            name="ck_storage_migrations_works_copied",
+        ),
+        CheckConstraint(
+            "works_skipped >= 0",
+            name="ck_storage_migrations_works_skipped",
+        ),
+        CheckConstraint(
+            "works_failed >= 0",
+            name="ck_storage_migrations_works_failed",
+        ),
+        CheckConstraint(
+            "orphan_works_count >= 0",
+            name="ck_storage_migrations_orphan_works_count",
+        ),
+        CheckConstraint(
+            "files_total >= 0",
+            name="ck_storage_migrations_files_total",
+        ),
+        CheckConstraint(
+            "files_copied >= 0",
+            name="ck_storage_migrations_files_copied",
+        ),
+        CheckConstraint(
+            "files_skipped >= 0",
+            name="ck_storage_migrations_files_skipped",
+        ),
+        CheckConstraint(
+            "files_failed >= 0",
+            name="ck_storage_migrations_files_failed",
+        ),
+        CheckConstraint(
+            "bytes_total >= 0",
+            name="ck_storage_migrations_bytes_total",
+        ),
+        CheckConstraint(
+            "bytes_copied >= 0",
+            name="ck_storage_migrations_bytes_copied",
+        ),
+        CheckConstraint(
+            "bytes_skipped >= 0",
+            name="ck_storage_migrations_bytes_skipped",
+        ),
+        CheckConstraint(
+            "bytes_verified >= 0",
+            name="ck_storage_migrations_bytes_verified",
+        ),
+        CheckConstraint(
+            "cleanup_files_deleted >= 0",
+            name="ck_storage_migrations_cleanup_files_deleted",
+        ),
+        CheckConstraint(
+            "cleanup_files_skipped >= 0",
+            name="ck_storage_migrations_cleanup_files_skipped",
+        ),
+        CheckConstraint(
+            "cleanup_files_failed >= 0",
+            name="ck_storage_migrations_cleanup_files_failed",
+        ),
+        CheckConstraint(
+            "cleanup_bytes_freed >= 0",
+            name="ck_storage_migrations_cleanup_bytes_freed",
+        ),
+        CheckConstraint(
+            "failures_truncated IN (0, 1)",
+            name="ck_storage_migrations_failures_truncated",
+        ),
+        CheckConstraint(
+            "manifest_rel_name IS NULL OR manifest_rel_name LIKE 'mig_%.jsonl'",
+            name="ck_storage_migrations_manifest_rel_name",
+        ),
+        CheckConstraint(
+            "cleanup_status IN ('not_requested', 'pending', 'running', 'succeeded', "
+            "'partial', 'failed', 'interrupted')",
+            name="ck_storage_migrations_cleanup_status",
+        ),
+        CheckConstraint(
+            "mode != 'switch_only' OR "
+            "(source_policy = 'keep_source' AND cleanup_status = 'not_requested')",
+            name="ck_storage_migrations_switch_only",
+        ),
+        CheckConstraint(
+            "status = 'succeeded' OR cleanup_status = 'not_requested'",
+            name="ck_storage_migrations_cleanup_requires_switch",
+        ),
+        CheckConstraint(
+            "(status = 'succeeded' AND switched_at IS NOT NULL) OR "
+            "(status != 'succeeded' AND switched_at IS NULL)",
+            name="ck_storage_migrations_switched_at",
+        ),
+        Index(
+            "uq_storage_migrations_active", text("(1)"), unique=True,
+            sqlite_where=text("status IN ('running', 'switching')"),
+        ),
+        Index(
+            "uq_storage_migrations_active_cleanup", text("(1)"), unique=True,
+            sqlite_where=text("cleanup_status = 'running'"),
+        ),
+        Index("idx_storage_migrations_created", column("id").desc()),
+        Index("idx_storage_migrations_status", "status", column("id").desc()),
+        {"sqlite_autoincrement": True},
+    )
+
+    mode: Mapped[str]
+    status: Mapped[str]
+    source_path: Mapped[str]
+    target_path: Mapped[str]
+    source_policy: Mapped[str] = mapped_column(server_default="keep_source")
+    conflict_policy: Mapped[str] = mapped_column(server_default="abort")
+    verify_readback: Mapped[int] = mapped_column(server_default=text("1"))
+    allow_missing_source_files: Mapped[int] = mapped_column(server_default=text("0"))
+    same_filesystem: Mapped[int | None]
+    target_vault_id: Mapped[str | None]
+    current_stage: Mapped[str | None]
+    works_total: Mapped[int] = mapped_column(server_default=text("0"))
+    works_processed: Mapped[int] = mapped_column(server_default=text("0"))
+    works_copied: Mapped[int] = mapped_column(server_default=text("0"))
+    works_skipped: Mapped[int] = mapped_column(server_default=text("0"))
+    works_failed: Mapped[int] = mapped_column(server_default=text("0"))
+    orphan_works_count: Mapped[int] = mapped_column(server_default=text("0"))
+    files_total: Mapped[int] = mapped_column(server_default=text("0"))
+    files_copied: Mapped[int] = mapped_column(server_default=text("0"))
+    files_skipped: Mapped[int] = mapped_column(server_default=text("0"))
+    files_failed: Mapped[int] = mapped_column(server_default=text("0"))
+    bytes_total: Mapped[int] = mapped_column(server_default=text("0"))
+    bytes_copied: Mapped[int] = mapped_column(server_default=text("0"))
+    bytes_skipped: Mapped[int] = mapped_column(server_default=text("0"))
+    bytes_verified: Mapped[int] = mapped_column(server_default=text("0"))
+    cleanup_files_deleted: Mapped[int] = mapped_column(server_default=text("0"))
+    cleanup_files_skipped: Mapped[int] = mapped_column(server_default=text("0"))
+    cleanup_files_failed: Mapped[int] = mapped_column(server_default=text("0"))
+    cleanup_bytes_freed: Mapped[int] = mapped_column(server_default=text("0"))
+    failures_json: Mapped[str] = mapped_column(server_default="[]")
+    failures_truncated: Mapped[int] = mapped_column(server_default=text("0"))
+    manifest_rel_name: Mapped[str | None]
+    manifest_sha256: Mapped[str | None]
+    cleanup_status: Mapped[str] = mapped_column(server_default="not_requested")
+    cleanup_failures_json: Mapped[str] = mapped_column(server_default="[]")
+    cleanup_error_message: Mapped[str | None]
+    cleanup_started_at: Mapped[str | None]
+    cleanup_finished_at: Mapped[str | None]
+    error_code: Mapped[str | None]
+    error_message: Mapped[str | None]
+    started_at: Mapped[str]
+    switched_at: Mapped[str | None]
+    finished_at: Mapped[str | None]
+    created_at: Mapped[str]
+    updated_at: Mapped[str]

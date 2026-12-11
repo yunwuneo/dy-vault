@@ -41,7 +41,8 @@ from app.storage.atomic import (
     staged_file,
 )
 from app.storage.disk_space import DiskSpaceLowError, check_disk_space
-from app.storage.layout import asset_filename, media_extension
+from app.storage.layout import LibraryLayout, asset_filename, media_extension
+from app.storage.manager import STORAGE_IO_ERRORS, StorageUnavailableError, StorageWriteFrozenError
 from app.storage.media_probe import generate_cover_thumbnail, probe_media
 
 _MIB = 1024 * 1024
@@ -154,7 +155,7 @@ class MediaDownloader:
     ):
         self.jobs = jobs
         self.works = works
-        self.layout = works.layout
+        self.storage = works.storage
         self.settings = settings
         self.bus = bus
         self.notifier = notifier
@@ -173,6 +174,13 @@ class MediaDownloader:
             self.client = build_guarded_async_client(connect_timeout=15, read_timeout=60)
         self._slots = asyncio.Condition()
         self._running = 0
+
+    @property
+    def layout(self) -> LibraryLayout:
+        return self.storage.layout
+
+    def has_running(self) -> bool:
+        return self._running > 0
 
     async def close(self) -> None:
         if self._owns_client:
@@ -196,9 +204,9 @@ class MediaDownloader:
                 self._running -= 1
                 self._slots.notify_all()
 
-    async def _check_space(self) -> None:
+    async def _check_space(self, layout: LibraryLayout) -> None:
         await check_disk_space(
-            self.layout.root, self.jobs.db.db_path.parent, self.settings.current.min_free_disk_mb,
+            layout.root, self.jobs.db.db_path.parent, self.settings.current.min_free_disk_mb,
         )
 
     async def _assets(self, work_id: int) -> list[MediaAsset]:
@@ -225,6 +233,7 @@ class MediaDownloader:
         async with self.works.work_lock(work.aweme_id):
             if canceled() or await self._is_unsupported_article(work.id):
                 return 0, 0
+            layout = self.storage.require_writable_layout()
             original = await self._assets(work.id)
             carry = {}
             refresh_failures = 0
@@ -235,7 +244,7 @@ class MediaDownloader:
                 if not due:
                     return 0, 0
                 pre_refreshed, refresh_failures = await self._refresh_due(
-                    work, job_id, due, original, refresh,
+                    layout, work, job_id, due, original, refresh,
                     not_before=self._refresh_not_before(work, refresh_budget_exhausted),
                 )
                 if not due:
@@ -280,12 +289,12 @@ class MediaDownloader:
 
                 async def attempt(asset: MediaAsset) -> Attempt:
                     try:
-                        return await self._download(
+                        return await self._attempt(
                             job_id, account_id, work, asset, lambda: canceled() or stop.is_set(),
                             prior_attempts=carry_attempts.get(asset.id), reset_attempts=reset_attempts,
                             defer_refresh=defer_refresh,
                         )
-                    except DiskSpaceLowError:
+                    except (DiskSpaceLowError, StorageUnavailableError, StorageWriteFrozenError):
                         stop.set()
                         raise
 
@@ -340,7 +349,7 @@ class MediaDownloader:
                     for asset in await self._assets(work.id)
                 ):
                     await self._queue_assets(job_id, account_id, [thumb])
-                    result[thumb.id] = await self._download(
+                    result[thumb.id] = await self._attempt(
                         job_id, account_id, work, thumb, canceled, reset_attempts=reset_attempts,
                     )
             return (
@@ -386,7 +395,8 @@ class MediaDownloader:
         return None
 
     async def _refresh_due(
-        self, work: Work, job_id: int, due: dict[int, DownloadTask], assets: list[MediaAsset], refresh,
+        self, layout: LibraryLayout, work: Work, job_id: int, due: dict[int, DownloadTask],
+        assets: list[MediaAsset], refresh,
         *, not_before: str | None,
     ) -> tuple[bool, int]:
         needs_refresh = {
@@ -418,9 +428,14 @@ class MediaDownloader:
                 if asset.id not in needs_refresh:
                     continue
                 previous = due.pop(asset.id)
-                task = await self._claim(job_id, previous.account_id, asset, prior_attempts=previous.attempt_count)
-                if task:
-                    await self._finish(task, "failed", "failed", error_code="DOWNLOAD_REFRESH_FAILED")
+                claimed = await self._claim(
+                    job_id, previous.account_id, asset, prior_attempts=previous.attempt_count, layout=layout,
+                )
+                if claimed is not None:
+                    task, _ = claimed
+                    await self._finish(
+                        task, "failed", "failed", error_code="DOWNLOAD_REFRESH_FAILED", layout=layout,
+                    )
                     failures += 1
             # Other due assets can still use their current links.
             return True, failures
@@ -507,9 +522,10 @@ class MediaDownloader:
 
     async def _claim(
         self, job_id: int, account_id: int, asset: MediaAsset, *,
-        prior_attempts: int | None = None, reset_attempts: bool = False,
-    ) -> DownloadTask | None:
-        async with self.works.archive_transaction() as (session, affected):
+        prior_attempts: int | None = None, reset_attempts: bool = False, layout: LibraryLayout,
+    ) -> tuple[DownloadTask, int] | None:
+        async with self.works.archive_transaction(layout=layout) as (session, affected):
+            self.storage.require_writable_layout()
             current = await session.get(MediaAsset, asset.id)
             if current.status not in {"pending", "failed"}:
                 return None
@@ -530,8 +546,10 @@ class MediaDownloader:
             task.job_id = job_id
             task.account_id = account_id
             task.status = "running"
+            previous_count = task.attempt_count or 0
             if prior_attempts is None:
-                prior_attempts = 0 if reset_attempts else task.attempt_count or 0
+                prior_attempts = 0 if reset_attempts else previous_count
+            restore_count = previous_count if reset_attempts else prior_attempts
             task.attempt_count = prior_attempts + 1
             task.max_attempts = self.settings.current.download_max_attempts
             task.next_retry_at = None
@@ -542,7 +560,7 @@ class MediaDownloader:
             await session.flush()
             await self.works.update_asset_in_transaction(session, affected, asset.id, "downloading")
         self.bus.publish("download.updated", download_payload(task))
-        return task
+        return task, restore_count
 
     def _retry_at(
         self, task: DownloadTask, account: Account | None, work: Work,
@@ -618,25 +636,33 @@ class MediaDownloader:
         error_code: str | None = None,
         retry_after: float | None = None,
         defer_refresh: bool = False,
+        layout: LibraryLayout | None = None,
+        restore_attempts: int | None = None,
         **asset_fields,
     ) -> DownloadTask:
         message = message or _ERROR_MESSAGES.get(error_code)
-        async with self.works.archive_transaction() as (session, affected):
+        async with self.works.archive_transaction(layout=layout) as (session, affected):
             row = await session.get(DownloadTask, task.id)
             account = await session.get(Account, row.account_id) if row.account_id is not None else None
             row.status = status
+            if restore_attempts is not None:
+                row.attempt_count = restore_attempts
+                row.started_at = None
             row.updated_at = utc_now()
             row.last_error = redact_text(message) if message is not None else None
             row.error_code = error_code
             row.next_retry_at = None
             row.bytes_downloaded, row.bytes_total = self.bus.live_progress.get(task.id, (0, None))
+            if restore_attempts is not None:
+                row.bytes_downloaded, row.bytes_total = 0, None
             if size := asset_fields.get("file_size_bytes"):
                 row.bytes_downloaded = size
                 row.bytes_total = row.bytes_total or size
             work = await session.get(Work, task.work_id)
             was_archived = work.archive_status == "archived"
             await self.works.update_asset_in_transaction(
-                session, affected, task.asset_id, asset_status, last_error=row.last_error, **asset_fields,
+                session, affected, task.asset_id, asset_status,
+                layout=layout, last_error=row.last_error, **asset_fields,
             )
             row.finished_at = None if status == "queued" else utc_now()
             if status in FAILED_DOWNLOAD_STATUSES and not defer_refresh:
@@ -655,7 +681,7 @@ class MediaDownloader:
             })
         return row
 
-    async def _download(
+    async def _attempt(
         self, job_id: int, account_id: int, work: Work, asset: MediaAsset,
         canceled: Callable[[], bool], *, prior_attempts: int | None = None,
         reset_attempts: bool = False, defer_refresh: bool = False,
@@ -663,68 +689,95 @@ class MediaDownloader:
         async with self._slot():
             if canceled():
                 return Attempt("canceled")
-            task = await self._claim(
-                job_id, account_id, asset, prior_attempts=prior_attempts, reset_attempts=reset_attempts,
+            layout = self.storage.require_writable_layout()
+            await self.storage.verify_writable_layout(layout)
+            claimed = await self._claim(
+                job_id, account_id, asset, prior_attempts=prior_attempts,
+                reset_attempts=reset_attempts, layout=layout,
             )
-            if task is None:
+            if claimed is None:
                 return Attempt("skipped")
+            task, restore_count = claimed
             try:
-                await self._check_space()
+                self.storage.require_writable_layout()
+                await self._check_space(layout)
                 if asset.role == "cover_thumb":
-                    result = await self._thumbnail(work, task)
+                    result = await self._thumbnail(layout, work, task)
                     if result is None:
-                        await self._finish(task, "canceled", "unavailable", "Origin cover unavailable")
+                        await self._finish(task, "canceled", "unavailable", "Origin cover unavailable", layout=layout)
                         return Attempt("unavailable")
                     path, mime, written = result
                 else:
-                    path, mime, written = await self._mirrors(work, asset, task, canceled)
+                    path, mime, written = await self._mirrors(layout, work, asset, task, canceled)
                 try:
                     probe = asdict(await probe_media(path))
-                except (OSError, ValueError, TimeoutError):
+                except OSError as exc:
+                    if exc.errno in STORAGE_IO_ERRORS:
+                        raise
+                    probe = {}
+                except (ValueError, TimeoutError):
                     # Keep a validated original even if ffprobe cannot extract optional metadata.
                     probe = {}
                 await self._finish(
-                    task, "succeeded", "ready", rel_path=path.relative_to(self.layout.root),
-                    mime_type=mime, **asdict(written), **probe,
+                    task, "succeeded", "ready", rel_path=path.relative_to(layout.root),
+                    mime_type=mime, layout=layout, **asdict(written), **probe,
                 )
                 return Attempt("succeeded")
+            except (StorageUnavailableError, StorageWriteFrozenError) as error:
+                await self._finish(
+                    task, "queued", "pending", error.message, error_code=error.code,
+                    layout=layout, restore_attempts=restore_count,
+                )
+                raise
             except DownloadCanceled:
-                await self._finish(task, "canceled", "pending", error_code="USER_CANCELED")
+                await self._finish(task, "canceled", "pending", error_code="USER_CANCELED", layout=layout)
                 return Attempt("canceled")
             except (ExpiredUrl, NoCandidateUrl) as error:
                 expired = isinstance(error, ExpiredUrl)
                 status = "url_expired" if expired else "failed"
-                row = await self._finish(task, status, "failed", error_code=error.code, defer_refresh=defer_refresh)
+                row = await self._finish(task, status, "failed", error_code=error.code, defer_refresh=defer_refresh, layout=layout)
                 return Attempt(("url_expired" if expired else "needs_refresh") if defer_refresh else "failed", row)
             except DiskSpaceLowError:
-                await self._finish(task, "failed", "failed", error_code="DISK_SPACE_LOW")
+                await self._finish(task, "failed", "failed", error_code="DISK_SPACE_LOW", layout=layout)
                 raise
             except asyncio.CancelledError:
-                await self._finish(task, "queued", "pending", error_code="STARTUP_RECOVERY")
+                await self._finish(task, "queued", "pending", error_code="STARTUP_RECOVERY", layout=layout)
                 raise
             except DownloadError as error:
                 await self._finish(
-                    task, "failed", "failed", error_code=error.code,
+                    task, "failed", "failed", error_code=error.code, layout=layout,
                     retry_after=error.retry_after_seconds if isinstance(error, TransientDownloadError) else None,
                 )
                 return Attempt("failed")
             except OSError as error:
+                if error.errno in STORAGE_IO_ERRORS:
+                    await self.storage.report_io_error(error, root=layout.root)
+                    if not self.storage.is_online:
+                        unavailable = StorageUnavailableError(
+                            "STORAGE_READ_ONLY" if self.storage.is_readable else "STORAGE_OFFLINE"
+                        )
+                        await self._finish(
+                            task, "queued", "pending", unavailable.message,
+                            error_code=unavailable.code, layout=layout, restore_attempts=restore_count,
+                        )
+                        raise unavailable from error
                 if error.errno in {errno.ENOSPC, errno.EDQUOT}:
-                    await self._finish(task, "failed", "failed", error_code="DISK_SPACE_LOW")
+                    await self._finish(task, "failed", "failed", error_code="DISK_SPACE_LOW", layout=layout)
                     raise DiskSpaceLowError from None
-                await self._finish(task, "failed", "failed", error_code="DOWNLOAD_IO_ERROR")
+                await self._finish(task, "failed", "failed", error_code="DOWNLOAD_IO_ERROR", layout=layout)
                 return Attempt("failed")
             except TimeoutError:
-                await self._finish(task, "failed", "failed", error_code="DOWNLOAD_TIMEOUT")
+                await self._finish(task, "failed", "failed", error_code="DOWNLOAD_TIMEOUT", layout=layout)
                 return Attempt("failed")
             except ValueError:
-                await self._finish(task, "failed", "failed", error_code="DOWNLOAD_INVALID_MEDIA")
+                await self._finish(task, "failed", "failed", error_code="DOWNLOAD_INVALID_MEDIA", layout=layout)
                 return Attempt("failed")
             finally:
                 self.bus.clear_progress(task.id)
 
     async def _thumbnail(
         self,
+        layout: LibraryLayout,
         work: Work,
         task: DownloadTask,
     ) -> tuple[Path, str, AtomicWriteResult] | None:
@@ -738,13 +791,13 @@ class MediaDownloader:
         )
         if origin is None:
             return None
-        directory = self.layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
-        source = self.layout.work_file(self.layout.root / origin.rel_path)
+        directory = layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
+        source = layout.work_file(layout.root / origin.rel_path)
         destination = directory / "cover_thumb.webp"
         written = await generate_cover_thumbnail(
             source,
             destination,
-            self.layout.tmp_dir,
+            layout.tmp_dir,
             asset_id=task.asset_id,
             task_id=task.id,
         )
@@ -752,6 +805,7 @@ class MediaDownloader:
 
     async def _mirrors(
         self,
+        layout: LibraryLayout,
         work: Work,
         asset: MediaAsset,
         task: DownloadTask,
@@ -770,7 +824,7 @@ class MediaDownloader:
         permanent = None
         for url in urls:
             try:
-                return await self._mirror(work, asset, task, url, headers, canceled)
+                return await self._mirror(layout, work, asset, task, url, headers, canceled)
             except ExpiredUrl:
                 expired = True
             except TransientDownloadError as error:
@@ -793,6 +847,7 @@ class MediaDownloader:
 
     async def _mirror(
         self,
+        layout: LibraryLayout,
         work: Work,
         asset: MediaAsset,
         task: DownloadTask,
@@ -834,7 +889,9 @@ class MediaDownloader:
                     raise TransientDownloadError("DOWNLOAD_UPSTREAM_5XX")
                 if response.status_code != 200:
                     raise DownloadError("DOWNLOAD_HTTP_4XX")
-                return await self._write_response(work, asset, task, response, canceled)
+                return await self._write_response(layout, work, asset, task, response, canceled)
+            except (StorageUnavailableError, StorageWriteFrozenError):
+                raise
             except AppError:
                 raise DownloadError("SSRF_BLOCKED") from None
             except (TimeoutError, httpx.TimeoutException):
@@ -860,6 +917,7 @@ class MediaDownloader:
 
     async def _write_response(
         self,
+        layout: LibraryLayout,
         work: Work,
         asset: MediaAsset,
         task: DownloadTask,
@@ -881,15 +939,16 @@ class MediaDownloader:
         if response.headers.get("content-encoding", "identity").lower() != "identity":
             total = None
         mime = response.headers.get("content-type", "").partition(";")[0].strip().lower()
-        directory = self.layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
+        directory = layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
         digest, header, size = hashlib.sha256(), bytearray(), 0
         next_space_check = _SPACE_CHECK_BYTES
         destination = None
         with staged_file(
-            self.layout.tmp_dir, prefix="media", asset_id=asset.id, task_id=task.id
-        ) as (layout, part):
+            layout.tmp_dir, prefix="media", asset_id=asset.id, task_id=task.id
+        ) as (_, part):
             with part.open("wb") as output:
                 async for chunk in response.aiter_bytes(_CHUNK):
+                    self.storage.require_writable_layout()
                     if canceled():
                         raise DownloadCanceled
                     size += len(chunk)
@@ -911,7 +970,7 @@ class MediaDownloader:
                         job_id=task.job_id, work_id=task.work_id, asset_id=task.asset_id, account_id=task.account_id,
                     )
                     if size >= next_space_check:
-                        await self._check_space()
+                        await self._check_space(layout)
                         next_space_check += _SPACE_CHECK_BYTES
                     if canceled():
                         raise DownloadCanceled
@@ -926,8 +985,9 @@ class MediaDownloader:
                     destination = directory / filename
                 await run_file_io(output.flush)
                 await run_file_io(os.fsync, output.fileno())
-                await self._check_space()
+                await self._check_space(layout)
                 if canceled():
                     raise DownloadCanceled
+            await self.storage.verify_writable_layout(layout)
             await run_file_io(publish_staged_file, layout, part, destination)
         return destination, mime, AtomicWriteResult(digest.hexdigest(), size)

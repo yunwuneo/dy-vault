@@ -1,0 +1,182 @@
+/* ── 分区与概览 ── */
+.storage-overview { display: grid; gap: 12px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.storage-volume {
+  display: grid; gap: 10px; align-content: start; min-width: 0; padding: 14px;
+  border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--bg-card);
+}
+.storage-volume:is([data-state="read_only"], [data-state="offline"]) {
+  border-color: var(--tone-border);
+  background: linear-gradient(var(--tone-bg), var(--tone-bg)), var(--bg-card);
+}
+.storage-volume-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; font-weight: 600; }
+.storage-volume-meta { color: var(--text-tertiary); font-size: 12px; }
+.storage-volume-stats { padding-top: 10px; border-top: 1px solid var(--border-subtle); color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* ── 路径 ── */
+.storage-path {
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%;
+  font-family: var(--font-mono); font-size: 12px; line-height: 18px; color: var(--text-primary);
+}
+.storage-path[data-external] > svg { color: var(--progress-text); flex: none; }
+.storage-path-parts { display: flex; min-width: 0; align-items: baseline; }
+.storage-path-prefix { min-width: 1ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.storage-path[data-compact] .storage-path-prefix { max-width: 12ch; }
+.storage-path-tail { flex: none; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.storage-path-prefix + .storage-path-tail { max-width: calc(100% - 1ch); }
+.storage-path-with-copy { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
+.storage-path-with-copy > button { flex: none; }
+
+/* ── 容量条 ── */
+.storage-meter { position: relative; display: block; height: 6px; }
+.storage-meter-track { display: flex; height: 100%; border-radius: var(--radius-full); background: var(--chart-track); overflow: hidden; }
+.storage-meter-track .seg-vault, .storage-meter-legend .seg-vault { background: var(--chart-video); }
+.storage-meter-track .seg-other, .storage-meter-legend .seg-other { background: var(--chart-other); opacity: .55; }
+.storage-meter-reserve { position: absolute; inset-block: -2px; width: 1px; background: var(--warn-dot); }
+.storage-volume[data-low] .storage-free { color: var(--warn-text); }
+.storage-meter-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--text-secondary); }
+.storage-meter-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-inline-end: 5px; }
+
+/* ── 挂载点卡片 ── */
+.storage-mount-grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.storage-mount {
+  display: grid; gap: 5px; padding: 10px 12px; text-align: start; cursor: pointer;
+  border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--bg-card);
+  transition: border-color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard);
+}
+.storage-mount:not(:has(input:disabled)):hover { background: var(--bg-card-hover); border-color: var(--border-strong); }
+.storage-mount:has(input:checked) {
+  border-color: var(--accent-border); box-shadow: 0 0 0 1px var(--accent-border);
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg-card);
+}
+.storage-mount:has(input:disabled) { opacity: .55; cursor: not-allowed; }
+.storage-mount:has(input:focus-visible) { box-shadow: var(--focus-ring); }
+.storage-mount .storage-meter { height: 3px; }
+
+/* ── 检测结果 ── */
+.storage-check { display: grid; gap: 8px; padding: 12px; border-radius: var(--radius-md);
+  border: 1px solid var(--tone-border); background: var(--tone-bg); color: var(--text-primary); }
+.storage-check[data-stale] .storage-check-list { opacity: .6; }
+.storage-check-head { display: flex; align-items: center; gap: 7px; color: var(--tone-text); font-weight: 600; }
+.storage-check-list { display: grid; gap: 6px; }
+.storage-check-list > li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 8px; align-items: start; font-size: 12.5px; }
+.storage-check-list > li > svg { margin-top: 2px; color: var(--tone-dot); }
+.storage-check-list strong { color: var(--text-secondary); font-weight: 500; margin-inline-end: 6px; }
+
+/* ── 模式卡 ── */
+.storage-mode-picker, .storage-source-options { padding: 0; margin: 0; min-width: 0; border: 0; }
+.storage-mode-picker > legend { margin-bottom: 14px; font-size: 15px; font-weight: 600; }
+.storage-source-options > legend { margin-bottom: 6px; }
+.storage-mode-grid { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.storage-mode-card {
+  display: grid; gap: 8px; align-content: start; padding: 14px; cursor: pointer;
+  border: 1px solid var(--border-default); border-radius: var(--radius-lg); background: var(--bg-card);
+  transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard);
+}
+.storage-mode-card:has(> .storage-mode-title input:checked) {
+  border-color: var(--accent-border); box-shadow: 0 0 0 1px var(--accent-border);
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg-card);
+}
+.storage-mode-card.tone-warn:has(> .storage-mode-title input:checked) {
+  border-color: var(--warn-border); box-shadow: 0 0 0 1px var(--warn-border);
+  background: linear-gradient(var(--warn-bg), var(--warn-bg)), var(--bg-card);
+}
+.storage-mode-card:has(input:focus-visible) { box-shadow: var(--focus-ring); }
+.storage-mode-card[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+.storage-mode-title { display: grid; align-content: start; gap: 8px; font-weight: 600; cursor: inherit; }
+.storage-mode-sub { display: grid; gap: 6px; padding: 10px 0 0 23px; border-top: 1px solid var(--border-subtle); }
+
+/* ── 确认弹窗路径示意 ── */
+.storage-route { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; }
+.storage-route-node { display: grid; gap: 3px; min-width: 0; padding: 10px 12px; border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle); background: var(--bg-surface-subtle); }
+.storage-route-node.target { border-color: var(--accent-border); background: var(--accent-soft); }
+.storage-route > svg { color: var(--text-tertiary); }
+.storage-facts { display: grid; gap: 8px 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); font-variant-numeric: tabular-nums; }
+
+/* ── 迁移进度 ── */
+.storage-migration { display: grid; gap: 12px; padding: 14px; border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle); background: var(--bg-card); }
+.migration-stages { display: grid; grid-template-columns: repeat(var(--stage-count, 4), minmax(0, 1fr)); gap: 0; }
+.migration-stage { position: relative; display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-tertiary); }
+.migration-stage::after { content: ""; flex: 1; height: 1px; margin-inline: 8px; background: var(--border-default); }
+.migration-stage:last-child::after { display: none; }
+.migration-stage[data-state="done"] { color: var(--text-secondary); }
+.migration-stage[data-state="done"]::after { background: var(--ok-dot); }
+.migration-stage[data-state="active"] { color: var(--text-primary); font-weight: 600; }
+.migration-stage[data-state="failed"] { color: var(--danger-text); }
+.migration-stage .stage-marker { width: 14px; height: 14px; flex: none; border-radius: 50%; border: 1.5px solid var(--neutral-dot); }
+.migration-stage[data-state="active"] .stage-marker { border-color: var(--progress-dot); background: var(--progress-dot); animation: status-pulse 2s ease-in-out infinite; }
+.migration-stages-compact { display: none; }
+.progress-bar.thin { height: 3px; }
+.storage-current-file { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-tertiary); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+/* ── 全局横幅进度线（扩展 base.css .global-banner） ── */
+.global-banner { position: relative; overflow: hidden; }
+.global-banner[data-banner="storage-unavailable"]::before {
+  content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: 3px; background: var(--tone-dot);
+}
+.global-banner-progress { position: absolute; inset-inline: 0; bottom: 0; height: 2px; transform-origin: left;
+  background: var(--tone-dot); transition: transform var(--duration-slow) var(--ease-standard); }
+.global-banner .storage-path { color: inherit; vertical-align: middle; }
+
+/* ── Dashboard 位置行 ── */
+.dashboard-storage-location { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; color: var(--text-secondary); font-size: 12px; }
+.dashboard-volume:is(.tone-danger, .tone-warn) .dashboard-more { color: var(--tone-text); }
+
+/* ── 响应式 ── */
+@media (max-width: 899px) {
+  .storage-overview { grid-template-columns: 1fr; }
+}
+@media (max-width: 767px) {
+  .storage-mode-grid, .storage-facts, .storage-mount-grid { grid-template-columns: 1fr; }
+  .storage-route:not([data-compact]) { grid-template-columns: 1fr; justify-items: stretch; }
+  .storage-route:not([data-compact]) > svg { justify-self: center; transform: rotate(90deg); }
+  .storage-route[data-compact] { gap: 4px; }
+  .storage-route[data-compact] .storage-route-node { padding: 5px; }
+  .migration-stages { display: none; }
+  .migration-stages-compact { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+  #storage .storage-target-form > .actions {
+    position: sticky; bottom: var(--mobile-nav-clearance); z-index: 1;
+    padding: 8px; background: var(--bg-card); border-radius: var(--radius-md);
+  }
+  #storage .storage-target-form > .actions > .button { flex: 1; }
+  #storage .storage-target-form > .actions > .storage-target-reason { text-align: start; }
+  .import-result-counts.storage-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .migration-stage[data-state="active"] .stage-marker, .global-banner-progress, .storage-mount,
+  .storage-mode-card, .dashboard-storage-location .pulse { animation: none; transition: none; }
+}
+
+.storage-nav-dot { margin-inline-start: 6px; }
+.storage-pulsing .status-dot { animation: status-pulse 2s ease-in-out infinite; }
+.storage-skeleton { min-height: 148px; border-radius: var(--radius-lg); }
+.storage-unavailable, .storage-cleanup, .storage-result { display: grid; gap: 10px; min-width: 0; }
+.storage-unavailable { border-inline-start: 3px solid var(--tone-dot); }
+.storage-unavailable .storage-path, .storage-result .storage-path { color: inherit; }
+.storage-meter-legend .seg-free { background: var(--chart-track); border: 1px solid var(--border-default); }
+.storage-meter-legend .seg-reserve { width: 1px; background: var(--warn-dot); }
+.storage-capacity-empty { border: 1px dashed var(--border-default); border-radius: var(--radius-md); padding: 8px; }
+button[aria-expanded="true"] .storage-target-chevron { transform: rotate(180deg); }
+.storage-target-form { border-top: 1px solid var(--border-subtle); padding-top: 12px; }
+.storage-target-form > .actions { flex-wrap: wrap; }
+.storage-target-reason { flex-basis: 100%; text-align: end; }
+.storage-path-input { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.storage-path-input > svg, .storage-tone-text { color: var(--tone-text, var(--text-tertiary)); }
+.storage-path-input > input { width: 100%; min-width: 0; }
+.storage-mode-description { font-weight: 400; }
+.storage-code { position: relative; min-width: 0; }
+.storage-code > .json-view { margin: 0; padding-inline-end: 42px; }
+.storage-code > button { position: absolute; inset-block-start: 6px; inset-inline-end: 6px; }
+.storage-stage-complete { flex: none; color: var(--ok-dot); }
+.storage-migration-anchor { scroll-margin-block-start: calc(var(--topbar-height) + 58px); }
+.storage-thin > .progress-bar { height: 3px; }
+.storage-facts > div { min-width: 0; }
+.storage-history-list { display: grid; gap: 10px; }
+.storage-history-row, .storage-failure-row { border-bottom: 1px solid var(--border-subtle); padding-block: 8px; min-width: 0; }
+.storage-spin { animation: storage-spin 1s linear infinite; }
+@keyframes storage-spin { to { transform: rotate(1turn); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .storage-spin, .storage-pulsing .status-dot, .storage-nav-dot.pulse { animation: none; }
+}

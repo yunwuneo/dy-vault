@@ -12,6 +12,7 @@ from app.api.v1 import (
     media,
     notifications,
     settings,
+    storage,
     system,
     works,
 )
@@ -24,6 +25,18 @@ router = APIRouter(
     },
 )
 for module in (
-    system, auth, accounts, works, collections, creators, media, jobs, events, settings, imports, notifications,
+    system,
+    auth,
+    accounts,
+    works,
+    collections,
+    creators,
+    media,
+    jobs,
+    events,
+    settings,
+    imports,
+    notifications,
+    storage,
 ):
     router.include_router(module.router)

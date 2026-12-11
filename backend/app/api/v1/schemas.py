@@ -34,8 +34,15 @@ type AssetRole = Literal[
 ]
 type AssetStatus = Literal["pending", "downloading", "ready", "failed", "unavailable"]
 type JobScope = Literal[
-    "all", "like", "bookmark", "collections", "single_collection", "manual_url", "retry_downloads",
-    "creators", "single_creator",
+    "all",
+    "like",
+    "bookmark",
+    "collections",
+    "single_collection",
+    "manual_url",
+    "retry_downloads",
+    "creators",
+    "single_creator",
 ]
 type CreatorState = Literal["active", "unsubscribed", "merged"]
 type JobStatus = Literal[
@@ -52,7 +59,9 @@ type DownloadStatus = Literal[*DOWNLOAD_STATUSES]
 type EventLevel = Literal[*EVENT_LEVELS]
 type EventCategory = Literal[*EVENT_CATEGORIES]
 type RecordId = Annotated[int, Field(ge=1, lt=2**63)]
-type SourceBucket = Literal["like", "bookmark", "collection", "manual_url", "local_import", "creator"]
+type SourceBucket = Literal[
+    "like", "bookmark", "collection", "manual_url", "local_import", "creator"
+]
 type CodecBucket = Literal["h264", "hevc", "other", "unknown"]
 type AttentionRetryState = Literal["exhausted", "non_retryable", "paused_account"]
 
@@ -142,6 +151,8 @@ class DashboardStorage(BaseModel):
     data_used_bytes: int | None
     data_free_bytes: int | None
     same_filesystem: bool | None
+    storage_status: Literal["online", "read_only", "offline"] = "online"
+    storage_migration_active: bool = False
 
 
 class DashboardDistributions(BaseModel):
@@ -250,7 +261,9 @@ class AccountView(RowModel):
     last_health_check_at: str | None
     cooldown_until: str | None
     sync_enabled: bool
-    sync_scopes: list[Literal["like", "bookmark", "collections", "creators"]] = Field(default_factory=list)
+    sync_scopes: list[Literal["like", "bookmark", "collections", "creators"]] = Field(
+        default_factory=list
+    )
     poll_interval_minutes: int
     deep_sync_interval_days: int
     sync_cursors: list[CursorSummary] = Field(default_factory=list)
@@ -537,3 +550,213 @@ class CollectionView(RowModel):
 
 def media_url(asset_id: int) -> str:
     return f"/api/v1/media/{asset_id}"
+
+
+class StorageProbeInput(InputModel):
+    path: str
+
+
+class StorageMigrationInput(InputModel):
+    target_path: str
+    source_policy: Literal["keep_source", "delete_source"] = "keep_source"
+    conflict_policy: Literal["abort", "skip"] = "abort"
+    verify_readback: bool = True
+    allow_missing_source_files: bool = False
+    confirm_non_empty: bool = False
+    confirm_mismatch: bool = False
+    discard_staged_uploads: bool = False
+
+
+class StorageSwitchInput(InputModel):
+    target_path: str
+    confirm_non_empty: bool = False
+    confirm_mismatch: bool = False
+    discard_staged_uploads: bool = False
+
+
+class StorageResetInput(InputModel):
+    confirm_non_empty: bool = False
+    confirm_mismatch: bool = False
+    discard_staged_uploads: bool = False
+
+
+class StorageCleanupInput(InputModel):
+    confirm_source_path: str
+
+
+type StorageHealth = Literal["online", "read_only", "offline"]
+type StorageSource = Literal["env_default", "database"]
+
+
+class StorageDiskView(BaseModel):
+    total_bytes: int | None
+    used_bytes: int | None
+    free_bytes: int | None
+
+
+class StorageLibraryView(BaseModel):
+    root: str | None
+    available: bool
+    writable: bool
+
+
+class StorageBlockersView(BaseModel):
+    active_sync_jobs: int
+    active_download_tasks: int
+    active_import_batches: int
+    staged_upload_batches: list[int]
+
+
+class StorageFailureView(BaseModel):
+    code: str
+    rel: str
+    message: str
+
+
+class StorageMigrationView(BaseModel):
+    id: int
+    mode: Literal["migrate", "switch_only"]
+    status: Literal["running", "switching", "succeeded", "failed", "canceled", "interrupted"]
+    source_policy: Literal["keep_source", "delete_source"]
+    conflict_policy: Literal["abort", "skip"]
+    verify_readback: bool
+    allow_missing_source_files: bool
+    same_filesystem: bool | None
+    target_vault_id: str | None
+    current_stage: str | None
+    cancel_requested: bool = False
+    works_total: int
+    works_processed: int
+    works_copied: int
+    works_skipped: int
+    works_failed: int
+    orphan_works_count: int
+    files_total: int
+    files_copied: int
+    files_skipped: int
+    files_failed: int
+    bytes_total: int
+    bytes_copied: int
+    bytes_skipped: int
+    bytes_verified: int
+    failures_truncated: bool
+    error_code: str | None
+    error_message: str | None
+    started_at: str
+    switched_at: str | None
+    finished_at: str | None
+    created_at: str
+    updated_at: str
+    cleanup_status: Literal[
+        "not_requested", "pending", "running", "succeeded", "partial", "failed", "interrupted"
+    ]
+    cleanup_files_deleted: int
+    cleanup_files_skipped: int
+    cleanup_files_failed: int
+    cleanup_bytes_freed: int
+    cleanup_error_message: str | None
+    cleanup_started_at: str | None
+    cleanup_finished_at: str | None
+    can_cleanup_source: bool
+    cleanup_blocked_reason: str | None
+
+
+class StorageMigrationDetailView(StorageMigrationView):
+    source_path: str
+    target_path: str
+    failures: list[StorageFailureView]
+    cleanup_failures: list[StorageFailureView]
+    manifest_rel_name: str | None
+    manifest_sha256: str | None
+
+
+class StorageMigrationListResponse(Page[StorageMigrationDetailView]):
+    pass
+
+
+class StorageStatusView(BaseModel):
+    source: StorageSource
+    health: StorageHealth
+    health_code: str | None
+    health_message: str | None
+    checked_at: str
+    configured: bool
+    configured_path: str
+    default_path: str
+    vault_id: str | None
+    fs_type: str | None
+    data_fs_type: str | None
+    mount_point: str | None
+    is_network_fs: bool | None
+    supports_hardlink: bool | None
+    library: StorageLibraryView
+    data: StorageDiskView
+    library_disk: StorageDiskView
+    same_filesystem_as_data: bool | None
+    works_count: int
+    media_files_count: int
+    media_total_bytes: int
+    service_uid: int
+    service_gid: int
+    blockers: StorageBlockersView
+    active_migration: StorageMigrationDetailView | None
+    latest_migration: StorageMigrationDetailView | None
+
+
+class StorageProbeView(BaseModel):
+    valid: bool
+    checked_at: str
+    path: str | None = None
+    exists: bool = False
+    creatable: bool = False
+    writable: bool = False
+    read_only_fs: bool = False
+    error_code: str | None = None
+    error_message: str | None = None
+    fs_type: str | None = None
+    mount_point: str | None = None
+    is_network_fs: bool | None = None
+    supports_hardlink: bool | None = None
+    max_file_bytes: int | None = None
+    total_bytes: int | None = None
+    used_bytes: int | None = None
+    free_bytes: int | None = None
+    vault_id: str | None = None
+    is_empty: bool | None = None
+    has_unrelated_entries: bool | None = None
+    existing_works_count: int = 0
+    works_count_truncated: bool = False
+    db_ready_works_count: int = 0
+    sample_checked_works: int = 0
+    sample_matched_works: int = 0
+    estimated_required_bytes: int | None = None
+    reserve_bytes: int | None = None
+    sufficient_space_for_migrate: bool | None = None
+    requires_non_empty_confirmation: bool = False
+    requires_mismatch_confirmation: bool = False
+    service_uid: int
+    service_gid: int
+    warnings: list[str] = Field(default_factory=list)
+
+
+class StorageMountView(StorageDiskView):
+    path: str
+    fs_type: str
+    is_network_fs: bool
+    read_only: bool
+    is_current: bool
+    is_same_fs_as_current: bool | None
+    has_existing_library: bool
+    writable_hint: bool
+    warnings: list[str]
+
+
+class StorageMountsResponse(BaseModel):
+    mounts: list[StorageMountView]
+    allowed_roots: list[str]
+    checked_at: str
+
+
+class StorageSwitchResponse(BaseModel):
+    storage: StorageStatusView
+    migration: StorageMigrationDetailView | None

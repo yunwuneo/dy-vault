@@ -5,7 +5,7 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Coroutine
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from datetime import UTC, datetime, timedelta
 from threading import Event
 from typing import Any, Literal
@@ -62,6 +62,8 @@ from app.services.notifier import Notifier
 from app.services.runtime_settings import SettingsStore
 from app.storage.atomic import run_file_io
 from app.storage.disk_space import DiskSpaceLowError, check_disk_space
+from app.storage.layout import LibraryLayout
+from app.storage.manager import StorageUnavailableError, StorageWriteFrozenError
 
 logger = logging.getLogger(__name__)
 
@@ -218,7 +220,7 @@ class ImportService:
     ):
         self.works = works
         self.db = works.db
-        self.layout = works.layout
+        self.storage = works.storage
         self.settings = settings
         self.runtime = runtime
         self.bus = bus
@@ -236,9 +238,13 @@ class ImportService:
     def _publish(self, batch: ImportBatch, payload: dict | None = None) -> None:
         self.bus.publish("import.updated", payload if payload is not None else batch_payload(batch))
 
-    async def _check_space(self, extra_bytes: int = 0) -> None:
+    @property
+    def layout(self) -> LibraryLayout:
+        return self.storage.layout
+
+    async def _check_space(self, layout: LibraryLayout, extra_bytes: int = 0) -> None:
         await check_disk_space(
-            self.layout.root,
+            layout.root,
             self.db.db_path.parent,
             self.runtime.current.min_free_disk_mb,
             extra_bytes=extra_bytes,
@@ -248,8 +254,66 @@ class ImportService:
     def control_lock(self) -> asyncio.Lock:
         return self._control
 
+    def has_active_work(self) -> bool:
+        return bool(self._uploading or self._jobs)
+
+    async def inspect_storage_blockers(self, session) -> tuple[int, list[int]]:
+        active_ids = set(
+            await session.scalars(
+                select(ImportBatch.id).where(ImportBatch.status.in_((*_ACTIVE, "uploading")))
+            )
+        )
+        staged_ids = list(
+            await session.scalars(
+                select(ImportBatch.id)
+                .where(
+                    ImportBatch.mode == "upload",
+                    ImportBatch.status == "preview_ready",
+                )
+                .order_by(ImportBatch.id)
+            )
+        )
+        return len(active_ids | self._uploading | self._jobs.keys()), staged_ids
+
+    async def discard_staged_uploads(self, layout: LibraryLayout, batch_ids: list[int]) -> None:
+        async with self._control:
+            await self.discard_staged_uploads_locked(layout, batch_ids)
+
+    async def discard_staged_uploads_locked(
+        self, layout: LibraryLayout | None, batch_ids: list[int]
+    ) -> None:
+        # Keep the old preview blocked if its staging files cannot be removed.
+        for batch_id in batch_ids:
+            if layout is not None:
+                with suppress(FileNotFoundError):
+                    await run_file_io(remove_staging_batch, layout, batch_id)
+            async with self.db.write_transaction() as session:
+                batch = await self._batch(session, batch_id)
+                self._require_status(batch, "preview_ready")
+                self._finish_row(batch, "canceled")
+                await session.execute(
+                    delete(ImportStagingFile).where(ImportStagingFile.batch_id == batch_id)
+                )
+            self._publish(batch)
+
+    async def expire_directory_previews(self, session) -> list[ImportBatch]:
+        batches = list(
+            await session.scalars(
+                select(ImportBatch).where(
+                    ImportBatch.mode == "directory",
+                    ImportBatch.status == "preview_ready",
+                )
+            )
+        )
+        for batch in batches:
+            self._finish_row(batch, "expired", "IMPORT_EXPIRED", "Archive storage changed")
+        return batches
+
+    def publish_storage_expirations(self, batches: list[ImportBatch]) -> None:
+        for batch in batches:
+            self._publish(batch)
+
     async def start(self) -> None:
-        await run_file_io(self.layout.import_tmp_dir.mkdir, parents=True, exist_ok=True, mode=0o700)
         recovered = []
         async with self.db.write_transaction() as session:
             for batch in await session.scalars(
@@ -273,9 +337,17 @@ class ImportService:
                 recovered.append(batch)
         for batch in recovered:
             await self._notify_failure(batch)
+        if self._janitor is None:
+            self._janitor = asyncio.create_task(self._expire_periodically())
+
+    async def ensure_staging_ready(self) -> None:
         async with self._control:
-            await self._expire(sweep=True)
-        self._janitor = asyncio.create_task(self._expire_periodically())
+            layout = self.storage.require_writable_layout()
+            await self.storage.verify_writable_layout(layout)
+            await run_file_io(
+                lambda: layout.import_tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            )
+            await self._expire(sweep=True, layout=layout)
 
     async def close(self) -> None:
         for cancel in self._cancels.values():
@@ -625,11 +697,18 @@ class ImportService:
             await asyncio.sleep(600)
             try:
                 async with self._control:
-                    await self._expire()
+                    if self.storage.is_writable:
+                        await self._expire()
             except Exception as exc:
                 logger.warning("Import staging cleanup failed (%s)", type(exc).__name__)
 
-    async def _expire(self, *, sweep: bool = False) -> None:
+    async def _expire(
+        self,
+        *,
+        sweep: bool = False,
+        layout: LibraryLayout | None = None,
+    ) -> None:
+        layout = layout or (self.layout if self.storage.is_writable else None)
         expired = []
         async with self.db.write_transaction() as session:
             expiring = select(ImportBatch).where(
@@ -669,13 +748,23 @@ class ImportService:
             if self._uploading:
                 removable = removable.where(ImportStagingFile.batch_id.not_in(self._uploading))
             await session.execute(removable)
-        await run_file_io(cleanup_staging, self.layout, kept, sweep=sweep)
+        if layout is not None and self.storage.is_writable and layout == self.layout:
+            try:
+                await self.storage.verify_writable_layout(layout)
+                await run_file_io(cleanup_staging, layout, kept, sweep=sweep)
+            except (StorageUnavailableError, StorageWriteFrozenError):
+                pass
+            except OSError as exc:
+                await self.storage.report_io_error(exc, root=layout.root)
+                raise
         for batch in expired:
             self._publish(batch)
 
     async def create_upload(self, note: str | None, **creator_options) -> dict:
         async with self._control:
-            await self._expire()
+            layout = self.storage.require_writable_layout()
+            await self._expire(layout=layout)
+            self.storage.require_writable_layout()
             async with self.db.write_transaction() as session:
                 count = await session.scalar(
                     select(func.count())
@@ -702,9 +791,12 @@ class ImportService:
 
     async def upload(self, batch_id: int, request: Request) -> dict:
         async with self._upload_lock:
+            layout = self.storage.require_writable_layout()
             try:
                 async with self._control:
-                    await self._expire()
+                    layout = self.storage.require_writable_layout()
+                    await self._expire(layout=layout)
+                    self.storage.require_writable_layout()
                     async with self.db.read_session() as session:
                         batch = await self._batch(session, batch_id)
                         self._require_status(batch, "uploading")
@@ -717,20 +809,30 @@ class ImportService:
                             )
                         )
                     self._uploading.add(batch_id)
-                return await self._upload_stream(batch, site_used, request)
+                return await self._upload_stream(layout, batch, site_used, request)
+            except OSError as exc:
+                await self.storage.report_io_error(exc, root=layout.root)
+                if not self.storage.is_writable:
+                    self.storage.require_writable_layout()
+                raise
             finally:
-                cleanup = batch_id in self._uploading
-                self._uploading.discard(batch_id)
-                self._upload_canceled.discard(batch_id)
-                if cleanup:
+                if batch_id in self._uploading:
                     async with self._control:
+                        self._uploading.discard(batch_id)
+                        self._upload_canceled.discard(batch_id)
                         async with self.db.read_session() as session:
                             latest = await session.get(ImportBatch, batch_id)
                         if latest is not None and latest.status in _END:
-                            await self._cleanup_finished(latest)
+                            await self._cleanup_finished(latest, layout=layout)
 
-    async def _upload_stream(self, batch: ImportBatch, site_used: int, request: Request) -> dict:
-        reader = StagingSourceReader(self.layout, batch.id)
+    async def _upload_stream(
+        self,
+        layout: LibraryLayout,
+        batch: ImportBatch,
+        site_used: int,
+        request: Request,
+    ) -> dict:
+        reader = StagingSourceReader(layout, batch.id)
         limits = (
             self.settings.import_max_upload_files - batch.uploaded_files,
             self.settings.import_max_upload_mb * MIB - batch.uploaded_bytes,
@@ -740,6 +842,7 @@ class ImportService:
             raise AppError(413, "IMPORT_UPLOAD_LIMIT", "No upload staging quota remains")
         stack = ExitStack()
         try:
+            await self.storage.verify_writable_layout(layout)
             fd = await run_file_io(stack.enter_context, reader.open_staging(create=True))
             stream = UploadStream(
                 fd,
@@ -754,7 +857,7 @@ class ImportService:
             try:
                 rows = await stream.consume(
                     request,
-                    self._check_space,
+                    lambda extra_bytes: self._check_space(layout, extra_bytes),
                     lambda: batch.id in self._upload_canceled,
                 )
 
@@ -833,6 +936,7 @@ class ImportService:
         except SourceError as exc:
             raise AppError(404, exc.code, str(exc)) from None
         async with self._control:
+            layout = self.storage.require_writable_layout()
             try:
                 async with self.db.write_transaction() as session:
                     batch = ImportBatch(
@@ -851,11 +955,12 @@ class ImportService:
             except IntegrityError:
                 raise _state_error("An import scan is already active", "IMPORT_SCAN_BUSY") from None
             self._publish(batch, payload)
-            self._launch(batch.id, self._scan(batch))
+            self._launch(batch.id, self._scan(batch, layout))
         return payload
 
     async def scan_upload(self, batch_id: int, **creator_options) -> dict:
         async with self._control:
+            layout = self.storage.require_writable_layout()
             if batch_id in self._uploading:
                 raise _state_error("Upload is still streaming")
             try:
@@ -872,7 +977,7 @@ class ImportService:
             except IntegrityError:
                 raise _state_error("An import scan is already active", "IMPORT_SCAN_BUSY") from None
             self._publish(batch, payload)
-            self._launch(batch.id, self._scan(batch))
+            self._launch(batch.id, self._scan(batch, layout))
         return payload
 
     async def _collect_upload(self, reader: StagingSourceReader) -> ScanResult:
@@ -886,8 +991,9 @@ class ImportService:
             )
         return await run_file_io(reader.collect, staged)
 
-    async def _scan(self, batch: ImportBatch) -> None:
+    async def _scan(self, batch: ImportBatch, layout: LibraryLayout) -> None:
         try:
+            self.storage.require_writable_layout()
             deadline = time.monotonic() + self.settings.import_scan_timeout_seconds
             canceled = self._cancels[batch.id].is_set
             if batch.mode == "directory":
@@ -904,7 +1010,8 @@ class ImportService:
                     canceled=canceled,
                 )
             else:
-                reader = StagingSourceReader(self.layout, batch.id)
+                await self.storage.verify_writable_layout(layout)
+                reader = StagingSourceReader(layout, batch.id)
                 scan = await self._collect_upload(reader)
             creator_mode = batch.target_mode == "creator"
             strip_root = None
@@ -1029,7 +1136,9 @@ class ImportService:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            await self._fail(batch.id, exc, "IMPORT_SCAN_FAILED")
+            if isinstance(exc, OSError) and batch.mode == "upload":
+                await self.storage.report_io_error(exc, root=layout.root)
+            await self._fail(batch.id, exc, "IMPORT_SCAN_FAILED", layout=layout)
 
     @staticmethod
     async def _refresh_counts(session, batch: ImportBatch) -> None:
@@ -1297,6 +1406,7 @@ class ImportService:
         attach_creator_on_duplicate: bool | None = None,
     ) -> dict:
         async with self._control:
+            layout = self.storage.require_writable_layout()
             try:
                 async with self.db.write_transaction() as session:
                     batch = await self._batch(session, batch_id)
@@ -1329,6 +1439,7 @@ class ImportService:
             self._launch(
                 batch.id,
                 self._commit_batch(
+                    layout,
                     batch.id,
                     attach_relation_on_duplicate,
                     bool(attach_creator_on_duplicate),
@@ -1338,9 +1449,15 @@ class ImportService:
         return payload
 
     async def _commit_batch(
-        self, batch_id: int, attach_relation: bool, attach_creator: bool, cancel: Event
+        self,
+        layout: LibraryLayout,
+        batch_id: int,
+        attach_relation: bool,
+        attach_creator: bool,
+        cancel: Event,
     ) -> None:
         try:
+            self.storage.require_writable_layout()
             async with self.db.write_transaction() as session:
                 batch = await self._batch(session, batch_id)
                 batch.status, batch.current_stage = "running", "importing"
@@ -1358,7 +1475,7 @@ class ImportService:
                 self._directory_reader()
                 if batch.mode == "directory"
                 else StagingSourceReader(
-                    self.layout,
+                    layout,
                     batch_id,
                 )
             )
@@ -1390,6 +1507,7 @@ class ImportService:
                     while not cancel.is_set() and (row := next(items, None)) is not None:
                         item_id, match_status, reason = row
                         result = await self._commit_item(
+                            layout,
                             batch,
                             item_id,
                             reader,
@@ -1408,10 +1526,16 @@ class ImportService:
             # Duplicate rows can depend on a work saved by another item in this batch.
             for statuses in (IMPORTABLE, ("duplicate_skip",)):
                 items = iter(row for row in selected if row.match_status in statuses)
-                async with asyncio.TaskGroup() as group:
-                    for _ in range(2):
-                        group.create_task(worker(items))
-            await self._cleanup_finished(batch)
+                storage_error = None
+                try:
+                    async with asyncio.TaskGroup() as group:
+                        for _ in range(2):
+                            group.create_task(worker(items))
+                except* StorageUnavailableError as errors:
+                    storage_error = errors.exceptions[0]
+                if storage_error is not None:
+                    raise storage_error
+            await self._cleanup_finished(batch, layout=layout)
             async with self.db.write_transaction() as session:
                 batch = await self._batch(session, batch_id)
                 if cancel.is_set():
@@ -1443,10 +1567,11 @@ class ImportService:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            await self._fail(batch_id, exc, "IMPORT_COMMIT_FAILED")
+            await self._fail(batch_id, exc, "IMPORT_COMMIT_FAILED", layout=layout)
 
     async def _commit_item(
         self,
+        layout: LibraryLayout,
         batch,
         item_id,
         reader,
@@ -1540,8 +1665,9 @@ class ImportService:
                         for file in files
                     ],
                 }
+                await self.storage.verify_writable_layout(layout)
                 prepared = await prepare_work(
-                    self.layout,
+                    layout,
                     reader,
                     aweme_id=identity,
                     work_type=kind,
@@ -1559,12 +1685,12 @@ class ImportService:
                     }
                     if creator_mode
                     else None,
-                    check_space=self._check_space,
+                    check_space=lambda size=0: self._check_space(layout, size),
                     canceled=cancel.is_set,
                     progress=lambda size: progress(item.display_title or item.group_key, size),
                 )
                 warnings.update(prepared.warnings)
-                async with self.works.archive_transaction() as (session, affected):
+                async with self.works.archive_transaction(layout=layout) as (session, affected):
                     creator = None
                     if creator_mode:
                         creator, creator_changed = await self._resolve_import_creator(
@@ -1583,6 +1709,7 @@ class ImportService:
                         has_raw_initial=prepared.has_raw_initial,
                         raw_latest_sha=prepared.raw_latest_sha,
                         has_import_source=prepared.has_import_source,
+                        layout=layout,
                     )
                     warnings.update(asset_warnings)
                     stage = "imported" if created else "merged"
@@ -1613,9 +1740,13 @@ class ImportService:
                         },
                     )
                 return current
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, StorageUnavailableError):
             raise
         except Exception as exc:
+            if isinstance(exc, OSError):
+                await self.storage.report_io_error(exc, root=layout.root)
+                if not self.storage.is_online:
+                    self.storage.require_writable_layout()
             if isinstance(exc, (SourceError, AppError)):
                 code, message = exc.code, str(exc)
             elif (
@@ -1714,9 +1845,13 @@ class ImportService:
         nickname = fields.get("author_nickname")
         existing_nickname = work.author_nickname if work else None
         author = {**fields, "author_nickname": nickname or existing_nickname or creator.nickname}
-        if creator.sec_uid and not fields.get("author_sec_uid") and all(
-            not name or normalize_creator_nickname(name) == creator.normalized_nickname
-            for name in (nickname, existing_nickname)
+        if (
+            creator.sec_uid
+            and not fields.get("author_sec_uid")
+            and all(
+                not name or normalize_creator_nickname(name) == creator.normalized_nickname
+                for name in (nickname, existing_nickname)
+            )
         ):
             author["author_sec_uid"] = creator.sec_uid
         return author
@@ -1842,16 +1977,28 @@ class ImportService:
         if status != "expired":
             batch.expires_at = None
 
-    async def _cleanup_finished(self, batch: ImportBatch) -> None:
-        if batch.mode != "upload" or batch.id in self._uploading:
+    async def _cleanup_finished(
+        self,
+        batch: ImportBatch,
+        *,
+        layout: LibraryLayout | None = None,
+    ) -> None:
+        if batch.mode != "upload" or batch.id in self._uploading or not self.storage.is_writable:
+            return
+        layout = layout or self.layout
+        if layout != self.layout:
             return
         try:
-            await run_file_io(remove_staging_batch, self.layout, batch.id)
+            await self.storage.verify_writable_layout(layout)
+            await run_file_io(remove_staging_batch, layout, batch.id)
             async with self.db.write_transaction() as session:
                 await session.execute(
                     delete(ImportStagingFile).where(ImportStagingFile.batch_id == batch.id)
                 )
+        except (StorageUnavailableError, StorageWriteFrozenError):
+            pass
         except OSError as exc:
+            await self.storage.report_io_error(exc, root=layout.root)
             logger.warning(
                 "Import batch %s staging cleanup failed (%s)", batch.id, type(exc).__name__
             )
@@ -1865,8 +2012,15 @@ class ImportService:
             detail={"batch_id": batch.id},
         )
 
-    async def _fail(self, batch_id: int, error: Exception, code: str) -> None:
-        if isinstance(error, SourceError):
+    async def _fail(
+        self,
+        batch_id: int,
+        error: Exception,
+        code: str,
+        *,
+        layout: LibraryLayout,
+    ) -> None:
+        if isinstance(error, (SourceError, AppError)):
             code, message = error.code, str(error)
         else:
             logger.warning("Import batch %s failed (%s)", batch_id, type(error).__name__)
@@ -1888,7 +2042,7 @@ class ImportService:
             status = "partial_succeeded" if batch.items_imported + batch.items_merged else "failed"
             self._finish_row(batch, status, code, message)
             payload = (await self._batch_views(session, [batch]))[batch_id]
-        await self._cleanup_finished(batch)
+        await self._cleanup_finished(batch, layout=layout)
         self._publish(batch, payload)
         await self._notify_failure(batch)
 
@@ -1896,6 +2050,7 @@ class ImportService:
         cleanup = False
         task = None
         async with self._control:
+            layout = self.layout if self.storage.is_writable else None
             async with self.db.write_transaction() as session:
                 batch = await self._batch(session, batch_id)
                 task = self._jobs.get(batch_id)
@@ -1914,18 +2069,19 @@ class ImportService:
                     cleanup = True
             if cleanup:
                 self._publish(batch)
+                if layout is not None:
+                    await self._cleanup_finished(batch, layout=layout)
         if task is not None:
             await asyncio.wait((task,))
-        if cleanup:
-            await self._cleanup_finished(batch)
         return await self.get_batch(batch_id)
 
     async def delete(self, batch_id: int) -> None:
         async with self._control:
             async with self.db.write_transaction() as session:
                 batch = await self._batch(session, batch_id)
+                layout = self.storage.require_writable_layout() if batch.mode == "upload" else None
                 if batch.status in _ACTIVE or batch_id in self._jobs or batch_id in self._uploading:
                     raise _state_error("Cancel an active import batch before deleting it")
                 await session.delete(batch)
-            if batch.mode == "upload":
-                await run_file_io(remove_staging_batch, self.layout, batch_id)
+            if batch.mode == "upload" and layout is not None:
+                await self._cleanup_finished(batch, layout=layout)

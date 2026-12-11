@@ -37,6 +37,7 @@ RETRY_AT = "2026-12-11T12:00:00.000000Z"
 
 
 def make_app(tmp_path, **settings):
+    (tmp_path / "library").mkdir(exist_ok=True)
     return create_app(Settings(
         data_dir=tmp_path / "data", library_dir=tmp_path / "library",
         scheduler_enabled=False, **settings,
@@ -526,7 +527,7 @@ async def test_disk_probes_run_in_threads_after_read_transaction(vault, monkeypa
         "total_size_bytes": 0, "by_work_type": dict.fromkeys(WORK_TYPES, 0),
         "data_total_bytes": 1000, "data_used_bytes": 400, "data_free_bytes": 600,
         "library_total_bytes": 2000, "library_used_bytes": 1200, "library_free_bytes": 800,
-        "same_filesystem": same,
+        "same_filesystem": same, "storage_status": "online", "storage_migration_active": False,
     }
 
 
@@ -562,6 +563,7 @@ def stats_fields(dashboard):
         **{key: dashboard["distributions"][key] for key in ("by_work_type", "by_archive_status")},
         **{key: dashboard["storage"][key] for key in (
             "total_size_bytes", "data_free_bytes", "library_free_bytes",
+            "storage_status", "storage_migration_active",
         )},
     }
 

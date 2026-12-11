@@ -18,6 +18,7 @@ from app.api.errors import AppError, install_error_handlers
 from app.api.v1.auth import LoginLimiter
 from app.api.v1.notifications import NotificationRequestMiddleware
 from app.api.v1.router import router
+from app.api.v1.storage import StorageNoStoreMiddleware
 from app.collectors.registry import CollectorRegistry, registry
 from app.config import Settings
 from app.db.capabilities import assert_sqlite_capabilities
@@ -41,9 +42,10 @@ from app.services.notification_service import NotificationDispatcher
 from app.services.notifier import CompositeNotifier, InAppEventNotifier
 from app.services.runtime_settings import SettingsStore
 from app.services.scheduler import SyncScheduler
+from app.services.storage_service import StorageMigrationService
 from app.services.sync_coordinator import SyncCoordinator
 from app.storage.atomic import cleanup_orphan_part_files, run_file_io
-from app.storage.layout import LibraryLayout
+from app.storage.manager import StorageManager, StorageUnavailableError
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -53,7 +55,10 @@ async def _log_ffmpeg_version() -> None:
     try:
         async with asyncio.timeout(3):
             process = await asyncio.create_subprocess_exec(
-                "ffmpeg", "-version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+                "ffmpeg",
+                "-version",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
             )
             stdout, _ = await process.communicate()
     except TimeoutError:
@@ -90,15 +95,10 @@ async def _lifespan(app: FastAPI):
     try:
         await database.initialize()
         await run_file_io(upgrade_database, database.db_path)
-        layout = LibraryLayout(settings.library_dir)
-        layout.tmp_dir.mkdir(parents=True, exist_ok=True)
-        # The single worker has no live downloads while its lifespan is starting.
-        await run_file_io(cleanup_orphan_part_files, layout.tmp_dir)
         await recover_interrupted_tasks_on_startup(database)
         sessions = SqlSessionStore(database, ttl_days=settings.session_ttl_days)
         await sessions.purge_expired()
         app.state.db_manager = database
-        app.state.library_layout = layout
         app.state.session_store = sessions
         app.state.api_key_store = SqlApiKeyStore(database)
         if settings.auth_mode == "password":
@@ -108,7 +108,9 @@ async def _lifespan(app: FastAPI):
             else:
                 salt = await sessions.password_salt()
                 effective_hash = await asyncio.to_thread(
-                    hash_password, settings.admin_password.get_secret_value(), salt=salt,
+                    hash_password,
+                    settings.admin_password.get_secret_value(),
+                    salt=salt,
                 )
             app.state.password_hash = effective_hash
             app.state.password_fingerprint = compute_password_fingerprint(effective_hash)
@@ -123,38 +125,117 @@ async def _lifespan(app: FastAPI):
         state = app.state
         async with AsyncExitStack() as cleanup:
             event_bus = state.event_bus = EventBus(max_connections=settings.sse_max_connections)
-            works = state.works = WorksRepository(database, layout)
+            storage = state.storage_manager = StorageManager(settings)
+            cleanup.push_async_callback(storage.aclose)
+            await storage.initialize_from_db(database)
+            state.library_layout = storage.layout if storage.is_readable else None
+            health_notifications: set[asyncio.Task[None]] = set()
+            health_notifications_closed = False
+
+            def health_notification_done(task: asyncio.Task[None]) -> None:
+                health_notifications.discard(task)
+                if not task.cancelled() and (error := task.exception()) is not None:
+                    logger.warning("Storage health notification failed (%s)", type(error).__name__)
+
+            async def close_health_notifications() -> None:
+                nonlocal health_notifications_closed
+                health_notifications_closed = True
+                tasks = list(health_notifications)
+                for task in tasks:
+                    task.cancel()
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+
+            def storage_health_changed(manager: StorageManager) -> None:
+                state.library_layout = manager.layout if manager.is_readable else None
+                event_bus.publish(
+                    "storage.location.updated",
+                    {
+                        "source": manager.source,
+                        "health": manager.health_status,
+                        "code": manager.health_code,
+                        "vault_id": manager.vault_id,
+                        "checked_at": manager.checked_at,
+                    },
+                )
+                if (
+                    not health_notifications_closed
+                    and manager.health_status in {"offline", "read_only"}
+                    and manager.health_code is not None
+                ):
+                    task = asyncio.create_task(
+                        state.notifier.notify(
+                            "warning",
+                            "system",
+                            manager.health_code,
+                            "Archive storage health changed",
+                            detail={"storage_status": manager.health_status},
+                        )
+                    )
+                    health_notifications.add(task)
+                    task.add_done_callback(health_notification_done)
+
+            works = state.works = WorksRepository(database, storage)
             jobs = state.jobs = JobsRepository(database, works)
             runtime_settings = state.runtime_settings = SettingsStore(database)
             await runtime_settings.load()
             cipher = CredentialCipher(state.master_key)
             dispatcher = state.notification_dispatcher = NotificationDispatcher(
-                jobs, cipher, OutboundUrlPolicy(
-                    settings.allow_private_webhooks, tuple(settings.webhook_allowed_hosts),
-                ), transport=state.notification_transport,
+                jobs,
+                cipher,
+                OutboundUrlPolicy(
+                    settings.allow_private_webhooks,
+                    tuple(settings.webhook_allowed_hosts),
+                ),
+                transport=state.notification_transport,
             )
             cleanup.push_async_callback(dispatcher.close)
             dispatcher.start()
-            notifier = state.notifier = CompositeNotifier(InAppEventNotifier(jobs, event_bus), dispatcher)
+            notifier = state.notifier = CompositeNotifier(
+                InAppEventNotifier(jobs, event_bus), dispatcher
+            )
+            cleanup.push_async_callback(close_health_notifications)
+            storage.register_health_callback(storage_health_changed)
             accounts = state.accounts = AccountService(
-                jobs, cipher, state.collector_registry,
-                runtime_settings, event_bus, notifier,
+                jobs,
+                cipher,
+                state.collector_registry,
+                runtime_settings,
+                event_bus,
+                notifier,
             )
             downloader = state.downloader = MediaDownloader(
-                jobs, works, runtime_settings, event_bus,
-                client=state.media_client, transport=state.media_transport, notifier=notifier,
+                jobs,
+                works,
+                runtime_settings,
+                event_bus,
+                client=state.media_client,
+                transport=state.media_transport,
+                notifier=notifier,
             )
             cleanup.push_async_callback(downloader.close)
             coordinator = state.coordinator = SyncCoordinator(
-                jobs, works, accounts, downloader, runtime_settings, event_bus, notifier,
+                jobs,
+                works,
+                accounts,
+                downloader,
+                runtime_settings,
+                event_bus,
+                notifier,
             )
             scheduler = state.scheduler = SyncScheduler(
                 coordinator, sessions, settings.scheduler_interval_seconds
             )
             cleanup.callback(event_bus.shutdown)
-            importer = state.importer = ImportService(works, settings, runtime_settings, event_bus, notifier)
+            importer = state.importer = ImportService(
+                works, settings, runtime_settings, event_bus, notifier
+            )
             creators = state.creators = CreatorService(
-                works, accounts, coordinator, importer, resolver_client=state.resolver_client,
+                works,
+                accounts,
+                coordinator,
+                importer,
+                resolver_client=state.resolver_client,
             )
             creators.start()
             coordinator.creator_meta_refresh = creators.refresh_metadata
@@ -162,13 +243,39 @@ async def _lifespan(app: FastAPI):
             cleanup.push_async_callback(creators.close)
             cleanup.push_async_callback(importer.close)
             await importer.start()
+            storage_service = state.storage_service = StorageMigrationService(
+                storage,
+                database,
+                coordinator,
+                importer,
+                creators,
+                downloader,
+                event_bus,
+                notifier,
+                app_state=state,
+            )
+            scheduler.storage_service = storage_service
+            cleanup.push_async_callback(storage_service.close)
+            await storage_service.recover_on_startup()
             cleanup.push_async_callback(coordinator.close)
             cleanup.push_async_callback(scheduler.close)
             state.ingest = IngestService(works, accounts, coordinator, client=state.resolver_client)
             state.media = MediaStreaming(works)
             state.login_limiter = LoginLimiter()
             state.login_slots = asyncio.Semaphore(2)
-            await coordinator.start()
+            if storage.is_online:
+                layout = storage.require_writable_layout()
+                try:
+                    # The single worker has no live downloads while its lifespan is starting.
+                    await storage.run_probe(lambda: cleanup_orphan_part_files(layout.tmp_dir))
+                    await importer.ensure_staging_ready()
+                    if storage.is_online:
+                        await coordinator.start()
+                except (OSError, TimeoutError, StorageUnavailableError) as exc:
+                    if isinstance(exc, OSError):
+                        await storage.report_io_error(exc, root=layout.root)
+                    logger.warning("Archive startup preparation failed (%s)", type(exc).__name__)
+            # The scheduler probes offline archives before considering any sync or retry.
             if settings.scheduler_enabled:
                 scheduler.start()
             yield
@@ -243,8 +350,11 @@ def _install_frontend(app: FastAPI, frontend_dist_dir: Path) -> None:
 
 
 def create_app(
-    settings: Settings | None = None, *, collectors: CollectorRegistry | None = None,
-    media_client: httpx.AsyncClient | None = None, media_transport: httpx.AsyncBaseTransport | None = None,
+    settings: Settings | None = None,
+    *,
+    collectors: CollectorRegistry | None = None,
+    media_client: httpx.AsyncClient | None = None,
+    media_transport: httpx.AsyncBaseTransport | None = None,
     resolver_client: httpx.AsyncClient | None = None,
     notification_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
@@ -268,6 +378,7 @@ def create_app(
     app.state.password_fingerprint = None
     install_error_handlers(app)
     app.add_middleware(NotificationRequestMiddleware)
+    app.add_middleware(StorageNoStoreMiddleware)
     app.include_router(router)
     if settings.docs_enabled:
         _install_docs(app, settings)

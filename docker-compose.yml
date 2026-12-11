@@ -10,6 +10,10 @@ services:
       - "./data:${DY_VAULT_DATA_DIR:-/data}"
       # .tmp/ and works/ must share this mount for atomic renames.
       - "./library:${DY_VAULT_LIBRARY_DIR:-/library}"
+      # Optional external drive mounted at a fixed path on the host.
+      # - /mnt/hdd1/dy-vault:/mnt/hdd1/dy-vault
+      # For hot-plugging on Linux, use a host /mnt mount that propagates submounts.
+      # - /mnt:/mnt:rslave
       # Optional read-only source directory.
       # - "./import:${DY_VAULT_IMPORT_DIR:-/import}:ro"
       - ./import:/import:ro
@@ -17,6 +21,10 @@ services:
       DY_VAULT_IMPORT_DIR: "${DY_VAULT_IMPORT_DIR-/import}"
       DY_VAULT_DATA_DIR: "${DY_VAULT_DATA_DIR:-/data}"
       DY_VAULT_LIBRARY_DIR: "${DY_VAULT_LIBRARY_DIR:-/library}"
+      # Comma-separated container paths. Empty applies the built-in path checks only.
+      DY_VAULT_STORAGE_ALLOWED_ROOTS: "${DY_VAULT_STORAGE_ALLOWED_ROOTS-}"
+      # Allow startup when the default library mount is unavailable or unwritable.
+      DY_VAULT_ALLOW_OFFLINE_LIBRARY: "${DY_VAULT_ALLOW_OFFLINE_LIBRARY-false}"
       DY_VAULT_FRONTEND_DIST_DIR: "${DY_VAULT_FRONTEND_DIST_DIR:-/app/frontend/dist}"
       DY_VAULT_AUTH_MODE: "${DY_VAULT_AUTH_MODE-local}"
       # Escape literal dollar signs as $$ if setting a PHC hash directly in this YAML.

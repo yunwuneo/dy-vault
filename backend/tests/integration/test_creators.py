@@ -61,6 +61,7 @@ async def vault(tmp_path):
     adapter = CreatorCollector()
     registry = CollectorRegistry()
     registry.register("fixture", lambda **_: adapter)
+    (tmp_path / "library").mkdir(exist_ok=True)
     app = create_app(
         Settings(
             data_dir=tmp_path / "data",

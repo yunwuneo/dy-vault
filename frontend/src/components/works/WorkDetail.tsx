@@ -23,13 +23,17 @@ type Tab = 'overview' | 'technical'
 const tabs: Record<Tab, string> = { overview: '概览', technical: '文件与详情' }
 
 function DetailContent({ workId, summary, close, previous, next, position, modal = false }: DetailProps & { modal?: boolean }) {
-  const { activeAccounts, selectedAccount, selectedAccountId, updateJob, notify } = useVault()
+  const { activeAccounts, selectedAccount, selectedAccountId, updateJob, notify, writePause } = useVault()
   const heading = useId()
   const data = useResource(String(workId), (signal) => api.work(workId, signal), `work:${workId}`)
   const reload = data.reload
   useEffect(() => {
     updates.addEventListener('work-creators', reload)
-    return () => updates.removeEventListener('work-creators', reload)
+    updates.addEventListener('works', reload)
+    return () => {
+      updates.removeEventListener('work-creators', reload)
+      updates.removeEventListener('works', reload)
+    }
   }, [reload])
   const work = data.data
   useEffect(() => onStream('account.status_changed', ({ account_id }) => {
@@ -40,8 +44,9 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
   const [chosenRetryId, setChosenRetryId] = useState<number>()
   const owners = (work ?? summary)?.accounts ?? []
   const retryAccount = activeAccounts.find(({ id }) => id === chosenRetryId) ?? pickRetryAccount(activeAccounts, owners, selectedAccountId)
-  const retryDisabled = Boolean(selectedAccount?.is_archived) || !retryAccount || action.pending
-  const retrySelector = activeAccounts.length > 1 && !selectedAccount?.is_archived
+  const retryDisabled = !!writePause || Boolean(selectedAccount?.is_archived) || !retryAccount || action.pending
+  const retrySelector = writePause ? <small className="muted">{writePause.message}下载重试。</small>
+    : activeAccounts.length > 1 && !selectedAccount?.is_archived
     ? <AccountSelect accounts={activeAccounts} value={retryAccount?.id} onChange={setChosenRetryId}
       label="重试账号" disabled={action.pending} /> : undefined
   const [tab, setTab] = useState<Tab>('overview')

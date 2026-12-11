@@ -46,6 +46,8 @@ export interface Stats {
   library_free_bytes: number
   last_sync_at: string | null
   unacknowledged_events: number
+  storage_status?: StorageHealth
+  storage_migration_active?: boolean
 }
 
 export type SourceBucket = Source | 'collection'
@@ -65,6 +67,20 @@ export interface DashboardTrendPoint {
   date: string
   discovered: number
   archived: number
+}
+
+export interface DashboardStorage {
+  total_size_bytes: number
+  by_work_type: Record<WorkType, number>
+  library_total_bytes: number | null
+  library_used_bytes: number | null
+  library_free_bytes: number | null
+  data_total_bytes: number | null
+  data_used_bytes: number | null
+  data_free_bytes: number | null
+  same_filesystem: boolean | null
+  storage_status?: StorageHealth
+  storage_migration_active?: boolean
 }
 
 export interface DashboardResponse {
@@ -87,17 +103,7 @@ export interface DashboardResponse {
     attention_total: number
     attention_items: DashboardAttentionDownload[]
   }
-  storage: {
-    total_size_bytes: number
-    by_work_type: Record<WorkType, number>
-    library_total_bytes: number | null
-    library_used_bytes: number | null
-    library_free_bytes: number | null
-    data_total_bytes: number | null
-    data_used_bytes: number | null
-    data_free_bytes: number | null
-    same_filesystem: boolean | null
-  }
+  storage: DashboardStorage
   distributions: {
     by_archive_status: Record<ArchiveStatus, number>
     by_work_type: Record<WorkType, number>
@@ -479,6 +485,208 @@ export interface DownloadUpdate extends Pick<DownloadView, 'id' | 'job_id' | 'wo
   | 'account_id' | 'attempt_count' | 'max_attempts' | 'next_retry_at' | 'error_code' | 'retry_scheduled' | 'retry_state'> {
   task_id: number
 }
+
+export type StorageHealth = 'online' | 'read_only' | 'offline'
+export type StorageSource = 'env_default' | 'database'
+export type StorageMigrationStatus = 'running' | 'switching' | 'succeeded' | 'failed' | 'canceled' | 'interrupted'
+export type StorageCleanupStatus = 'not_requested' | 'pending' | 'running' | 'succeeded' | 'partial' | 'failed' | 'interrupted'
+export type StorageSourcePolicy = 'keep_source' | 'delete_source'
+export type StorageConflictPolicy = 'abort' | 'skip'
+
+export interface StorageResetInput {
+  confirm_non_empty?: boolean
+  confirm_mismatch?: boolean
+  discard_staged_uploads?: boolean
+}
+
+export interface StorageSwitchInput extends StorageResetInput {
+  target_path: string
+}
+
+export interface StorageMigrationInput extends StorageSwitchInput {
+  source_policy?: StorageSourcePolicy
+  conflict_policy?: StorageConflictPolicy
+  verify_readback?: boolean
+  allow_missing_source_files?: boolean
+}
+
+export interface StorageCleanupInput {
+  confirm_source_path: string
+}
+
+export interface StorageDiskView {
+  total_bytes: number | null
+  used_bytes: number | null
+  free_bytes: number | null
+}
+
+export interface StorageFailureView {
+  code: string
+  rel: string
+  message: string
+}
+
+export interface StorageMigrationView {
+  id: number
+  mode: 'migrate' | 'switch_only'
+  status: StorageMigrationStatus
+  source_policy: StorageSourcePolicy
+  conflict_policy: StorageConflictPolicy
+  verify_readback: boolean
+  allow_missing_source_files: boolean
+  same_filesystem: boolean | null
+  target_vault_id: string | null
+  current_stage: string | null
+  cancel_requested?: boolean
+  works_total: number
+  works_processed: number
+  works_copied: number
+  works_skipped: number
+  works_failed: number
+  orphan_works_count: number
+  files_total: number
+  files_copied: number
+  files_skipped: number
+  files_failed: number
+  bytes_total: number
+  bytes_copied: number
+  bytes_skipped: number
+  bytes_verified: number
+  failures_truncated: boolean
+  error_code: string | null
+  error_message: string | null
+  started_at: string
+  switched_at: string | null
+  finished_at: string | null
+  created_at: string
+  updated_at: string
+  cleanup_status: StorageCleanupStatus
+  cleanup_files_deleted: number
+  cleanup_files_skipped: number
+  cleanup_files_failed: number
+  cleanup_bytes_freed: number
+  cleanup_error_message: string | null
+  cleanup_started_at: string | null
+  cleanup_finished_at: string | null
+  can_cleanup_source: boolean
+  cleanup_blocked_reason: string | null
+}
+
+export interface StorageMigrationDetailView extends StorageMigrationView {
+  source_path: string
+  target_path: string
+  failures: StorageFailureView[]
+  cleanup_failures: StorageFailureView[]
+  manifest_rel_name: string | null
+  manifest_sha256: string | null
+}
+
+export type StorageMigrationListResponse = Page<StorageMigrationDetailView>
+
+export interface StorageStatusView {
+  source: StorageSource
+  health: StorageHealth
+  health_code: string | null
+  health_message: string | null
+  checked_at: string
+  configured: boolean
+  configured_path: string
+  default_path: string
+  vault_id: string | null
+  fs_type: string | null
+  data_fs_type: string | null
+  mount_point: string | null
+  is_network_fs: boolean | null
+  supports_hardlink: boolean | null
+  library: { root: string | null; available: boolean; writable: boolean }
+  data: StorageDiskView
+  library_disk: StorageDiskView
+  same_filesystem_as_data: boolean | null
+  works_count: number
+  media_files_count: number
+  media_total_bytes: number
+  service_uid: number
+  service_gid: number
+  blockers: {
+    active_sync_jobs: number
+    active_download_tasks: number
+    active_import_batches: number
+    staged_upload_batches: number[]
+  }
+  active_migration: StorageMigrationDetailView | null
+  latest_migration: StorageMigrationDetailView | null
+}
+
+export interface StorageProbeView extends StorageDiskView {
+  valid: boolean
+  checked_at: string
+  path: string | null
+  exists: boolean
+  creatable: boolean
+  writable: boolean
+  read_only_fs: boolean
+  error_code: string | null
+  error_message: string | null
+  fs_type: string | null
+  mount_point: string | null
+  is_network_fs: boolean | null
+  supports_hardlink: boolean | null
+  max_file_bytes: number | null
+  vault_id: string | null
+  is_empty: boolean | null
+  has_unrelated_entries: boolean | null
+  existing_works_count: number
+  works_count_truncated: boolean
+  db_ready_works_count: number
+  sample_checked_works: number
+  sample_matched_works: number
+  estimated_required_bytes: number | null
+  reserve_bytes: number | null
+  sufficient_space_for_migrate: boolean | null
+  requires_non_empty_confirmation: boolean
+  requires_mismatch_confirmation: boolean
+  service_uid: number
+  service_gid: number
+  warnings: string[]
+}
+
+export interface StorageMountView extends StorageDiskView {
+  path: string
+  fs_type: string
+  is_network_fs: boolean
+  read_only: boolean
+  is_current: boolean
+  is_same_fs_as_current: boolean | null
+  has_existing_library: boolean
+  writable_hint: boolean
+  warnings: string[]
+}
+
+export interface StorageMountsResponse {
+  mounts: StorageMountView[]
+  allowed_roots: string[]
+  checked_at: string
+}
+
+export interface StorageSwitchResponse {
+  storage: StorageStatusView
+  migration: StorageMigrationDetailView | null
+}
+
+export interface StorageProgressEvent extends Pick<StorageMigrationView,
+  'id' | 'cancel_requested' | 'files_total' | 'files_copied' | 'files_skipped' | 'files_failed' | 'bytes_total' | 'bytes_copied' |
+  'bytes_skipped' | 'bytes_verified' | 'works_processed' | 'works_copied' | 'works_skipped' | 'works_failed'> {
+  current_stage: 'copying'
+}
+
+export interface StorageLocationEvent {
+  source: StorageSource
+  health: StorageHealth
+  code: string | null
+  vault_id: string | null
+  checked_at: string
+}
+
 export interface StreamEvents {
   'job.updated': JobView
   'download.updated': DownloadUpdate
@@ -491,6 +699,9 @@ export interface StreamEvents {
   'event.created': EventView
   'import.updated': ImportBatchView
   'import.progress': ImportProgressEvent
+  'storage.migration.progress': StorageProgressEvent
+  'storage.migration.updated': StorageMigrationView
+  'storage.location.updated': StorageLocationEvent
   'resync.required': Record<string, never>
 }
 export type StreamEvent = { [K in keyof StreamEvents]: { name: K; data: StreamEvents[K] } }[keyof StreamEvents]

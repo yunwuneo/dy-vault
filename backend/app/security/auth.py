@@ -372,3 +372,11 @@ async def require_notification_manage_access(
     if auth.mode == "password" and auth.via != "session":
         raise AppError(403, "FORBIDDEN", "Managing notification channels requires a web session")
     return auth
+
+
+async def require_storage_manage_access(
+    auth: Annotated[AuthContext, Depends(require_authenticated)],
+) -> AuthContext:
+    if auth.mode == "password" and auth.via != "session":
+        raise AppError(403, "FORBIDDEN", "Managing storage requires a web session")
+    return auth

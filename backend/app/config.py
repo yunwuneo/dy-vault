@@ -1,3 +1,4 @@
+import json
 from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
 from typing import Annotated, Literal
@@ -9,6 +10,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from app.security.auth import validate_password_hash
 from app.security.crypto import parse_master_key
 from app.security.url_guard import OutboundUrlPolicy
+from app.storage.paths import parse_storage_allowed_root
 
 
 class Settings(BaseSettings):
@@ -34,6 +36,7 @@ class Settings(BaseSettings):
     session_ttl_days: int = Field(default=14, ge=1, le=365)
     data_dir: Path = Path("/data")
     library_dir: Path = Path("/library")
+    storage_allowed_roots: Annotated[list[Path], NoDecode] = Field(default_factory=list)
     import_dir: Path | None = Path("/import")
     import_max_upload_mb: int = Field(default=4096, ge=1)
     import_max_upload_files: int = Field(default=500, ge=1, le=999999)
@@ -84,6 +87,23 @@ class Settings(BaseSettings):
     def parse_trusted_proxies(cls, value: object) -> object:
         if isinstance(value, str):
             return [part.strip() for part in value.split(",")] if value.strip() else []
+        return value
+
+    @field_validator("storage_allowed_roots", mode="before")
+    @classmethod
+    def parse_storage_allowed_roots(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            value = (
+                json.loads(value) if value.startswith("[")
+                else [part.strip() for part in value.split(",")] if value else []
+            )
+            if not isinstance(value, list):
+                raise ValueError("Storage roots must be a list of paths")
+        if isinstance(value, (list, tuple)):
+            if any(not isinstance(entry, (str, Path)) for entry in value):
+                raise ValueError("Storage roots must be paths")
+            return [parse_storage_allowed_root(entry) for entry in value]
         return value
 
     @field_validator("webhook_allowed_hosts", mode="before")

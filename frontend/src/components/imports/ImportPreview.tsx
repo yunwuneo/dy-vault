@@ -29,7 +29,7 @@ const tabs: { value: MatchTab | ''; label: string; count: (batch: ImportBatchVie
 const pageSizes = [25, 50, 100]
 
 export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBatch: (batch: ImportBatchView) => void }) {
-  const { notify } = useVault()
+  const { notify, writePause } = useVault()
   const [match, setMatch] = useState<MatchTab | ''>('')
   const [format, setFormat] = useState<ImportFormat | ''>('')
   const [search, setSearch] = useState('')
@@ -147,7 +147,7 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
   }
 
   function begin() {
-    if (!batch.items_selected || action.pending) return
+    if (!batch.items_selected || action.pending || writePause) return
     if (dirty) setConfirm('commit')
     else void action.run(commit)
   }
@@ -172,7 +172,8 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
       <div className="panel-heading">
         <BatchIdentity batch={batch} />
         <div className="row wrap">
-          {batch.mode === 'directory' && <button type="button" className="button small" disabled={action.pending} onClick={() => {
+          {batch.mode === 'directory' && <button type="button" className="button small" disabled={action.pending || !!writePause}
+            title={writePause?.message} onClick={() => {
             if (dirty) setConfirm('rescan')
             else void action.run(rescan)
           }}><RefreshCw size={15} />重新扫描</button>}
@@ -255,7 +256,8 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
         {(creatorMode || Boolean(stats?.duplicate)) && <label className="checkbox">
           <input type="checkbox" checked={attachDuplicate} onChange={(event) => setAttachDuplicate(event.target.checked)} />{creatorMode ? '为重复作品补挂博主归属' : '为重复作品补记本地导入来源'}
         </label>}
-        <button type="button" className="button primary" disabled={action.pending || !batch.items_selected} onClick={begin}>开始导入 ({formatNumber(batch.items_selected)})</button>
+        <button type="button" className="button primary" disabled={action.pending || !batch.items_selected || !!writePause}
+          title={writePause?.message} onClick={begin}>开始导入 ({formatNumber(batch.items_selected)})</button>
         {!batch.items_selected && <small className="text-warn">请先勾选要导入的作品。</small>}
       </div>
     </div>
@@ -264,9 +266,9 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
       onClose={() => setConfirm(undefined)} onConfirm={() => withFeedback('丢弃批次失败', async () => onBatch(await cancelImportBatch(batch.id)))} />}
     {confirm === 'commit' && <ImportConfirmation title="还有未保存的修正" label="按已保存值导入" primary
       description="本次导入将使用服务器已保存的修正。可返回预检保存表单后再开始。"
-      onClose={() => setConfirm(undefined)} onConfirm={commit} />}
+      blockedReason={writePause?.message} onClose={() => setConfirm(undefined)} onConfirm={commit} />}
     {confirm === 'rescan' && <ImportConfirmation title="还有未保存的修正" label="开始重新扫描" primary
       description="重新扫描将创建新批次。当前批次中未保存的表单内容会清空。"
-      onClose={() => setConfirm(undefined)} onConfirm={rescan} />}
+      blockedReason={writePause?.message} onClose={() => setConfirm(undefined)} onConfirm={rescan} />}
   </section>
 }

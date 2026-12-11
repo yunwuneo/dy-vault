@@ -164,7 +164,7 @@ def test_no_clobber_when_hard_links_are_unsupported(tmp_path, monkeypatch):
     assert list(layout.tmp_dir.iterdir()) == []
 
 
-def test_hard_link_permission_error_propagates(tmp_path, monkeypatch):
+def test_hard_link_permission_error_falls_back_without_clobbering(tmp_path, monkeypatch):
     layout = LibraryLayout(tmp_path / "library")
     dest = layout.work_dir("works/unknown/12", aweme_id="12") / "raw_initial.json"
 
@@ -172,9 +172,9 @@ def test_hard_link_permission_error_propagates(tmp_path, monkeypatch):
         raise PermissionError(errno.EACCES, "Permission denied")
 
     monkeypatch.setattr(atomic.os, "link", denied_link)
-    with pytest.raises(PermissionError, match="Permission denied"):
-        write_bytes(dest, layout.tmp_dir, b"initial", replace=False)
-    assert not dest.exists()
+    assert write_bytes(dest, layout.tmp_dir, b"initial", replace=False)[0]
+    assert not write_bytes(dest, layout.tmp_dir, b"replacement", replace=False)[0]
+    assert dest.read_bytes() == b"initial"
 
 
 def test_cleanup_only_unreferenced_regular_parts(tmp_path):

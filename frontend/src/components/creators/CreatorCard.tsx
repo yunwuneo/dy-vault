@@ -35,7 +35,7 @@ export function CreatorTime({ creator, job }: { creator: CreatorView; job?: JobV
 }
 
 export function CreatorActions({ creator, detail = false, onBind }: { creator: CreatorView; detail?: boolean; onBind?: () => void }) {
-  const { accountMap, listJobForAccount, notify, updateJob } = useVault()
+  const { accountMap, listJobForAccount, notify, updateJob, writePause } = useVault()
   const action = useAction()
   const [dialog, setDialog] = useState<'edit' | 'remove'>()
   const [name, setName] = useState(creator.nickname)
@@ -47,8 +47,8 @@ export function CreatorActions({ creator, detail = false, onBind }: { creator: C
   const removed = creator.state === 'unsubscribed'
   const unavailable = creatorUnavailable(creator)
   const readOnly = Boolean(creator.account_archived_at) || creator.state === 'merged'
-  const syncIssue = creatorAccountIssue(accountMap.get(creator.account_id)) ||
-    (listJobForAccount(creator.account_id) ? '已有列表同步任务' : undefined)
+  const syncIssue = writePause?.message ?? (creatorAccountIssue(accountMap.get(creator.account_id)) ||
+    (listJobForAccount(creator.account_id) ? '已有列表同步任务' : undefined))
   const bind = () => { if (onBind) onBind() }
   useEffect(() => {
     if (confirmDeep) deepConfirmButton.current?.focus()
@@ -74,6 +74,7 @@ export function CreatorActions({ creator, detail = false, onBind }: { creator: C
     })
   }
   function sync(mode: 'incremental' | 'deep') {
+    if (syncIssue) return
     closeMenu()
     void action.run(async () => {
       try {
@@ -114,7 +115,8 @@ export function CreatorActions({ creator, detail = false, onBind }: { creator: C
       <div className="popover-panel stack tight">
         {confirmDeep ? <>
           <p className="text-warn">深度全量会遍历全部作品，请求较多。</p>
-          <button ref={deepConfirmButton} type="button" className="button primary small" disabled={Boolean(syncIssue) || action.pending} onClick={() => sync('deep')}>确认深度全量</button>
+          <button ref={deepConfirmButton} type="button" className="button primary small" disabled={Boolean(syncIssue) || action.pending}
+            title={syncIssue} onClick={() => sync('deep')}>确认深度全量</button>
           <button type="button" className="button flat small" onClick={() => { setConfirmDeep(false); menu.current?.querySelector('summary')?.focus() }}>返回</button>
         </> : <>
           {!detail && <Link className="button flat small" to={creatorHref(creator.id)}>进入作品</Link>}

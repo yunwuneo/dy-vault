@@ -40,7 +40,7 @@ function CompletionRing({ summary, status }: { summary: DashboardResponse['summa
 }
 
 function RetryFailed({ count }: { count: number }) {
-  const { activeAccounts, nonArchivedAccounts, selectedAccount, selectedAccountId, runningJobs, notify, updateJob } = useVault()
+  const { activeAccounts, nonArchivedAccounts, selectedAccount, selectedAccountId, runningJobs, notify, updateJob, writePause } = useVault()
   const action = useAction()
   const account = selectedAccountId === undefined ? activeAccounts[0] : activeAccounts.find(({ id }) => id === selectedAccountId)
   const chooseAccount = selectedAccountId === undefined && nonArchivedAccounts.length >= 2
@@ -49,6 +49,7 @@ function RetryFailed({ count }: { count: number }) {
     : selectedAccountId !== undefined ? '当前账号尚未就绪，无法重试。' : '全库没有可用的活跃账号，无法重试。'
   const label = `重试失败 (${formatNumber(count)})`
   function retry(accountId: number) {
+    if (writePause) return
     void action.run(async () => {
       const job = await api.retryFailed(accountId)
       updateJob(job)
@@ -58,7 +59,7 @@ function RetryFailed({ count }: { count: number }) {
   }
 
   return <>
-    {chooseAccount ? <details className="popover account-sync-menu dashboard-retry-menu" onKeyDown={(event) => {
+    {chooseAccount && !writePause ? <details className="popover account-sync-menu dashboard-retry-menu" onKeyDown={(event) => {
       if (event.key !== 'Escape' || !event.currentTarget.open) return
       event.preventDefault()
       event.stopPropagation()
@@ -79,7 +80,7 @@ function RetryFailed({ count }: { count: number }) {
           }}><AccountBadge account={target} label />{target.auth_status !== 'active' && <small>{accountLabels[target.auth_status]}</small>}</button>)}
       </div>
     </details> : <button type="button" className="button dashboard-retry"
-      disabled={action.pending || !account || busy(account.id)} title={account ? undefined : unavailable}
+      disabled={!!writePause || action.pending || !account || busy(account.id)} title={writePause?.message ?? (account ? undefined : unavailable)}
       onClick={() => { if (account) retry(account.id) }}>
       <RotateCcw size={14} />{label}
     </button>}

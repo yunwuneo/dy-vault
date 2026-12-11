@@ -36,7 +36,7 @@ export function ImportScanning({ batch, onBatch }: BatchActionProps) {
 }
 
 export function StagedUpload({ batch, onBatch }: BatchActionProps) {
-  const { notify } = useVault()
+  const { notify, writePause } = useVault()
   const action = useAction()
   const [canceling, setCanceling] = useState(false)
   return <section className="panel stack">
@@ -45,7 +45,7 @@ export function StagedUpload({ batch, onBatch }: BatchActionProps) {
     {batch.expires_at && <p className="muted">暂存至 <Time value={batch.expires_at} /></p>}
     <ErrorNotice error={action.error} />
     <div className="row wrap">
-      <button type="button" className="button primary" disabled={action.pending || !batch.uploaded_files}
+      <button type="button" className="button primary" disabled={action.pending || !batch.uploaded_files || !!writePause} title={writePause?.message}
         onClick={() => void action.run(async () => onBatch(await triggerUploadScan(batch.id)))}>识别已接收的文件</button>
       <button type="button" className="button" disabled={action.pending} onClick={() => setCanceling(true)}>取消上传</button>
     </div>

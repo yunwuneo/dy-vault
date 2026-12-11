@@ -20,6 +20,7 @@ import { invalidateSoon, onStream } from '../stores/updates'
 import { formatBytes, formatNumber } from '../utils/format'
 import { archiveLabels, availabilityLabels, codecLabels, sortLabels, sourceLabels, workLabels } from '../utils/labels'
 import { enumParam, positiveId, readPreference, savePreference } from '../utils/safety'
+import { shortPath } from '../utils/storage'
 
 const pageSizeKey = 'dy_vault_page_size'
 function validDate(value: string | null) {
@@ -36,7 +37,7 @@ export function LibraryPage() {
   const [params, setParams] = useSearchParams()
   const location = useLocation()
   const navigate = useNavigate()
-  const { activeAccounts, nonArchivedAccounts, selectedAccountId, selectedAccount, isUnknownAccount, allAccounts, accounts, stats, collections, notify } = useVault()
+  const { activeAccounts, nonArchivedAccounts, selectedAccountId, selectedAccount, isUnknownAccount, allAccounts, accounts, stats, storage, collections, notify } = useVault()
   const scoped = (to: string) => withAccountParam(to, selectedAccountId)
   const localTrap = !creatorRoute && selectedAccountId !== undefined && params.get('source') === 'local_import'
   const missingScope = !creatorRoute && selectedAccountId !== undefined && !selectedAccount
@@ -138,7 +139,10 @@ export function LibraryPage() {
   const processing = (['pending', 'downloading', 'partial'] as const).filter((status) => (statusCounts?.[status] ?? 0) > 0)
   const activeCount = processing.reduce((total, status) => total + (statusCounts?.[status] ?? 0), 0)
   const failedCount = statusCounts?.failed ?? 0
-  const freeSpace = stats.data ? `/library 剩余 ${formatBytes(stats.data.library_free_bytes)} · /data 剩余 ${formatBytes(stats.data.data_free_bytes)}` : undefined
+  const archive = storage.data
+  const libraryPath = archive?.configured_path
+  const libraryFree = archive ? archive.library_disk.free_bytes : stats.data?.library_free_bytes
+  const dataFree = archive?.data.free_bytes ?? stats.data?.data_free_bytes
   const lost = unavailable(availability)
   const invalidCollection = Boolean(routeId && !collectionId)
   const needsNewAccount = nonArchivedAccounts.length === 0 && selectedAccountId === undefined
@@ -167,10 +171,13 @@ export function LibraryPage() {
         onUnavailable={() => change({ availability: 'unavailable' })} />
     </> : <div className="page-heading">
       <div className="row wrap"><h1 id={heading}>{routeId ? collection?.name ?? '收藏夹详情' : '作品库'}</h1>
-        {routeId ? collection && <span className="heading-meta tabular-nums" title={freeSpace}>{formatNumber(collection.archived_works)} 条</span>
-          : stats.data && <span className="heading-meta tabular-nums" title={freeSpace}>
+        {routeId ? collection && <span className="heading-meta tabular-nums">{formatNumber(collection.archived_works)} 条</span>
+          : stats.data && <span className="heading-meta tabular-nums">
             {formatNumber(stats.data.total_works)} 条 · {formatBytes(stats.data.total_size_bytes)}
           </span>}
+        {(archive || stats.data) && <span className="heading-meta tabular-nums" title={libraryPath}>
+          {libraryPath ? shortPath(libraryPath, 28) : '媒体库'} 剩余 {formatBytes(libraryFree)} · /data 剩余 {formatBytes(dataFree)}
+        </span>}
         {routeId && selectedAccount && <span className="muted"><AccountBadge account={selectedAccount} label /></span>}
         {collection?.account_archived_at && <small className="muted">账号已归档 · 只读</small>}
         {collection?.state === 'removed_from_source' && <small className="row muted"><Archive size={13} />源夹已移除 · 只读</small>}

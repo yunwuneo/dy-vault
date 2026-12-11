@@ -190,3 +190,245 @@
 - `trend` 返回 `days`、`tz_offset_minutes` 及 `points`。`points` 按本地日期升序，每天返回 `{ "date": "YYYY-MM-DD", "discovered": 0, "archived": 0 }`，空日期补零。窗口从首日本地零点起，到本地当天次日零点止，含起点。`discovered` 按 `first_seen_at` 计数。`archived` 仅计入当前为 `archived` 且 `archived_at` 在窗口内的作品。
 - `recent_jobs` 按任务 ID 倒序返回最多 8 项。每项包含 `id`、`account_id`、`account_label`、`account_nickname`、`account_archived_at`、`scope`、`target_ref`、`mode`、`trigger`、`status`、`works_seen`、`works_created`、`works_updated`、`works_disappeared`、`assets_downloaded`、`assets_failed`、`current_stage`、`error_code`、`error_message`、`started_at`、`finished_at`、`created_at`。
 - `recent_jobs[].error_message` 与 `attention_items[].last_error` 会遮蔽凭据及 HTTP(S) URL，合并连续空白，超出 240 字符时以 `…` 结尾。
+
+## 5. 外接存储管理
+
+以下路径以 `/api/v1/storage` 为前缀。所有响应均携带 `Cache-Control: no-store`。`password` 模式要求 Web 会话，Bearer API Key 返回 `403 FORBIDDEN`。所有 POST 请求均校验同源。JSON 请求体禁止未声明字段。
+
+| 方法 | 相对路径 | 请求体 | 成功响应 |
+|---|---|---|---|
+| GET | 空路径 | 无 | `200 StorageStatusView` |
+| POST | `/reload` | 无 | `200 StorageStatusView` |
+| GET | `/mounts` | 无 | `200 StorageMountsResponse` |
+| POST | `/probe` | `StorageProbeInput` | `200 StorageProbeView` |
+| POST | `/migrations` | `StorageMigrationInput` | `202 StorageMigrationDetailView` |
+| GET | `/migrations` | 无，查询参数 `page=1` 和 `page_size=50` | `200 StorageMigrationListResponse` |
+| GET | `/migrations/{migration_id}` | 无 | `200 StorageMigrationDetailView` |
+| POST | `/migrations/{migration_id}/cancel` | 无 | `200 StorageMigrationDetailView` |
+| POST | `/migrations/{migration_id}/cleanup-source` | `StorageCleanupInput` | `202 StorageMigrationDetailView` |
+| POST | `/switch` | `StorageSwitchInput` | `200 StorageSwitchResponse` |
+| POST | `/reset-to-default` | `StorageResetInput` | `200 StorageSwitchResponse` |
+
+`migration_id` 为正整数且小于 `2^63`。`page` 范围为 `1–2147483647`，`page_size` 范围为 `1–100`。失败响应使用统一的 `{ error: { code, message, details } }`。
+
+### 5.1 请求字段
+
+| Schema | 必填字段 | 可选字段和默认值 |
+|---|---|---|
+| `StorageProbeInput` | `path: string` | 无 |
+| `StorageMigrationInput` | `target_path: string` | `source_policy: "keep_source" \| "delete_source" = "keep_source"`，`conflict_policy: "abort" \| "skip" = "abort"`，`verify_readback=true`，`allow_missing_source_files=false`，`confirm_non_empty=false`，`confirm_mismatch=false`，`discard_staged_uploads=false` |
+| `StorageSwitchInput` | `target_path: string` | `confirm_non_empty=false`，`confirm_mismatch=false`，`discard_staged_uploads=false` |
+| `StorageResetInput` | 无，发送 `{}` 使用默认值 | `confirm_non_empty=false`，`confirm_mismatch=false`，`discard_staged_uploads=false` |
+| `StorageCleanupInput` | `confirm_source_path: string`，需与迁移详情的 `source_path` 完全一致 | 无 |
+
+### 5.2 状态、挂载与探测
+
+下列响应中的数值为整数。所有列出字段均会返回，可空字段使用 `null`。
+
+```ts
+type StorageSource = "env_default" | "database"
+type StorageHealth = "online" | "read_only" | "offline"
+
+interface StorageDiskView {
+  total_bytes: number | null
+  used_bytes: number | null
+  free_bytes: number | null
+}
+
+interface StorageLibraryView {
+  root: string | null
+  available: boolean
+  writable: boolean
+}
+
+interface StorageBlockersView {
+  active_sync_jobs: number
+  active_download_tasks: number
+  active_import_batches: number
+  staged_upload_batches: number[]
+}
+
+interface StorageStatusView {
+  source: StorageSource
+  health: StorageHealth
+  health_code: string | null
+  health_message: string | null
+  checked_at: string
+  configured: boolean
+  configured_path: string
+  default_path: string
+  vault_id: string | null
+  fs_type: string | null
+  data_fs_type: string | null
+  mount_point: string | null
+  is_network_fs: boolean | null
+  supports_hardlink: boolean | null
+  library: StorageLibraryView
+  data: StorageDiskView
+  library_disk: StorageDiskView
+  same_filesystem_as_data: boolean | null
+  works_count: number
+  media_files_count: number
+  media_total_bytes: number
+  service_uid: number
+  service_gid: number
+  blockers: StorageBlockersView
+  active_migration: StorageMigrationDetailView | null
+  latest_migration: StorageMigrationDetailView | null
+}
+
+interface StorageMountView extends StorageDiskView {
+  path: string
+  fs_type: string
+  is_network_fs: boolean
+  read_only: boolean
+  is_current: boolean
+  is_same_fs_as_current: boolean | null
+  has_existing_library: boolean
+  writable_hint: boolean
+  warnings: string[]
+}
+
+interface StorageMountsResponse {
+  mounts: StorageMountView[]
+  allowed_roots: string[]
+  checked_at: string
+}
+
+interface StorageProbeView {
+  valid: boolean
+  checked_at: string
+  path: string | null
+  exists: boolean
+  creatable: boolean
+  writable: boolean
+  read_only_fs: boolean
+  error_code: string | null
+  error_message: string | null
+  fs_type: string | null
+  mount_point: string | null
+  is_network_fs: boolean | null
+  supports_hardlink: boolean | null
+  max_file_bytes: number | null
+  vault_id: string | null
+  is_empty: boolean | null
+  has_unrelated_entries: boolean | null
+  total_bytes: number | null
+  used_bytes: number | null
+  free_bytes: number | null
+  existing_works_count: number
+  works_count_truncated: boolean
+  db_ready_works_count: number
+  sample_checked_works: number
+  sample_matched_works: number
+  estimated_required_bytes: number | null
+  reserve_bytes: number | null
+  sufficient_space_for_migrate: boolean | null
+  requires_non_empty_confirmation: boolean
+  requires_mismatch_confirmation: boolean
+  service_uid: number
+  service_gid: number
+  warnings: string[]
+}
+```
+
+- `media_files_count` 和 `media_total_bytes` 统计数据库中 `ready` 的媒体。容量字段来自目录所在文件系统。
+- `sample_checked_works` 最多为 20。匹配要求作品的就绪媒体路径均存在于目标目录。迁移时另行校验文件内容。
+- `requires_non_empty_confirmation` 表示发现归档布局之外的顶层条目。`requires_mismatch_confirmation` 表示目标没有 vault 标记，或其标记与当前 vault 不同。对于新建的无标记迁移目标，后端在切换成功时写入标记。仅切换和重置均要求确认无标记目标。
+- `POST /probe` 只接收路径，返回路径和归档事实。迁移、切换和重置请求会重新检查目录。普通切换需要已存在的可写目录，迁移和重置可创建通过检测的目录。
+- `GET /api/v1/system/stats` 返回 `storage_status`、`storage_migration_active`。仪表盘在 `storage` 中返回同名字段。迁移处于 `running` 或 `switching` 时，`storage_migration_active` 为 `true`。切换完成后的源目录清理期间，该字段为 `false`，归档可继续写入。
+
+### 5.3 迁移与切换
+
+```ts
+interface StorageMigrationView {
+  id: number
+  mode: "migrate" | "switch_only"
+  status: "running" | "switching" | "succeeded" | "failed" | "canceled" | "interrupted"
+  source_policy: "keep_source" | "delete_source"
+  conflict_policy: "abort" | "skip"
+  verify_readback: boolean
+  allow_missing_source_files: boolean
+  same_filesystem: boolean | null
+  target_vault_id: string | null
+  current_stage: string | null
+  cancel_requested: boolean
+  works_total: number
+  works_processed: number
+  works_copied: number
+  works_skipped: number
+  works_failed: number
+  orphan_works_count: number
+  files_total: number
+  files_copied: number
+  files_skipped: number
+  files_failed: number
+  bytes_total: number
+  bytes_copied: number
+  bytes_skipped: number
+  bytes_verified: number
+  failures_truncated: boolean
+  error_code: string | null
+  error_message: string | null
+  started_at: string
+  switched_at: string | null
+  finished_at: string | null
+  created_at: string
+  updated_at: string
+  cleanup_status: "not_requested" | "pending" | "running" | "succeeded" | "partial" | "failed" | "interrupted"
+  cleanup_files_deleted: number
+  cleanup_files_skipped: number
+  cleanup_files_failed: number
+  cleanup_bytes_freed: number
+  cleanup_error_message: string | null
+  cleanup_started_at: string | null
+  cleanup_finished_at: string | null
+  can_cleanup_source: boolean
+  cleanup_blocked_reason: string | null
+}
+
+interface StorageFailureView {
+  code: string
+  rel: string
+  message: string
+}
+
+interface StorageMigrationDetailView extends StorageMigrationView {
+  source_path: string
+  target_path: string
+  failures: StorageFailureView[]
+  cleanup_failures: StorageFailureView[]
+  manifest_rel_name: string | null
+  manifest_sha256: string | null
+}
+
+interface StorageMigrationListResponse {
+  items: StorageMigrationDetailView[]
+  total: number
+  page: number
+  page_size: number
+}
+
+interface StorageSwitchResponse {
+  storage: StorageStatusView
+  migration: StorageMigrationDetailView | null
+}
+```
+
+- 续迁向同一目标重新提交 `POST /migrations`。内容一致的文件计入 `files_skipped`。冲突以 `TARGET_FILE_CONFLICT` 阻断切换。`abort` 在首个冲突时停止，`skip` 继续处理其余文件。客户端可在详情中查看终态。
+- 开始复制前，后端检查目标可用空间能否容纳待写入文件及最小磁盘预留。目标中已存在的同尺寸文件先从待写入量扣除，复制阶段仍校验其内容。空间或配额不足时，迁移以 `DISK_SPACE_LOW` 结束。
+- 当前写入的 `current_stage` 值为 `preparing`、`scanning`、`copying`、`switching` 或 `null`。用 `cleanup_status` 跟踪清理。
+- 取消拷贝会异步进入 `canceled`，已复制的目标文件保留供续迁。切换阶段取消返回 `409 STORAGE_MIGRATION_SWITCHING`。对运行中的源目录清理调用同一个取消端点时，清理停止后进入 `cleanup_status="interrupted"`，迁移仍为 `succeeded`。可以重新调用清理端点处理剩余副本。
+- `cancel_requested` 默认为 `false`。后端接受取消请求后，仍在运行的拷贝或清理返回 `true`，并立即推送 `storage.migration.updated`。操作结束后该字段恢复为 `false`。
+- `keep_source` 切换成功后可手动清理。`delete_source` 切换成功后启动清理。清理仅删除清单中与源、目标两份内容均匹配的文件。部分清理可重试，已成功的清理请求可幂等重放。
+- `409 STORAGE_BUSY` 的 `error.details` 包含 `active_sync_jobs`、`active_download_tasks`、`active_import_batches`、`staged_batch_ids`。`409 STORAGE_IMPORT_STAGING_ACTIVE` 返回 `staged_batch_ids`。`409 STORAGE_CONFIRMATION_REQUIRED` 返回 `requires_non_empty_confirmation` 和 `requires_mismatch_confirmation`。
+- 重置成功返回 `storage.source="env_default"`。默认库已经生效时 `migration` 可以为 `null`。离线时可切换到可写卷，或重置到可用的默认路径。
+
+### 5.4 SSE
+
+从 `GET /api/v1/events/stream` 获取下列事件。路径只出现在受保护的存储 HTTP 响应中。
+
+- `storage.location.updated` 的 `data` 包含 `source`、`health`、`code`、`vault_id`、`checked_at`。其中 `code`、`vault_id` 可空。收到后可重新请求存储状态。
+- `storage.migration.updated` 的 `data` 等于 `StorageMigrationView`。清理期间按文件更新计数，至多每秒发送一次进度快照，开始和终态另行发送。
+- `storage.migration.progress` 的 `data` 包含 `id`、`current_stage`（固定为 `copying`）、`cancel_requested`、`files_total`、`files_copied`、`files_skipped`、`files_failed`、`bytes_total`、`bytes_copied`、`bytes_skipped`、`bytes_verified`、`works_processed`、`works_copied`、`works_skipped`、`works_failed`。进度消息节流发送。重连后可请求迁移详情读取当前计数。
+- 存储系统事件以 `event.created` 推送。`data` 包含 `id`、`account_id`、`job_id`、`work_id`、`level`、`category`、`code`、`message`、`detail`、`acknowledged_at`、`created_at`、`account_label`、`account_nickname`、`account_archived_at`。`category` 固定为 `system`，账号、任务和作品关联字段为 `null`，新事件的 `acknowledged_at` 为 `null`。存储状态变化的 `detail` 使用 `storage_status`，迁移终态使用 `migration_id` 和 `status`，清理终态使用 `migration_id` 和 `cleanup_status`，启动中断恢复记录使用 `migration_id`。`STORAGE_RECOVERED` 的 `detail` 为 `null`。

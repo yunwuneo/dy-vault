@@ -1,11 +1,13 @@
 import json
 import os
+import stat
 
 from app.api.errors import AppError
 from app.db.models import Work
 from app.security.redaction import redact_mapping
 from app.storage.atomic import run_file_io
 from app.storage.layout import LibraryLayout
+from app.storage.manager import StorageManager, StorageUnavailableError
 
 
 def _raw_path(layout: LibraryLayout, work: Work, variant: str):
@@ -16,22 +18,33 @@ def _raw_path(layout: LibraryLayout, work: Work, variant: str):
     return layout.work_file(directory / name)
 
 
-async def has_tombstones(layout: LibraryLayout, works: list[Work]) -> set[int]:
-    def find() -> set[int]:
+async def has_tombstones(storage: StorageManager, works: list[Work]) -> set[int]:
+    if not works or not storage.is_readable:
+        return set()
+
+    def find(layout: LibraryLayout) -> set[int]:
         result = set()
         for work in works:
             try:
-                if _raw_path(layout, work, "tombstone").is_file():
+                if stat.S_ISREG(_raw_path(layout, work, "tombstone").stat().st_mode):
                     result.add(work.id)
-            except (OSError, ValueError):
+            except (FileNotFoundError, PermissionError, ValueError):
                 continue
         return result
 
-    return await run_file_io(find) if works else set()
+    try:
+        async with storage.track_read() as layout:
+            try:
+                return await run_file_io(find, layout)
+            except OSError as exc:
+                await storage.report_io_error(exc, root=layout.root)
+    except StorageUnavailableError:
+        pass
+    return set()
 
 
-async def read_raw(layout: LibraryLayout, work: Work, variant: str) -> dict:
-    def read() -> dict:
+async def read_raw(storage: StorageManager, work: Work, variant: str) -> dict:
+    def read(layout: LibraryLayout) -> dict:
         path = _raw_path(layout, work, variant)
         if variant == "import_source" and not work.has_import_source:
             raise FileNotFoundError
@@ -42,7 +55,13 @@ async def read_raw(layout: LibraryLayout, work: Work, variant: str) -> dict:
         ) as source:
             return redact_mapping(json.loads(source.read()))
 
-    try:
-        return await run_file_io(read)
-    except (OSError, ValueError):
-        raise AppError(404, "NOT_FOUND", "Raw JSON not found") from None
+    async with storage.track_read() as layout:
+        try:
+            return await run_file_io(read, layout)
+        except OSError as exc:
+            await storage.report_io_error(exc, root=layout.root)
+            if not storage.is_readable:
+                raise StorageUnavailableError() from None
+        except ValueError:
+            pass
+    raise AppError(404, "NOT_FOUND", "Raw JSON not found") from None

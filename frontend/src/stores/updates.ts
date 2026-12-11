@@ -16,6 +16,14 @@ export function invalidateSoon(topic: string, delay = 400) {
   }, delay))
 }
 
+export function invalidateStorage(locationChanged = false) {
+  for (const topic of ['storage', 'stats', 'dashboard']) invalidateSoon(topic)
+  if (locationChanged) {
+    invalidateSoon('works')
+    invalidateSoon('library')
+  }
+}
+
 export function emit<K extends keyof StreamEvents>(name: K, detail: StreamEvents[K]) {
   updates.dispatchEvent(new CustomEvent(name, { detail }))
 }

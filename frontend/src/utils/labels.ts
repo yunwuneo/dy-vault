@@ -1,7 +1,7 @@
 import type {
   AccountStatus, ArchiveStatus, AssetRole, AssetStatus, Availability, DashboardJobItem, DownloadStatus, EventCategory,
   EventLevel, ImportBatchStatus, ImportCommitStatus, ImportFormat, ImportMatchStatus, ImportMode,
-  JobScope, JobStatus, JobView, Sort, Source, WorkType,
+  JobScope, JobStatus, JobView, Sort, Source, StorageCleanupStatus, StorageHealth, StorageMigrationStatus, WorkType,
 } from '../api/types'
 import { formatNumber } from './format'
 
@@ -104,6 +104,78 @@ export function formatCodecLabel(codec?: string | null, isH265 = false, compact 
 
 export const codecLabels = { h264: 'H.264', hevc: 'HEVC (H.265)', other: '其他视频编码' }
 
+export const storageHealthLabels: Record<StorageHealth, string> = {
+  online: '正常', read_only: '媒体库为只读', offline: '不可访问',
+}
+
+export const storageHealthCodeLabels: Record<string, string> = {
+  STORAGE_OFFLINE: '媒体库不可访问，请检查硬盘连接与挂载。',
+  STORAGE_READ_ONLY: '请检查挂载选项和目录写入权限。',
+  STORAGE_VOLUME_DETACHED: '媒体库挂载已断开或卷已更换，请重新连接原存储卷。',
+  STORAGE_IDENTITY_MISMATCH: '目录的媒体库标识不匹配，请确认连接的是正确的存储卷。',
+  STORAGE_CROSS_DEVICE_LAYOUT: '媒体库的归档目录与临时目录必须位于同一文件系统。',
+  STORAGE_RECOVERED: '媒体库存储已恢复。',
+}
+
+export const migrationStatusLabels: Record<StorageMigrationStatus, string> = {
+  running: '迁移中', switching: '正在切换路径', succeeded: '已完成',
+  failed: '失败', canceled: '已取消', interrupted: '已中断',
+}
+
+export const migrationStageLabels: Record<string, string> = {
+  preparing: '预检', scanning: '盘点文件', copying: '复制与校验', switching: '切换路径', cleaning: '清理旧文件',
+}
+
+export const cleanupStatusLabels: Record<StorageCleanupStatus, string> = {
+  not_requested: '无需清理', pending: '待清理', running: '清理中',
+  succeeded: '已清理', partial: '部分清理', failed: '清理失败', interrupted: '清理中断',
+}
+
+export const storageFailureCodeLabels: Record<string, string> = {
+  ...storageHealthCodeLabels,
+  STORAGE_BUSY: '媒体库有任务正在运行，请等同步、下载或导入结束后重试。',
+  STORAGE_CLEANUP_ACTIVE_SOURCE: '旧目录路径确认有误，或该目录仍是当前媒体库。',
+  STORAGE_CLEANUP_BUSY: '旧目录仍在读取，请稍后重试清理。',
+  STORAGE_CLEANUP_SUPERSEDED: '当前媒体库已变更，无法从这条记录清理旧目录。',
+  STORAGE_CLEANUP_FAILED: '旧目录清理失败，请查看清理结果。',
+  STORAGE_CLEANUP_PARTIAL: '旧目录仅部分清理，请查看保留的文件。',
+  STORAGE_CLEANUP_INTERRUPTED: '旧目录清理已中断。',
+  STORAGE_CLEANUP_SUCCEEDED: '旧目录清理已完成。',
+  STORAGE_CONFIRMATION_REQUIRED: '目标目录已有文件或归档不匹配，请检查结果并确认后重试。',
+  STORAGE_IMPORT_STAGING_ACTIVE: '有上传批次仍在暂存，请先处理这些批次。',
+  STORAGE_MANIFEST_INVALID: '迁移清单缺失或无法通过校验，无法清理旧目录。',
+  STORAGE_MIGRATION_ACTIVE: '当前有存储操作正在进行，请完成后重试。',
+  STORAGE_MIGRATION_CANCELED: '媒体库迁移已取消。',
+  STORAGE_MIGRATION_FAILED: '媒体库迁移失败，请查看迁移记录。',
+  STORAGE_MIGRATION_INTERRUPTED: '媒体库迁移已中断，请查看迁移记录。',
+  STORAGE_MIGRATION_SUCCEEDED: '媒体库路径已切换。',
+  STORAGE_MIGRATION_SWITCHING: '正在切换媒体库路径，此阶段无法取消。',
+  STORAGE_PATH_CONFLICT: '目标路径与当前媒体库或其他受保护的目录重叠。',
+  STORAGE_PATH_INVALID: '存储路径无效，请填写容器内的绝对目录路径。',
+  STORAGE_PATH_NOT_ALLOWED: '路径不在允许的挂载范围内。',
+  STORAGE_PATH_SAME_AS_CURRENT: '该路径已是当前媒体库位置。',
+  STORAGE_PROBE_UNAVAILABLE: '无法检测存储，请检查挂载后重试。',
+  STORAGE_SOURCE_NOT_ONLINE: '源媒体库不可用，请恢复源存储后重试。',
+  STORAGE_SWITCH_FAILED: '媒体库路径切换失败，请检测目标路径后重试。',
+  STORAGE_TARGET_FILE_TOO_LARGE: '有归档文件超过目标文件系统的单文件大小限制。',
+  STORAGE_TARGET_NOT_WRITABLE: '目标目录不可写，请检查挂载与目录权限。',
+  DISK_SPACE_LOW: '磁盘可用空间低于预留阈值，请检查存储设置。',
+  FAT32_FILE_SIZE_LIMIT: 'FAT32 限制单文件大小，请检查归档文件大小。',
+  NETWORK_FILESYSTEM: '网络文件系统可能影响播放和迁移速度。',
+  COPY_FAILED: '无法复制归档文件。',
+  SOURCE_FILE_CHANGED: '读取时源文件发生了变化。',
+  SOURCE_FILE_MISSING: '缺少预期的源文件。',
+  SOURCE_CHECKSUM_MISMATCH: '源文件校验失败。',
+  TARGET_FILE_CONFLICT: '目标目录已有同名但内容不同的文件。',
+  READBACK_CHECKSUM_MISMATCH: '目标文件回读校验失败。',
+  UNSAFE_SOURCE_ENTRY: '源媒体库中存在无法安全读取的路径。',
+  SOURCE_CLEANUP_NOT_AVAILABLE: '此迁移记录没有可清理的旧目录。',
+  CLEANUP_FAILED: '无法清理旧目录中的该文件。',
+  CLEANUP_FILE_CHANGED: '新目录中的文件缺失或内容不同，已保留源文件。',
+  STARTUP_RECOVERY: '服务重启时发现未完成的存储操作。',
+  USER_CANCELED: '迁移已取消。',
+}
+
 const errorLabels: Record<string, string> = {
   CREATOR_UNASSIGNED: '请为此作品指定博主。',
   AMBIGUOUS_CREATOR_NICKNAME: '识别出多个同名博主，请指定归属。',
@@ -141,7 +213,7 @@ const errorLabels: Record<string, string> = {
   CONFLICT_ACCOUNT_DUPLICATE: '该账号已存在，请刷新账号设置或核对 sec_uid。',
   CONFLICT_JOB_RUNNING: '已有列表同步排队或运行，请等待该任务结束。',
   UPSTREAM_RATE_LIMITED: '抖音接口当前限制请求频率，请稍后重试。',
-  DISK_SPACE_LOW: '磁盘可用空间低于预留阈值，请检查存储设置。',
+  ...storageFailureCodeLabels,
   STARTUP_RECOVERY: '上次服务退出时任务尚未完成，重启后已标记为失败。',
   DIRECTORY_IMPORT_DISABLED: '服务器导入目录未启用，请检查只读挂载或改用上传。',
   DIRECTORY_UNAVAILABLE: '无法读取该目录，请检查挂载、权限和相对路径。',

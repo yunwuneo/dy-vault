@@ -16,7 +16,7 @@ from uuid import uuid4
 from app.storage.layout import LibraryLayout
 
 _PREFIX = re.compile(r"[A-Za-z0-9_-]{1,96}")
-_LINK_UNSUPPORTED = {errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM, errno.EINVAL}
+_LINK_UNSUPPORTED = frozenset({errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM, errno.EINVAL, errno.EACCES})
 T = TypeVar("T")
 
 
@@ -65,12 +65,15 @@ def staged_file(
         part.unlink(missing_ok=True)
 
 
-def _fsync_directory(directory: Path) -> None:
-    with suppress(OSError):
-        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
+def fsync_directory_best_effort(target: int | Path) -> None:
+    fd = target if isinstance(target, int) else os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        if exc.errno not in {errno.EINVAL, errno.EOPNOTSUPP, errno.ENOSYS}:
+            raise
+    finally:
+        if not isinstance(target, int):
             os.close(fd)
 
 
@@ -112,7 +115,7 @@ def publish_staged_file(
                 except OSError as cleanup_error:
                     exc.add_note(f"Could not remove the incomplete archive file ({cleanup_error})")
                 raise
-    _fsync_directory(destination.parent)
+    fsync_directory_best_effort(destination.parent)
     return True
 
 
@@ -185,14 +188,22 @@ def inspect_staged_file(part: Path) -> AtomicWriteResult:
     return AtomicWriteResult(digest, size)
 
 
-def cleanup_orphan_part_files(tmp_dir: Path, active_filenames: set[str] | None = None) -> int:
+def cleanup_orphan_part_files(
+    tmp_dir: Path, active_prefixes: set[str] | None = None, *, prefix: str | None = None,
+) -> int:
     if tmp_dir.is_symlink() or not tmp_dir.is_dir():
         return 0
-    active = active_filenames or set()
+    active = active_prefixes or set()
+    prefixes = tuple(name if name.endswith("_") else f"{name}_" for name in active)
     removed = 0
     with os.scandir(tmp_dir) as entries:
         for entry in entries:
-            if not entry.name.endswith(".part") or entry.name in active:
+            if (
+                not entry.name.endswith(".part")
+                or prefix is not None and not entry.name.startswith(prefix)
+                or entry.name in active
+                or entry.name.startswith(prefixes)
+            ):
                 continue
             if entry.is_file(follow_symlinks=False):
                 try:

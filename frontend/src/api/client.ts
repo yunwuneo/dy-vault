@@ -4,6 +4,8 @@ import type {
   CreatorMergeResult, CreatorPatch, CreatorQuery, CreatorSyncMode, CreatorView, FollowingView, ResolveCreatorInput, ResolveCreatorView,
   DashboardResponse, DownloadQuery, DownloadView, EventQuery, EventView, Health, IngestView, IssuedKey, JobInput, JobQuery, JobView,
   Json, Page, PageParams, RawVariant, RuntimeSettings, Stats, WorkDetail, WorksPage, WorksQuery,
+  StorageCleanupInput, StorageMigrationDetailView, StorageMigrationInput, StorageMigrationListResponse, StorageMountsResponse,
+  StorageProbeView, StorageResetInput, StorageStatusView, StorageSwitchInput, StorageSwitchResponse,
 } from './types'
 
 const base = '/api/v1'
@@ -120,6 +122,21 @@ export const api = {
   accountAction: (id: number, action: 'check-session' | 'pause' | 'resume' | 'archive' | 'unarchive') => request<AccountView>(`/accounts/${id}/${action}`, undefined, 'POST'),
   settings: (signal?: AbortSignal) => request<RuntimeSettings>('/settings', signal),
   patchSettings: (data: Partial<RuntimeSettings>) => request<RuntimeSettings>('/settings', undefined, 'PATCH', data),
+  storageStatus: (signal?: AbortSignal) => request<StorageStatusView>('/storage', signal),
+  reloadStorage: (signal?: AbortSignal) => request<StorageStatusView>('/storage/reload', signal, 'POST'),
+  storageMounts: (signal?: AbortSignal) => request<StorageMountsResponse>('/storage/mounts', signal),
+  probeStorage: (targetPath: string, signal?: AbortSignal) => request<StorageProbeView>('/storage/probe', signal, 'POST', { path: targetPath }),
+  startStorageMigration: (input: StorageMigrationInput) => request<StorageMigrationDetailView>('/storage/migrations', undefined, 'POST', input),
+  switchStorage: (input: StorageSwitchInput) => request<StorageSwitchResponse>('/storage/switch', undefined, 'POST', input),
+  resetStorageToDefault: (input: StorageResetInput) => request<StorageSwitchResponse>('/storage/reset-to-default', undefined, 'POST', input),
+  storageMigrations: (page = 1, pageSize = 50, signal?: AbortSignal) =>
+    request<StorageMigrationListResponse>(path('/storage/migrations', { page, page_size: pageSize }), signal),
+  storageMigration: (id: number, signal?: AbortSignal) => request<StorageMigrationDetailView>(`/storage/migrations/${id}`, signal),
+  cancelStorageMigration: (id: number) => request<StorageMigrationDetailView>(`/storage/migrations/${id}/cancel`, undefined, 'POST'),
+  cleanupStorageSource: (id: number, confirmSourcePath: string) =>
+    request<StorageMigrationDetailView>(`/storage/migrations/${id}/cleanup-source`, undefined, 'POST', {
+      confirm_source_path: confirmSourcePath,
+    } satisfies StorageCleanupInput),
   works: (params: WorksQuery, signal?: AbortSignal) => request<WorksPage>(path('/works', params), signal),
   work: (id: number, signal?: AbortSignal) => request<WorkDetail>(`/works/${id}`, signal),
   raw: (id: number, variant: RawVariant, signal?: AbortSignal) => request<string>(path(`/works/${id}/raw`, { variant }), signal, 'GET', undefined, true),

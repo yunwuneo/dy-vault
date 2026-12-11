@@ -50,6 +50,11 @@ def _response(error: AppError, headers: dict[str, str] | None = None) -> JSONRes
     )
 
 
+def is_storage_request(request: Request) -> bool:
+    path = request.url.path.removeprefix(request.scope.get("root_path", "").rstrip("/"))
+    return path == "/api/v1/storage" or path.startswith("/api/v1/storage/")
+
+
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def app_error(_request: Request, error: AppError) -> JSONResponse:
@@ -82,4 +87,5 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(Exception)
     async def unknown_error(_request: Request, error: Exception) -> JSONResponse:
         logger.error("Unhandled application error (%s)", type(error).__name__)
-        return _response(AppError(500, "INTERNAL_ERROR", "Internal server error"))
+        headers = {"Cache-Control": "no-store"} if is_storage_request(_request) else None
+        return _response(AppError(500, "INTERNAL_ERROR", "Internal server error"), headers)

@@ -10,14 +10,14 @@ import { WorkDetailPage } from './components/works/WorkDetail'
 import { useResource } from './hooks/useResource'
 import { CreatorsPage } from './pages/CreatorsPage'
 import { CollectionsPage } from './pages/CollectionsPage'
-import { ImportPage } from './pages/ImportPage'
-import { JobsPage } from './pages/JobsPage'
 import { LibraryPage } from './pages/LibraryPage'
 import { LoginPage } from './pages/LoginPage'
 import { safeRedirect } from './utils/safety'
 
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(({ SettingsPage }) => ({ default: SettingsPage })))
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then(({ DashboardPage }) => ({ default: DashboardPage })))
+const ImportPage = lazy(() => import('./pages/ImportPage').then(({ ImportPage }) => ({ default: ImportPage })))
+const JobsPage = lazy(() => import('./pages/JobsPage').then(({ JobsPage }) => ({ default: JobsPage })))
 
 function VaultRoutes() {
   const location = useLocation()
@@ -63,8 +63,12 @@ function VaultRoutes() {
       <Route path="creators" element={<CreatorsPage />} />
       <Route path="creators/:creatorId" element={<LibraryPage />} />
       <Route path="works/:workId" element={<WorkDetailPage />} />
-      <Route path="import" element={<ImportPage />} />
-      <Route path="jobs" element={<JobsPage />} />
+      <Route path="import" element={<Suspense fallback={<p className="page muted" role="status">正在加载本地导入…</p>}>
+        <ImportPage />
+      </Suspense>} />
+      <Route path="jobs" element={<Suspense fallback={<p className="page muted" role="status">正在加载任务…</p>}>
+        <JobsPage />
+      </Suspense>} />
       <Route path="settings" element={<Suspense fallback={<p className="page muted" role="status">正在加载设置…</p>}>
         <SettingsPage />
       </Suspense>} />

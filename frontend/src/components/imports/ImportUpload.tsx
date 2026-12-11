@@ -19,7 +19,7 @@ export function ImportUpload({ config, target, onBatch, onStagedError, onSingle 
   config: ImportConfig; target: ImportCreatorOptions; onBatch: (batch: ImportBatchView) => void;
   onStagedError: (error: unknown) => void; onSingle: () => void
 }) {
-  const { notify, setImportUploading } = useVault()
+  const { notify, setImportUploading, writePause } = useVault()
   const [files, setFiles] = useState<UploadFile[]>([])
   const [ignored, setIgnored] = useState(0)
   const [duplicates, setDuplicates] = useState(0)
@@ -45,8 +45,8 @@ export function ImportUpload({ config, target, onBatch, onStagedError, onSingle 
   const disabled = upload.pending || read.pending
   const targetIssue = importTargetIssue(target)
   const issueId = useId()
-  const cannotUpload = Boolean(targetIssue) || disabled || !candidates.length || oversized > 0 || invalidPaths > 0 || exceedsBatch
-  const submitIssue = targetIssue ?? (!files.length ? '请先选择要上传的文件。'
+  const cannotUpload = !!writePause || Boolean(targetIssue) || disabled || !candidates.length || oversized > 0 || invalidPaths > 0 || exceedsBatch
+  const submitIssue = writePause?.message ?? targetIssue ?? (!files.length ? '请先选择要上传的文件。'
     : !candidates.length && !oversized && !invalidPaths ? '所选文件中没有可上传的文件。' : undefined)
 
   useEffect(() => () => {

@@ -67,7 +67,8 @@ function IngestResult({ result, accountId, onClose, again }: { result: IngestVie
             </div>
           </Disclosure>}
         {recoveryLink && <Link className="button small" to={recoveryLink} onClick={onClose}>处理账号状态</Link>}
-        {current.error_code === 'DISK_SPACE_LOW' && <Link className="button small" to="/settings#download-settings" onClick={onClose}>查看存储设置</Link>}
+        {(current.error_code === 'DISK_SPACE_LOW' || current.error_code?.startsWith('STORAGE_')) &&
+          <Link className="button small" to="/settings#storage" onClick={onClose}>查看存储设置</Link>}
       </div>}
       {terminal && current.status === 'succeeded' && work.data && <p className="muted">
         {work.data.archive_status === 'metadata_only' ? '任务完成，已保存元数据存根。' : '任务完成，可查看作品与已保存的资产。'}
@@ -84,7 +85,7 @@ function IngestResult({ result, accountId, onClose, again }: { result: IngestVie
 }
 
 export function IngestModal({ onClose, initialText = '' }: { onClose: () => void; initialText?: string }) {
-  const { activeAccounts, selectedAccountId, selectedAccount, accounts, listJobForAccount, updateJob, showAccountContext } = useVault()
+  const { activeAccounts, selectedAccountId, selectedAccount, accounts, listJobForAccount, updateJob, showAccountContext, writePause } = useVault()
   const [chosenId, setChosenId] = useState<number>()
   const preferredId = chosenId ?? selectedAccountId
   const account = activeAccounts.find(({ id }) => id === chosenId) ?? pickActiveAccount(activeAccounts, selectedAccountId)
@@ -98,14 +99,15 @@ export function IngestModal({ onClose, initialText = '' }: { onClose: () => void
   const action = useAction()
   const blocked = !account
   const errorCode = action.error instanceof ApiError ? action.error.code : undefined
-  const errorAction = errorCode === 'DISK_SPACE_LOW' ? '/settings#download-settings'
+  const storageError = errorCode === 'DISK_SPACE_LOW' || errorCode?.startsWith('STORAGE_')
+  const errorAction = storageError ? '/settings#storage'
     : errorCode?.startsWith('ACCOUNT_') ? submittedAccountId === undefined ? settings
       : accountSettingsErrors.has(errorCode) ? accountSettingsLink(submittedAccountId) : accountCookieLink(submittedAccountId) : undefined
   const selectedSettings = selectedAccount
     ? (selectedAccount.is_archived || selectedAccount.auth_status === 'verification_required' || selectedAccount.auth_status === 'paused_manual'
       ? accountSettingsLink(selectedAccount.id) : accountCookieLink(selectedAccount.id)) : '/settings#account'
   const submit = () => action.run(async () => {
-    if (!account || blocked || !value.trim()) return
+    if (!account || writePause || !value.trim()) return
     setSubmittedAccountId(account.id)
     try {
       const view = await api.ingest(account.id, value.trim())
@@ -134,6 +136,9 @@ export function IngestModal({ onClose, initialText = '' }: { onClose: () => void
         onKeyDown={(event) => {
           if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); form.current?.requestSubmit() }
         }}>
+        {writePause && <p className={`notice tone-${writePause.tone}`} role="status">
+          {writePause.message}单链归档。
+        </p>}
         {blocked ? <><div className="notice tone-warn">
           <span>{accounts.loading ? '正在读取账号状态…' : selectedAccount?.is_archived ? '账号已归档 · 只读'
             : selectedAccount ? `账号状态 · ${accountLabels[selectedAccount.auth_status]}` : '请先配置抖音账号并导入 Cookie。'}</span>
@@ -156,10 +161,11 @@ export function IngestModal({ onClose, initialText = '' }: { onClose: () => void
         {/https?:\/\/(?:[\w.-]+\.)?(?:douyin|iesdouyin)\.com(?=[:/\s]|$)/i.test(value)
           && <div className="row tone-text-ok"><Link2 size={15} />已检测到候选链接，提交后由服务端验证。</div>}
         <ErrorNotice error={action.error}>{errorAction && <Link className="button small" to={errorAction} onClick={onClose}>
-          {errorCode === 'DISK_SPACE_LOW' ? '查看存储设置' : '处理账号状态'}
+          {storageError ? '查看存储设置' : '处理账号状态'}
         </Link>}</ErrorNotice>
         <div className="actions wrap"><small className="muted shortcut-hint">Ctrl / ⌘ + Enter 提交</small>
-          <button className="button primary" type="submit" disabled={blocked || action.pending || !value.trim()}>
+          <button className="button primary" type="submit" disabled={blocked || !!writePause || action.pending || !value.trim()}
+            title={writePause?.message}>
             <Plus size={16} />{action.pending ? '正在安全展开链接…' : '开始归档'}</button></div>
         {!blocked && <Link className="text-button fit" to="/import" onClick={onClose}>批量导入本地文件 →</Link>}
       </form>}

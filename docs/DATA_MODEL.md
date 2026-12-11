@@ -264,6 +264,7 @@ CREATE VIRTUAL TABLE works_fts USING fts5(
 - **`app_settings`**：全局运行时配置键值表（覆盖默认值，不含密钥/Cookie）。
   - 字段：`key PRIMARY KEY`, `value_json NOT NULL`, `updated_at NOT NULL`。
   - 典型键：`request_delay_min_sec`（`2.5`）、`request_delay_max_sec`（`5.5`）、`download_concurrency`（`2`）、`incremental_stop_threshold`（`20`）、`backfill_max_pages_per_run`（`30`，**仅用于 `incremental` 模式**）、`deep_max_pages_safety_limit`（`2000`）、`max_video_size_mb`（`2048`）、`max_other_asset_size_mb`（`100`）、`min_free_disk_mb`（`1024`）、`download_video_audio_track`（`false`，图文 BGM 始终强制下载）、`download_author_avatar`（`true`）、`jitter_minutes`（`15`）。
+  - 内部键 `_storage_config` 的 `value_json` 记录 `schema_version: 1`、`library_dir`（容器内绝对路径）、`vault_id`（与媒体库标记匹配的 UUID v4）和 `configured_at`（UTC 时间）。切换到自定义路径时和迁移终态在同一事务提交。恢复默认路径时删除该键，从部署配置读取 `DY_VAULT_LIBRARY_DIR`。此内部键通过存储接口管理。
 - **`auth_sessions`**（`password` 模式 Web 持久化会话表）：
   - 字段：`id INTEGER PRIMARY KEY AUTOINCREMENT`, `token_hash_sha256 TEXT NOT NULL UNIQUE`, `password_fingerprint TEXT NOT NULL`（当前管理员口令哈希的 SHA-256 前 16 字符，改密后旧会话立即失效）, `created_at TEXT NOT NULL`, `expires_at TEXT NOT NULL`（默认 `created_at + 14 天`）, `last_seen_at TEXT NOT NULL`, `revoked_at TEXT`（登出即写入）。支持惰性及定时清理过期行。
 - **`api_keys`**（为 `password` 模式及远期客户端准备）：
@@ -271,6 +272,41 @@ CREATE VIRTUAL TABLE works_fts USING fts5(
 - **`change_log`**（为 v0.3 多端增量同步游标预留）：
   - 字段：`seq INTEGER PRIMARY KEY AUTOINCREMENT`, `entity_type`（`work` / `work_relation` / `collection` / `collection_item`）, `entity_id INTEGER NOT NULL`, `op`（`upsert` / `state_changed` / `deleted`，其中 `deleted` 预留给 v0.2 回收站清理）, `changed_at TEXT NOT NULL`。
   - 索引：`idx_change_log_entity ON change_log(entity_type, entity_id)`。当任意 `media_assets` 状态跃迁为 `ready` / `failed` / `unavailable` 时，在同一串行写事务内追加 `change_log('work', work_id, 'upsert')`。依托 `BEGIN IMMEDIATE` + 进程写锁，`seq` 与提交顺序严格一致。
+
+### 2.10 `storage_migrations` — 媒体库迁移、切换与源目录清理记录
+
+由 Alembic `0005` 创建。记录独立于账号和作品，无外键。路径为容器内位置，归档的文件路径仍基于媒体库相对路径解析。
+
+| 字段 | 类型与默认值 | 说明 |
+|---|---|---|
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | 迁移编号 |
+| `mode` | `TEXT NOT NULL` | `migrate` / `switch_only` |
+| `status` | `TEXT NOT NULL` | `running` / `switching` / `succeeded` / `failed` / `canceled` / `interrupted` |
+| `source_path`、`target_path` | `TEXT NOT NULL` | 分别为原媒体库与目标目录，两字段均非空且互不相同 |
+| `source_policy`、`conflict_policy` | `TEXT NOT NULL`，默认分别为 `keep_source`、`abort` | 可选 `delete_source`、`skip` |
+| `verify_readback`、`allow_missing_source_files` | `INTEGER NOT NULL`，默认分别为 `1`、`0` | 复制后读回校验和允许源文件缺失标记，值为 `0` 或 `1` |
+| `same_filesystem` | `INTEGER`，可空 | 源与目标是否同文件系统，值为 `0`、`1` 或 `NULL` |
+| `target_vault_id`、`current_stage` | `TEXT`，可空 | 目标卷标识和当前阶段 |
+| `works_total`、`works_processed`、`works_copied`、`works_skipped`、`works_failed`、`orphan_works_count` | `INTEGER NOT NULL DEFAULT 0` | 作品计数及孤立作品目录数 |
+| `files_total`、`files_copied`、`files_skipped`、`files_failed` | `INTEGER NOT NULL DEFAULT 0` | 文件计数 |
+| `bytes_total`、`bytes_copied`、`bytes_skipped`、`bytes_verified` | `INTEGER NOT NULL DEFAULT 0` | 字节计数 |
+| `cleanup_files_deleted`、`cleanup_files_skipped`、`cleanup_files_failed`、`cleanup_bytes_freed` | `INTEGER NOT NULL DEFAULT 0` | 已删除、已跳过、失败文件及释放字节计数 |
+| `failures_json`、`cleanup_failures_json` | `TEXT NOT NULL DEFAULT '[]'` | 失败明细 JSON 数组，每条有 `code`、`rel`、`message` |
+| `failures_truncated` | `INTEGER NOT NULL DEFAULT 0` | 迁移明细是否截断，值为 `0` 或 `1` |
+| `manifest_rel_name`、`manifest_sha256` | `TEXT`，可空 | 清理校验清单的相对文件名和 SHA-256。文件位于数据卷 `storage_migrations/` 目录，文件名受 `LIKE 'mig_%.jsonl'` 约束 |
+| `cleanup_status` | `TEXT NOT NULL DEFAULT 'not_requested'` | `not_requested` / `pending` / `running` / `succeeded` / `partial` / `failed` / `interrupted` |
+| `error_code`、`error_message`、`cleanup_error_message` | `TEXT`，可空 | 迁移与清理错误信息 |
+| `started_at`、`created_at`、`updated_at` | `TEXT NOT NULL` | 开始、创建和更新时间 |
+| `switched_at`、`finished_at`、`cleanup_started_at`、`cleanup_finished_at` | `TEXT`，可空 | 切换、结束和清理时间 |
+
+所有计数均须非负。仅 `status='succeeded'` 时 `switched_at` 必填，此时迁移记录才允许设置清理状态。`switch_only` 固定使用 `keep_source` 与 `not_requested`。
+
+| 索引 | 定义 |
+|---|---|
+| `uq_storage_migrations_active` | `UNIQUE ((1)) WHERE status IN ('running', 'switching')` |
+| `uq_storage_migrations_active_cleanup` | `UNIQUE ((1)) WHERE cleanup_status = 'running'` |
+| `idx_storage_migrations_created` | `(id DESC)` |
+| `idx_storage_migrations_status` | `(status, id DESC)` |
 
 ---
 

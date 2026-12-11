@@ -383,6 +383,7 @@ async def test_uvicorn_shutdown_finishes_active_sse(tmp_path):
 async def test_account_archival_and_account_scoped_views(tmp_path):
     from app.db.models import utc_now
 
+    (tmp_path / "library").mkdir(exist_ok=True)
     app = create_app(Settings(
         data_dir=tmp_path / "data", library_dir=tmp_path / "library", scheduler_enabled=False,
     ))
