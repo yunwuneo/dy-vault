@@ -2,10 +2,10 @@ import DyVaultCore
 import SwiftUI
 
 enum VaultDestination: Hashable, Identifiable {
-    case dashboard, library, unavailable, collections, imports, jobs, settings
-    case collection(RecordID)
+    case dashboard, library, unavailable, collections, creators, imports, jobs, settings
+    case collection(RecordID), creator(RecordID)
 
-    static let primary: [Self] = [.dashboard, .library, .unavailable, .collections, .imports, .jobs, .settings]
+    static let primary: [Self] = [.dashboard, .library, .unavailable, .collections, .creators, .imports, .jobs, .settings]
     var id: Self { self }
 
     var title: String {
@@ -14,6 +14,7 @@ enum VaultDestination: Hashable, Identifiable {
         case .library: "作品库"
         case .unavailable: "已失效"
         case .collections, .collection: "收藏夹"
+        case .creators, .creator: "博主"
         case .imports: "本地导入"
         case .jobs: "同步任务"
         case .settings: "设置"
@@ -26,6 +27,7 @@ enum VaultDestination: Hashable, Identifiable {
         case .library: "play.square.stack"
         case .unavailable: "shield.checkered"
         case .collections, .collection: "folder"
+        case .creators, .creator: "person.crop.rectangle.stack"
         case .imports: "square.and.arrow.down"
         case .jobs: "arrow.trianglehead.2.clockwise"
         case .settings: "gearshape"
@@ -34,23 +36,40 @@ enum VaultDestination: Hashable, Identifiable {
 
     var inheritsAccountScope: Bool {
         switch self {
-        case .settings, .imports, .collection: false
+        case .settings, .imports, .collection, .creator: false
         default: true
         }
     }
 }
 
 enum VaultSheet: String, Identifiable {
-    case ingest, servers, events, accounts, workDetail, immersive
+    case ingest, addCreator, servers, events, accounts, workDetail, immersive
     var id: Self { self }
 }
 
 enum JobRoute: Equatable {
+    case triggerCreator(accountID: RecordID, creatorID: RecordID)
     case overview, activeDownloads, attentionDownloads, history(RecordID), events
 }
 
+enum StorageSettingsAnchor: Hashable, Sendable { case overview, migration }
+
+struct ImportPreset: Equatable {
+    var targetMode: ImportTargetMode = .creator
+    var strategy: ImportCreatorStrategy = .singleCreator
+    let accountID: RecordID
+    let creatorID: RecordID
+    var creatorName: String?
+}
+
+struct CreatorBindRequest: Equatable {
+    let id: RecordID
+    let text: String?
+}
+
 enum SettingsRoute: Hashable, Identifiable {
-    case account(RecordID), credentials(RecordID), newAccount, storage, section(SettingsSection)
+    case account(RecordID), credentials(RecordID), newAccount, section(SettingsSection)
+    case storage(StorageSettingsAnchor = .overview)
     var id: Self { self }
 }
 
@@ -65,8 +84,13 @@ final class VaultRouter {
     private(set) var destination: VaultDestination = .dashboard
     private(set) var libraryFilter = WorksFilter()
     var libraryAuthorName: String?
+    var libraryCreatorName: String?
+    var creatorBindRequest: CreatorBindRequest?
+    var importPreset: ImportPreset?
+    var ingestPrefill: String?
     private(set) var jobRoute: JobRoute = .overview
     private(set) var jobRequest = 0
+    private(set) var settingsRequest = 0
     var settingsRoute: SettingsRoute?
     var passwordLoginRequested = false
     var sheet: VaultSheet?
@@ -95,6 +119,9 @@ final class VaultRouter {
             self.searchText = ""
             self.libraryFilter = destination.defaultWorksFilter
             self.libraryAuthorName = nil
+            self.libraryCreatorName = nil
+            self.creatorBindRequest = nil
+            self.settingsRoute = nil
             self.feedReturn = nil
             self.jobRoute = .overview
         }
@@ -119,6 +146,38 @@ final class VaultRouter {
         navigate(.collection(id))
     }
 
+    func openCreator(_ id: RecordID, openBind: Bool = false, initialBindText: String? = nil) {
+        allowLeavingImport {
+            self.navigate(.creator(id))
+            if openBind { self.creatorBindRequest = .init(id: id, text: initialBindText) }
+        }
+    }
+
+    func replaceWithCreator(_ targetID: RecordID) {
+        creatorBindRequest = nil
+        navigate(.creator(targetID))
+    }
+
+    func openIngest(prefill: String? = nil) {
+        ingestPrefill = prefill
+        sheet = .ingest
+    }
+
+    func openImport(preset: ImportPreset) {
+        allowLeavingImport {
+            self.importPreset = preset
+            self.navigate(.imports)
+        }
+    }
+
+    func clearCreatorFilterForAccountChange() {
+        if case .creator = destination { return }
+        guard libraryFilter.creatorID != nil else { return }
+        libraryFilter.creatorID = nil
+        libraryCreatorName = nil
+        notify("已清除与当前账号不匹配的博主筛选", tone: .warn)
+    }
+
     func openLibrary(search: String? = nil, source: WorkSourceFilter = .all, archive: ArchiveStatus? = nil,
                      availability: AvailabilityFilter = .all, type: WorkType? = nil,
                      author: String? = nil, authorName: String? = nil, topic: String? = nil, collection: RecordID? = nil) {
@@ -135,6 +194,7 @@ final class VaultRouter {
             filter.collectionID = collection
             self.libraryFilter = filter
             self.libraryAuthorName = author == nil ? nil : authorName
+            self.libraryCreatorName = nil
             self.searchText = filter.q ?? ""
             self.feedReturn = nil
             self.destination = destination
@@ -145,7 +205,7 @@ final class VaultRouter {
         let value = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let query = value.isEmpty ? nil : value
         switch destination {
-        case .library, .unavailable, .collection: libraryFilter.q = query
+        case .library, .unavailable, .collection, .creator: libraryFilter.q = query
         default: if let query { openLibrary(search: query) }
         }
     }
@@ -163,6 +223,7 @@ final class VaultRouter {
             filter.availability = .unavailable
         }
         libraryFilter = filter
+        if filter.creatorID == nil { libraryCreatorName = nil }
         if filter.authorSecUID == nil { libraryAuthorName = nil }
         searchText = filter.q ?? ""
         feedReturn = nil
@@ -171,7 +232,10 @@ final class VaultRouter {
     func focusSearch() {
         guard sheet == nil else { return }
         if destination != .library && destination != .unavailable {
-            if case .collection = destination {} else { navigate(.library) }
+            switch destination {
+            case .collection, .creator: break
+            default: navigate(.library)
+            }
         }
         searchRequest += 1
     }
@@ -179,6 +243,7 @@ final class VaultRouter {
     func openJobs(_ route: JobRoute) {
         allowLeavingImport {
             self.destination = .jobs
+            self.settingsRoute = nil
             self.jobRoute = route
             self.jobRequest += 1
         }
@@ -201,6 +266,7 @@ final class VaultRouter {
             self.sheet = nil
             self.destination = .settings
             self.settingsRoute = route
+            self.settingsRequest += 1
         }
     }
 
@@ -237,6 +303,10 @@ final class VaultRouter {
         destination = .dashboard
         libraryFilter = .init()
         libraryAuthorName = nil
+        libraryCreatorName = nil
+        creatorBindRequest = nil
+        importPreset = nil
+        ingestPrefill = nil
         jobRoute = .overview
         settingsRoute = nil
         passwordLoginRequested = false

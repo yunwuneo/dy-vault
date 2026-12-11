@@ -3,9 +3,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct RawJsonViewer: View {
-    let session: VaultSession
+    let workspace: VaultWorkspace
+    private var session: VaultSession { workspace.session }
     let work: WorkSummary
     @Binding var variant: RawVariant
+    var onNavigate: () -> Void = {}
+    @State private var storageFailure = false
     @State private var payloads: [RawVariant: RawJsonPayload] = [:]
     @State private var issue: String?
     @State private var revision = 0
@@ -22,29 +25,41 @@ struct RawJsonViewer: View {
                     .id(variant)
             } else if !available(variant) {
                 Label("当前作品没有\(variant.title) JSON", systemImage: "doc.text").foregroundStyle(.secondary)
+            } else if workspace.storageOffline || storageFailure {
+                VaultNotice(status: .init("媒体库离线，暂时无法读取原始 JSON", .warn, "externaldrive.badge.xmark")) {
+                    Button("排查存储") {
+                        onNavigate()
+                        workspace.router.openSettings(.storage(.overview))
+                    }
+                    Button("重新加载") { revision += 1 }
+                }
             } else if let issue {
                 VaultNotice(status: .init(issue, .danger, "exclamationmark.circle")) { Button("重新加载") { revision += 1 } }
             } else {
                 ProgressView("正在读取原始 JSON…")
             }
         }
-        .task(id: Load(variant: variant, revision: revision, epoch: session.authEpoch)) {
+        .task(id: Load(variant: variant, revision: revision, epoch: session.authEpoch, offline: workspace.storageOffline)) {
             let requested = variant
             issue = nil
-            guard payloads[requested] == nil, available(requested) else { return }
+            storageFailure = false
+            guard payloads[requested] == nil, available(requested), !workspace.storageOffline else { return }
             do {
                 let data = try await session.api.rawWork(work.id, variant: requested)
                 let result = await Task.detached(priority: .utility) { RawJsonPayload(data) }.value
                 try Task.checkCancellation()
                 payloads[requested] = result
             } catch {
-                if !Task.isCancelled { issue = vaultErrorMessage(error) }
+                if !Task.isCancelled {
+                    storageFailure = (error as? DyVaultError)?.isStorageOffline == true
+                    if !storageFailure { issue = vaultErrorMessage(error) }
+                }
             }
         }
         .onChange(of: session.authEpoch) { payloads = [:] }
     }
 
-    private struct Load: Equatable { let variant: RawVariant; let revision: Int; let epoch: UInt64 }
+    private struct Load: Equatable { let variant: RawVariant; let revision: Int; let epoch: UInt64; let offline: Bool }
 
     private func available(_ item: RawVariant) -> Bool {
         switch item {

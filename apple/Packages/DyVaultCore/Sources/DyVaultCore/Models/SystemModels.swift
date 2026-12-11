@@ -14,6 +14,9 @@ public struct Health: Codable, Equatable, Sendable {
 
 public struct Stats: Codable, Equatable, Sendable {
     public let accountID: RecordID?
+    public let totalCreators: Int64
+    public let storageStatus: StorageHealth
+    public let storageMigrationActive: Bool
     public let pendingRetryDownloads: Int64
     public let totalWorks: Int64
     public let archivedWorks: Int64
@@ -28,7 +31,31 @@ public struct Stats: Codable, Equatable, Sendable {
     public let lastSyncAt: Date?
     public let unacknowledgedEvents: Int64
 
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        accountID = try fields.decodeIfPresent(RecordID.self, forKey: .accountID)
+        totalCreators = try fields.decodeIfPresent(Int64.self, forKey: .totalCreators) ?? 0
+        storageStatus = try fields.decodeIfPresent(StorageHealth.self, forKey: .storageStatus) ?? .online
+        storageMigrationActive = try fields.decodeIfPresent(Bool.self, forKey: .storageMigrationActive) ?? false
+        pendingRetryDownloads = try fields.decode(Int64.self, forKey: .pendingRetryDownloads)
+        totalWorks = try fields.decode(Int64.self, forKey: .totalWorks)
+        archivedWorks = try fields.decode(Int64.self, forKey: .archivedWorks)
+        pendingOrFailedWorks = try fields.decode(Int64.self, forKey: .pendingOrFailedWorks)
+        unavailableWorks = try fields.decode(Int64.self, forKey: .unavailableWorks)
+        byWorkType = try fields.decode([String: Int64].self, forKey: .byWorkType)
+        byArchiveStatus = try fields.decode([String: Int64].self, forKey: .byArchiveStatus)
+        totalCollections = try fields.decode(Int64.self, forKey: .totalCollections)
+        totalSizeBytes = try fields.decode(Int64.self, forKey: .totalSizeBytes)
+        dataFreeBytes = try fields.decode(Int64.self, forKey: .dataFreeBytes)
+        libraryFreeBytes = try fields.decode(Int64.self, forKey: .libraryFreeBytes)
+        lastSyncAt = try fields.decodeIfPresent(Date.self, forKey: .lastSyncAt)
+        unacknowledgedEvents = try fields.decode(Int64.self, forKey: .unacknowledgedEvents)
+    }
+
     private enum CodingKeys: String, CodingKey {
+        case totalCreators = "total_creators"
+        case storageStatus = "storage_status"
+        case storageMigrationActive = "storage_migration_active"
         case accountID = "account_id"
         case pendingRetryDownloads = "pending_retry_downloads"
         case totalWorks = "total_works"
@@ -48,6 +75,7 @@ public struct Stats: Codable, Equatable, Sendable {
 
 public struct DashboardSummary: Codable, Equatable, Sendable {
     public let totalWorks: Int64
+    public let totalCreators: Int64
     public let archivedWorks: Int64
     public let pendingOrFailedWorks: Int64
     public let metadataOnlyWorks: Int64
@@ -57,7 +85,22 @@ public struct DashboardSummary: Codable, Equatable, Sendable {
     public let lastSyncAt: Date?
     public let unacknowledgedEvents: Int64
 
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        totalWorks = try fields.decode(Int64.self, forKey: .totalWorks)
+        totalCreators = try fields.decodeIfPresent(Int64.self, forKey: .totalCreators) ?? 0
+        archivedWorks = try fields.decode(Int64.self, forKey: .archivedWorks)
+        pendingOrFailedWorks = try fields.decode(Int64.self, forKey: .pendingOrFailedWorks)
+        metadataOnlyWorks = try fields.decode(Int64.self, forKey: .metadataOnlyWorks)
+        unavailableWorks = try fields.decode(Int64.self, forKey: .unavailableWorks)
+        unavailableRetainedWorks = try fields.decode(Int64.self, forKey: .unavailableRetainedWorks)
+        totalCollections = try fields.decode(Int64.self, forKey: .totalCollections)
+        lastSyncAt = try fields.decodeIfPresent(Date.self, forKey: .lastSyncAt)
+        unacknowledgedEvents = try fields.decode(Int64.self, forKey: .unacknowledgedEvents)
+    }
+
     private enum CodingKeys: String, CodingKey {
+        case totalCreators = "total_creators"
         case totalWorks = "total_works"
         case archivedWorks = "archived_works"
         case pendingOrFailedWorks = "pending_or_failed_works"
@@ -146,6 +189,8 @@ public struct DashboardDownloads: Codable, Equatable, Sendable {
 
 public struct DashboardStorage: Codable, Equatable, Sendable {
     public let totalSizeBytes: Int64
+    public let storageStatus: StorageHealth
+    public let storageMigrationActive: Bool
     public let byWorkType: [String: Int64]
     public let libraryTotalBytes: Int64?
     public let libraryUsedBytes: Int64?
@@ -155,7 +200,24 @@ public struct DashboardStorage: Codable, Equatable, Sendable {
     public let dataFreeBytes: Int64?
     public let sameFilesystem: Bool?
 
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        totalSizeBytes = try fields.decode(Int64.self, forKey: .totalSizeBytes)
+        storageStatus = try fields.decodeIfPresent(StorageHealth.self, forKey: .storageStatus) ?? .online
+        storageMigrationActive = try fields.decodeIfPresent(Bool.self, forKey: .storageMigrationActive) ?? false
+        byWorkType = try fields.decode([String: Int64].self, forKey: .byWorkType)
+        libraryTotalBytes = try fields.decodeIfPresent(Int64.self, forKey: .libraryTotalBytes)
+        libraryUsedBytes = try fields.decodeIfPresent(Int64.self, forKey: .libraryUsedBytes)
+        libraryFreeBytes = try fields.decodeIfPresent(Int64.self, forKey: .libraryFreeBytes)
+        dataTotalBytes = try fields.decodeIfPresent(Int64.self, forKey: .dataTotalBytes)
+        dataUsedBytes = try fields.decodeIfPresent(Int64.self, forKey: .dataUsedBytes)
+        dataFreeBytes = try fields.decodeIfPresent(Int64.self, forKey: .dataFreeBytes)
+        sameFilesystem = try fields.decodeIfPresent(Bool.self, forKey: .sameFilesystem)
+    }
+
     private enum CodingKeys: String, CodingKey {
+        case storageStatus = "storage_status"
+        case storageMigrationActive = "storage_migration_active"
         case totalSizeBytes = "total_size_bytes"
         case byWorkType = "by_work_type"
         case libraryTotalBytes = "library_total_bytes"
@@ -210,6 +272,7 @@ public struct DashboardTrend: Codable, Equatable, Sendable {
 
 public struct DashboardJobItem: Codable, Equatable, Sendable, Identifiable {
     public let id: RecordID
+    public let targetCreatorNickname: String?
     public let accountID: RecordID
     public let accountLabel: String
     public let accountNickname: String?
@@ -233,6 +296,7 @@ public struct DashboardJobItem: Codable, Equatable, Sendable, Identifiable {
     public let createdAt: Date
 
     private enum CodingKeys: String, CodingKey {
+        case targetCreatorNickname = "target_creator_nickname"
         case id
         case accountID = "account_id"
         case accountLabel = "account_label"

@@ -26,7 +26,7 @@ struct EventsFeedPanel: View {
         Group {
             if standaloneList || presentedAsSheet {
                 List {
-                    if standaloneList && !presentedAsSheet { GlobalBannersView(workspace: workspace) }
+                    if standaloneList && !presentedAsSheet { GlobalBannersView(workspace: workspace).listRow }
                     Section { filters }
                     ForEach(pages.items) { event in
                         eventRow(event)

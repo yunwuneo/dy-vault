@@ -26,6 +26,7 @@ struct MediaStageView: View {
     var immersive = false
     var active = true
     var smartFill = false
+    var storageOffline = false
     @Binding var slideIndex: Int
     @Binding var zoom: CGFloat
     let controls: MediaStageControls
@@ -40,7 +41,9 @@ struct MediaStageView: View {
     var body: some View {
         ZStack {
             (immersive ? VaultColors.immersiveCanvas : VaultColors.mediaStage).ignoresSafeArea()
-            if let summary {
+            if storageOffline || workspace.storageOffline {
+                storageOfflineCard
+            } else if let summary {
                 if let detail {
                     let work = detail.summary
                     if work.workType == .video, let asset = detail.mediaAssets.first(where: { $0.role == .videoPrimary }),
@@ -70,7 +73,9 @@ struct MediaStageView: View {
     @ViewBuilder private func video(_ work: WorkSummary, asset: AssetView) -> some View {
         let compatibility = CodecCompatibility.check(codec: asset.videoCodec, isH265: asset.isH265,
                                                      allowOverride: controls.attempted.contains(asset.id))
-        if !compatibility.canPlay || controls.video?.failure != nil {
+        if controls.video?.failure == .storageOffline {
+            storageOfflineCard
+        } else if !compatibility.canPlay || controls.video?.failure != nil {
             fallbackCover(work)
             fallbackCard(asset: asset, work: work, compatibility: compatibility, failure: controls.video?.failure)
         } else if active, let slot = controls.video {
@@ -106,6 +111,18 @@ struct MediaStageView: View {
         } else {
             StageCover(session: workspace.session, work: work)
         }
+    }
+
+    private var storageOfflineCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("媒体库离线", systemImage: "externaldrive.badge.xmark").font(.headline)
+            Text("作品资料仍可查看。媒体文件将在存储恢复后可用。").font(.callout)
+            Button("排查存储", systemImage: "externaldrive") {
+                workspace.router.closeWorkPresentation()
+                workspace.router.openSettings(.storage(.overview))
+            }.buttonStyle(.bordered)
+        }
+        .padding(14).vaultCard().padding()
     }
 
     private func shouldFill(_ asset: AssetView) -> Bool {

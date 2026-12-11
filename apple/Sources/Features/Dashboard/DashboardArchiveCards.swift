@@ -29,6 +29,10 @@ struct DashboardHeroCard: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
                 VaultLiveProgress(workspace: workspace, reportedDownloads: data.downloads.running)
             }
+            if let pause = workspace.writePause {
+                Label(pause.message, systemImage: "externaldrive.badge.exclamationmark")
+                    .font(.caption).foregroundStyle(VaultColors.warnText)
+            }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: VaultSpacing.sm) { actions }
                 VStack(alignment: .leading, spacing: VaultSpacing.xs) { actions }
@@ -94,9 +98,9 @@ struct DashboardHeroCard: View {
         if data.downloads.manualAttention > 0 {
             retryControl
                 .tint(VaultColors.dangerText)
-                .disabled(workspace.mutationPending)
+                .disabled(workspace.mutationPending || workspace.writePause != nil)
         }
-        Button("单链归档", systemImage: "plus") { router.sheet = .ingest }
+        Button("单链归档", systemImage: "plus") { router.openIngest() }
     }
 
     @ViewBuilder private var retryControl: some View {
@@ -180,8 +184,8 @@ struct DashboardArchiveStatusCard: View {
                 Button("重试") {
                     if let account { workspace.retry(item, account: account) }
                 }
-                .disabled(workspace.mutationPending || account?.canSync != true || item.awemeID.hasPrefix("local_"))
-                .help(account?.canSync == true ? "重试此次归档" : "需要未归档且登录正常的账号")
+                .disabled(workspace.mutationPending || workspace.writePause != nil || account?.canSync != true || item.awemeID.hasPrefix("local_"))
+                .help(workspace.writePause?.message ?? (account?.canSync == true ? "重试此次归档" : "需要未归档且登录正常的账号"))
             }
         }
         .font(.caption).buttonStyle(.bordered).controlSize(.small)

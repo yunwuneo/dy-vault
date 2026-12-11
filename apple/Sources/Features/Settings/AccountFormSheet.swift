@@ -26,7 +26,7 @@ struct AccountFormSheet: View {
             label = account?.label ?? (firstAccount ? "主账号" : "")
             secUID = account?.secUID ?? ""
             syncEnabled = account?.syncEnabled ?? true
-            scopes = Set(account?.syncScopes ?? SyncScope.allCases)
+            scopes = Set(account?.syncScopes ?? SyncScope.defaultScopes)
             poll = String(account?.pollIntervalMinutes ?? 120)
             deep = String(account?.deepSyncIntervalDays ?? 7)
         }
@@ -161,6 +161,6 @@ struct AccountFormSheet: View {
 
 private extension SyncScope {
     var title: String {
-        switch self { case .like: "点赞"; case .bookmark: "默认收藏"; case .collections: "全部收藏夹" }
+        switch self { case .like: "点赞"; case .bookmark: "默认收藏"; case .collections: "全部收藏夹"; case .creators: "全部博主" }
     }
 }

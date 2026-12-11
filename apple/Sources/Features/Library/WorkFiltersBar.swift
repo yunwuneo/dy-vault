@@ -7,8 +7,10 @@ struct WorkFiltersBar: View {
     let availableWidth: CGFloat
     @Binding var filter: WorksFilter
     @Binding var authorName: String?
+    @Binding var creatorName: String?
     let reset: () -> Void
     @State private var showAdvanced = false
+    private var creatorPage: Bool { if case .creator = destination { true } else { false } }
 
     private var unavailable: Bool { destination == .unavailable }
     private var sourceOrderIssue: String? {
@@ -46,7 +48,8 @@ struct WorkFiltersBar: View {
             if !authorized { showAdvanced = false }
         }
         .popover(isPresented: $showAdvanced, arrowEdge: .top) {
-            AdvancedFilterSheet(filter: $filter, authorName: $authorName, session: workspace.session)
+            AdvancedFilterSheet(filter: $filter, authorName: $authorName, creatorName: $creatorName,
+                                workspace: workspace, fixedCreator: creatorPage)
                 .presentationCompactAdaptation(.sheet)
         }
     }
@@ -125,7 +128,8 @@ struct WorkFiltersBar: View {
                 Button {
                     showAdvanced = true
                 } label: {
-                    chromeLabel(filter.advancedFilterCount == 0 ? "筛选" : "筛选 · \(filter.advancedFilterCount)", "slider.horizontal.3")
+                    let count = filter.advancedFilterCount(creatorPage: creatorPage)
+                    chromeLabel(count == 0 ? "筛选" : "筛选 · \(count)", "slider.horizontal.3")
                 }
                 .buttonStyle(.plain)
                 .vaultGlass(in: .capsule, interactive: true)
@@ -169,8 +173,8 @@ struct WorkFiltersBar: View {
                                     Image(systemName: "xmark").imageScale(.small)
                                 }
                                 .font(.caption).padding(.horizontal, 8).padding(.vertical, 5)
-                                .foregroundStyle(VaultColors.accentText)
-                                .background(VaultColors.accentSoft, in: .capsule)
+                                .foregroundStyle(chip.preserved ? VaultColors.preservedText : VaultColors.accentText)
+                                .background(chip.preserved ? VaultColors.preservedBg : VaultColors.accentSoft, in: .capsule)
                                 .vaultHitTarget()
                             }
                             .accessibilityLabel("移除\(chip.text)")
@@ -186,11 +190,17 @@ struct WorkFiltersBar: View {
     private struct Chip: Identifiable {
         let id: String
         let text: String
+        var preserved = false
         let clear: () -> Void
     }
 
     private var chips: [Chip] {
         var chips: [Chip] = []
+        if !unavailable && filter.availability != .all {
+            let availability = filter.availability
+            chips.append(.init(id: "availability", text: availability == .unavailable ? "已失效" : availability.title,
+                               preserved: availability != .active, clear: { filter.availability = .all }))
+        }
         if let q = filter.q { chips.append(.init(id: "q", text: "搜索 · \(q)", clear: { filter.q = nil })) }
         if let status = filter.archiveStatus {
             chips.append(.init(id: "status", text: status.presentation.title, clear: { filter.archiveStatus = nil }))
@@ -204,6 +214,10 @@ struct WorkFiltersBar: View {
         if filter.authorSecUID != nil {
             chips.append(.init(id: "author", text: authorName.map { "作者 · \($0)" } ?? "指定作者",
                                clear: { filter.authorSecUID = nil; authorName = nil }))
+        }
+        if filter.creatorID != nil && !creatorPage {
+            chips.append(.init(id: "creator", text: creatorName.map { "博主 · \($0)" } ?? "指定博主",
+                               clear: { filter.creatorID = nil; creatorName = nil }))
         }
         if let date = filter.publishedFrom {
             chips.append(.init(id: "from", text: "发布起日 \(date.formatted(date: .numeric, time: .omitted))",
@@ -222,7 +236,7 @@ struct WorkFiltersBar: View {
     private func selectSource(_ source: WorkSourceFilter) {
         var next = filter
         next.source = source
-        if source == .localImport, next.accountID != nil {
+        if source == .localImport, next.accountID != nil, destination.inheritsAccountScope {
             workspace.chooseAccount(nil)
             next.accountID = nil
             workspace.router.notify("已切换至全部账号视角，显示本地导入作品。", tone: .neutral)

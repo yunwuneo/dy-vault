@@ -150,6 +150,94 @@ public struct AccountDeletedEvent: Decodable, Equatable, Sendable {
     }
 }
 
+public struct CreatorUpdatedEvent: Codable, Equatable, Sendable {
+    public let id: RecordID
+    public let creatorID: RecordID
+    public let accountID: RecordID
+    public let state: CreatorState
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case creatorID = "creator_id"
+        case accountID = "account_id"
+        case state
+    }
+}
+
+public struct CreatorMergedEvent: Codable, Equatable, Sendable {
+    public let id: RecordID
+    public let creatorID: RecordID
+    public let accountID: RecordID
+    public let mergedFromCreatorID: RecordID
+    public let mergedIntoCreatorID: RecordID
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case creatorID = "creator_id"
+        case accountID = "account_id"
+        case mergedFromCreatorID = "merged_from_creator_id"
+        case mergedIntoCreatorID = "merged_into_creator_id"
+    }
+}
+
+public struct StorageProgressEvent: Codable, Equatable, Sendable, Identifiable {
+    public let id: RecordID
+    public let currentStage: StorageMigrationStage
+    public private(set) var cancelRequested: Bool
+    public let filesTotal: Int64
+    public let filesCopied: Int64
+    public let filesSkipped: Int64
+    public let filesFailed: Int64
+    public let bytesTotal: Int64
+    public let bytesCopied: Int64
+    public let bytesSkipped: Int64
+    public let bytesVerified: Int64
+    public let worksProcessed: Int64
+    public let worksCopied: Int64
+    public let worksSkipped: Int64
+    public let worksFailed: Int64
+
+    func preservingCancellation(from previous: Self?) -> Self {
+        var event = self
+        event.cancelRequested = cancelRequested || previous?.cancelRequested == true
+        return event
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case currentStage = "current_stage"
+        case cancelRequested = "cancel_requested"
+        case filesTotal = "files_total"
+        case filesCopied = "files_copied"
+        case filesSkipped = "files_skipped"
+        case filesFailed = "files_failed"
+        case bytesTotal = "bytes_total"
+        case bytesCopied = "bytes_copied"
+        case bytesSkipped = "bytes_skipped"
+        case bytesVerified = "bytes_verified"
+        case worksProcessed = "works_processed"
+        case worksCopied = "works_copied"
+        case worksSkipped = "works_skipped"
+        case worksFailed = "works_failed"
+    }
+}
+
+public struct StorageLocationEvent: Codable, Equatable, Sendable {
+    public let source: StorageSource
+    public let health: StorageHealth
+    public let code: String?
+    public let vaultID: String?
+    public let checkedAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case source
+        case health
+        case code
+        case vaultID = "vault_id"
+        case checkedAt = "checked_at"
+    }
+}
+
 public enum SSEEvent: Equatable, Sendable {
     case downloadProgress(DownloadProgressEvent)
     case downloadUpdated(DownloadUpdatedEvent)
@@ -160,6 +248,11 @@ public enum SSEEvent: Equatable, Sendable {
     case accountStatusChanged(AccountStatusEvent)
     case accountDeleted(AccountDeletedEvent)
     case eventCreated(EventView)
+    case creatorUpdated(CreatorUpdatedEvent)
+    case creatorMerged(CreatorMergedEvent)
+    case storageMigrationProgress(StorageProgressEvent)
+    case storageMigrationUpdated(StorageMigrationView)
+    case storageLocationUpdated(StorageLocationEvent)
     case resyncRequired
 
     public init?(frame: SSEFrame) throws {
@@ -175,6 +268,11 @@ public enum SSEEvent: Equatable, Sendable {
         case "account.status_changed": self = try .accountStatusChanged(decoder.decode(AccountStatusEvent.self, from: data))
         case "account.deleted": self = try .accountDeleted(decoder.decode(AccountDeletedEvent.self, from: data))
         case "event.created": self = try .eventCreated(decoder.decode(EventView.self, from: data))
+        case "creator.updated": self = try .creatorUpdated(decoder.decode(CreatorUpdatedEvent.self, from: data))
+        case "creator.merged": self = try .creatorMerged(decoder.decode(CreatorMergedEvent.self, from: data))
+        case "storage.migration.progress": self = try .storageMigrationProgress(decoder.decode(StorageProgressEvent.self, from: data))
+        case "storage.migration.updated": self = try .storageMigrationUpdated(decoder.decode(StorageMigrationView.self, from: data))
+        case "storage.location.updated": self = try .storageLocationUpdated(decoder.decode(StorageLocationEvent.self, from: data))
         case "resync.required":
             _ = try decoder.decode([String: JSONValue].self, from: data)
             self = .resyncRequired

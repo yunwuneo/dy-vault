@@ -73,6 +73,7 @@ private struct SessionShell: View {
     @State private var logoutPresented = false
     #if os(iOS)
     @State private var morePath: [PhoneRoute] = []
+    @State private var creatorPath: [RecordID] = []
     @State private var collectionPath: [RecordID] = []
     #endif
     let app: VaultAppState
@@ -193,6 +194,17 @@ private struct SessionShell: View {
         .task(id: scope) {
             if authorized { await workspace.monitor(accountID: scope.account) }
         }
+        .task(id: SessionScope(epoch: session.authEpoch, authorized: authorized)) {
+            await workspace.monitorStorage()
+        }
+        .task(id: StoragePollScope(session: .init(epoch: session.authEpoch, authorized: authorized),
+                                   account: session.selectedAccountID, active: workspace.storageOperationActive,
+                                   foreground: session.isForeground, access: workspace.storageAccess)) {
+            await workspace.pollStorageIfActive()
+        }
+        #if os(macOS)
+        .background { VaultNavigationKeyHandler(workspace: workspace) }
+        #endif
         .task(id: authorized) {
             if authorized { await listenForToasts() }
         }
@@ -208,17 +220,23 @@ private struct SessionShell: View {
             default: collectionPath.removeAll()
             }
             switch destination {
+            case .creator(let id): creatorPath = [id]
+            case .creators: creatorPath.removeAll()
+            default: break
+            }
+            switch destination {
+            case .jobs: morePath = [.jobs]
             case .unavailable: morePath = [.unavailable]
             case .imports: morePath = [.imports]
             case .settings: break
             default: morePath.removeAll()
             }
         }
-        .onChange(of: router.settingsRoute) { _, route in
-            guard compact, let route else { return }
+        .onChange(of: router.settingsRequest, initial: true) {
+            guard compact, let route = router.settingsRoute else { return }
             let phoneRoute = PhoneRoute.settings(route.section)
             if morePath.last != phoneRoute { morePath = [phoneRoute] }
-            if route.section != .accounts { router.settingsRoute = nil }
+            if route.section != .accounts && route.section != .storage { router.settingsRoute = nil }
         }
         #endif
         .overlay {
@@ -231,7 +249,9 @@ private struct SessionShell: View {
         .toolbarVisibility(presentsWork ? .hidden : .automatic, for: .windowToolbar)
         #endif
         .overlay(alignment: compact ? .top : .bottomTrailing) {
-            if router.sheet == nil && router.settingsRoute == nil { ToastOverlay(router: router) }
+            if router.sheet == nil && (router.settingsRoute == nil || router.settingsRoute?.section == .storage) {
+                ToastOverlay(router: router)
+            }
         }
         .sheet(item: presentedSheet, onDismiss: router.completeSheetDismissal) { sheet in
             sheetContent(sheet)
@@ -262,6 +282,19 @@ private struct SessionShell: View {
             }
     }
 
+    private struct SessionScope: Hashable {
+        let epoch: UInt64
+        let authorized: Bool
+    }
+
+    private struct StoragePollScope: Equatable {
+        let session: SessionScope
+        let account: RecordID?
+        let active: Bool
+        let foreground: Bool
+        let access: StorageAccessState
+    }
+
     private struct ShellScope: Hashable {
         let account: RecordID?
         let epoch: UInt64
@@ -285,8 +318,11 @@ private struct SessionShell: View {
     private var split: some View {
         @Bindable var router = router
         return NavigationSplitView(columnVisibility: $router.sidebarVisibility) {
-            List(selection: Binding(
-                get: { Optional(router.destination) },
+            List(selection: Binding<VaultDestination?>(
+                get: {
+                    if case .creator = router.destination { return .creators }
+                    return router.destination
+                },
                 set: { if let destination = $0 { router.navigate(destination) } }
             )) {
                 Section {
@@ -327,7 +363,6 @@ private struct SessionShell: View {
             .background(reduceTransparency ? VaultColors.glassCanvasSolid : Color.clear)
         } detail: {
             mainPage(router.destination)
-                .navigationTitle(pageTitle(router.destination))
                 .toolbar { toolbar(compact: false) }
                 .modifier(VaultSearchModifier(text: $router.searchText, presented: $searchPresented,
                                               inlineChanges: isLibrary(router.destination), submit: router.applySearch))
@@ -337,16 +372,16 @@ private struct SessionShell: View {
 
     #if os(iOS)
     private enum PhoneTab: String, CaseIterable, Identifiable {
-        case dashboard, library, collections, jobs, more
+        case dashboard, library, collections, creators, more
         var id: Self { self }
 
         init(_ destination: VaultDestination) {
             switch destination {
             case .dashboard: self = .dashboard
             case .library: self = .library
-            case .unavailable, .imports, .settings: self = .more
+            case .unavailable, .imports, .settings, .jobs: self = .more
             case .collections, .collection: self = .collections
-            case .jobs: self = .jobs
+            case .creators, .creator: self = .creators
             }
         }
 
@@ -355,16 +390,16 @@ private struct SessionShell: View {
             case .dashboard: .dashboard
             case .library: .library
             case .collections: .collections
-            case .jobs: .jobs
+            case .creators: .creators
             case .more: .settings
             }
         }
 
-        var title: String { self == .jobs ? "任务" : (self == .more ? "更多" : destination.title) }
+        var title: String { self == .more ? "更多" : destination.title }
     }
 
     private enum PhoneRoute: Hashable {
-        case unavailable, imports, settings(SettingsSection)
+        case jobs, unavailable, imports, settings(SettingsSection)
     }
 
     @ViewBuilder private var phoneTabs: some View {
@@ -396,31 +431,55 @@ private struct SessionShell: View {
     }
 
     private var hasPhoneAccessory: Bool {
-        session.connectionState == .reconnecting || session.connectionState == .fallbackPolling
-            || !workspace.scopedJobs.isEmpty || !workspace.runningDownloads.isEmpty || !workspace.liveDownloads.isEmpty
+        session.connectionState.canReconnect || hasStorageAccessory || hasSyncAccessory
+    }
+
+    private var hasStorageAccessory: Bool {
+        workspace.storageOperationActive && !(router.destination == .settings && morePath.last == .settings(.storage))
+    }
+
+    private var hasSyncAccessory: Bool {
+        !workspace.scopedJobs.isEmpty || !workspace.runningDownloads.isEmpty || !workspace.liveDownloads.isEmpty
     }
 
     @ViewBuilder private var phoneAccessory: some View {
-        if session.connectionState == .reconnecting || session.connectionState == .fallbackPolling {
+        if session.connectionState.canReconnect {
             Button {
                 Task { await session.sse.reconnect() }
             } label: {
                 Label("实时连接中断 · 重连", systemImage: "wifi.exclamationmark")
                     .font(.caption).foregroundStyle(VaultColors.warnText)
             }.buttonStyle(.plain)
-        } else {
+        } else if hasStorageAccessory {
+            Button { router.openSettings(.storage(.migration)) } label: {
+                Label(storageAccessoryTitle, systemImage: "externaldrive").vaultNumber(.caption)
+            }.buttonStyle(.plain)
+        } else if hasSyncAccessory {
             Button { router.openJobs(.activeDownloads) } label: {
                 VaultLiveProgress(workspace: workspace, compact: true).padding(.horizontal)
             }.buttonStyle(.plain)
         }
     }
 
+    private var storageAccessoryTitle: String {
+        guard let migration = workspace.storageStatus?.activeMigration?.summary else { return "正在迁移媒体库" }
+        if migration.cleanupStatus == .running { return "正在清理原媒体库" }
+        if let percent = StorageProgressMath.migrationPercent(migration, live: session.migrationProgress.progress(for: migration.id)?.event) {
+            return "正在迁移媒体库 · \(percent)%"
+        }
+        return "正在迁移媒体库"
+    }
+
     private func selectPhoneTab(_ tab: PhoneTab) {
         if tab == .more, PhoneTab(router.destination) == .more {
             router.allowLeavingImport {
                 morePath.removeAll()
+                router.settingsRoute = nil
                 router.navigate(.settings)
             }
+        } else if tab == .creators, PhoneTab(router.destination) == .creators {
+            creatorPath.removeAll()
+            router.navigate(.creators)
         } else {
             router.navigate(tab.destination)
         }
@@ -447,6 +506,15 @@ private struct SessionShell: View {
                     }
             }
             .toolbar { toolbar(compact: true) }
+        case .creators:
+            NavigationStack(path: Binding(get: { creatorPath }, set: { path in
+                creatorPath = path
+                if path.isEmpty, case .creator = router.destination { router.navigate(.creators) }
+            })) {
+                phonePageContent(.creators)
+                    .navigationDestination(for: RecordID.self) { id in phonePageContent(.creator(id)) }
+            }
+            .toolbar { toolbar(compact: true) }
         default:
             NavigationStack { phonePageContent(tab.destination) }
                 .toolbar { toolbar(compact: true) }
@@ -463,9 +531,14 @@ private struct SessionShell: View {
             } else {
                 morePath = path
                 switch path.last {
+                case .jobs: router.navigate(.jobs)
                 case .unavailable: router.navigate(.unavailable)
                 case .imports: router.navigate(.imports)
-                case .settings, nil:
+                case .settings(let section):
+                    if router.settingsRoute?.section != section { router.settingsRoute = nil }
+                    if PhoneTab(router.destination) == .more { router.navigate(.settings) }
+                case nil:
+                    router.settingsRoute = nil
                     if PhoneTab(router.destination) == .more { router.navigate(.settings) }
                 }
             }
@@ -474,6 +547,7 @@ private struct SessionShell: View {
 
     @ViewBuilder private func phoneMoreDestination(_ route: PhoneRoute) -> some View {
         switch route {
+        case .jobs: phonePageContent(.jobs)
         case .unavailable: phonePageContent(.unavailable)
         case .imports: phonePageContent(.imports)
         case .settings(let section): phoneSettings(section)
@@ -482,20 +556,30 @@ private struct SessionShell: View {
 
     private var moreRoot: some View {
         List {
-            GlobalBannersView(workspace: workspace)
+            GlobalBannersView(workspace: workspace).listRow
             Section {
+                NavigationLink(value: PhoneRoute.jobs) { navRow(.jobs, includeEvents: false) }
                 NavigationLink(value: PhoneRoute.unavailable) {
-                    Label("已失效专区", systemImage: "shield.checkered").foregroundStyle(VaultColors.preservedText)
+                    navRow(.unavailable, title: "已失效专区")
                 }
-                NavigationLink(value: PhoneRoute.imports) {
-                    Label("本地导入", systemImage: "square.and.arrow.down")
+                NavigationLink(value: PhoneRoute.imports) { navRow(.imports) }
+                Button { router.openEvents() } label: {
+                    HStack {
+                        Label("系统事件中心", systemImage: "bell")
+                        Spacer(minLength: 0)
+                        eventBadge
+                    }
                 }
-                Button("系统事件中心", systemImage: "bell") { router.openEvents() }
             }
             Section("账号与设置") {
                 ForEach(SettingsSection.allCases, id: \.self) { section in
                     NavigationLink(value: PhoneRoute.settings(section)) {
-                        Label(section.rawValue, systemImage: section.icon)
+                        HStack {
+                            Label(section.rawValue, systemImage: section.icon)
+                            Spacer(minLength: 0)
+                            if section == .accounts { settingsBadge(accountSettingsIndicator) }
+                            if section == .storage { settingsBadge(storageSettingsIndicator) }
+                        }
                     }
                 }
                 Button("管理服务器", systemImage: "server.rack") { openServers() }
@@ -518,28 +602,30 @@ private struct SessionShell: View {
                 mainPage(destination)
             }
         }
-        .navigationTitle(pageTitle(destination))
         .navigationBarTitleDisplayMode(destination == .dashboard ? .large : .inline)
     }
 
     private func phoneSettings(_ section: SettingsSection) -> some View {
         let route = Binding(get: { router.settingsRoute }, set: { router.settingsRoute = $0 })
-        return SettingsSectionContent(workspace: workspace, section: section, route: route, logout: requestLogout)
+        return SettingsSectionContent(workspace: workspace, section: section, route: route,
+                                      request: router.settingsRequest, logout: requestLogout)
             .navigationTitle(section.rawValue)
     }
 
     private func tabBadge(_ tab: PhoneTab) -> String? {
         switch tab {
         case .dashboard: workspace.overviewWarning ? "•" : nil
-        case .jobs: VaultFormat.badge(workspace.stats?.unacknowledgedEvents ?? 0) ?? (workspace.scopedJobs.isEmpty ? nil : "•")
-        case .more: workspace.activeImportStatus != nil || (workspace.accountWithWorstStatus?.authStatus.severity ?? 0) > 0 ? "•" : nil
+        case .more: VaultFormat.badge(workspace.stats?.unacknowledgedEvents ?? 0) ?? ((workspace.activeImportStatus != nil || settingsIndicator != nil || !workspace.scopedJobs.isEmpty) ? "•" : nil)
         default: nil
         }
     }
     #endif
 
     private func mainPage(_ destination: VaultDestination) -> some View {
-        page(destination)
+        Group {
+            if case .creator = destination { page(destination) }
+            else { page(destination).navigationTitle(pageTitle(destination)) }
+        }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(VaultColors.vaultCanvas.ignoresSafeArea())
             .scrollEdgeEffectStyle(.soft, for: .top)
@@ -559,6 +645,8 @@ private struct SessionShell: View {
             LibraryView(workspace: workspace, destination: destination).id(destination)
         case .collection(let id): CollectionDetailView(workspace: workspace, collectionID: id).id(id)
         case .collections: CollectionsView(workspace: workspace)
+        case .creators: CreatorsView(workspace: workspace)
+        case .creator(let id): CreatorDetailView(workspace: workspace, creatorID: id).id(id)
         case .imports: ImportView(workspace: workspace)
         case .jobs: JobsConsoleView(workspace: workspace, compact: compact)
         case .settings: SettingsView(workspace: workspace, logout: requestLogout)
@@ -668,9 +756,9 @@ private struct SessionShell: View {
         .background(reduceTransparency ? VaultColors.glassCanvasSolid : Color.clear)
     }
 
-    private func navRow(_ destination: VaultDestination) -> some View {
+    private func navRow(_ destination: VaultDestination, title: String? = nil, includeEvents: Bool = true) -> some View {
         HStack {
-            Label(destination.title, systemImage: destination.icon)
+            Label(title ?? destination.title, systemImage: destination.icon)
                 .symbolVariant(.none)
                 .foregroundStyle(destination == .unavailable ? VaultColors.preservedText : VaultColors.textPrimary)
             Spacer(minLength: 0)
@@ -684,6 +772,8 @@ private struct SessionShell: View {
             case .unavailable:
                 if let value = workspace.stats?.unavailableWorks, value > 0 { count(value) }
             case .collections: count(workspace.stats?.totalCollections)
+            case .creators:
+                if let value = workspace.stats?.totalCreators, value > 0 { count(value) }
             case .imports:
                 if let status = workspace.activeImportStatus {
                     let ready = status == .previewReady
@@ -697,16 +787,48 @@ private struct SessionShell: View {
                 } else if !workspace.scopedJobs.isEmpty {
                     StatusIndicator(status: JobStatus.running.presentation, pulse: true)
                         .accessibilityHidden(false).accessibilityLabel("有进行中的任务")
-                } else if let badge = VaultFormat.badge(workspace.stats?.unacknowledgedEvents ?? 0) {
-                    Text(badge).vaultNumber(.caption2).foregroundStyle(VaultColors.dangerText)
-                }
+                } else if includeEvents { eventBadge }
             case .settings:
-                if let status = workspace.accountWithWorstStatus?.authStatus, status != .active {
-                    StatusIndicator(status: status.presentation)
-                        .accessibilityHidden(false).accessibilityLabel(status.presentation.title)
-                }
-            case .collection: EmptyView()
+                settingsBadge(settingsIndicator)
+            case .collection, .creator: EmptyView()
             }
+        }
+    }
+
+    private var settingsIndicator: StatusPresentation? {
+        if let storage = storageSettingsIndicator, storage.tone != .ok { return storage }
+        return accountSettingsIndicator ?? storageSettingsIndicator
+    }
+
+    private var storageSettingsIndicator: StatusPresentation? {
+        if workspace.storageOffline { return .init("媒体库离线", .danger, "externaldrive.badge.xmark") }
+        if workspace.writePause == .storageUnavailable(readOnly: true) {
+            return .init("媒体库只读", .warn, "lock")
+        }
+        if workspace.storageOperationActive { return .init("存储操作进行中", .progress, "externaldrive") }
+        if let result = workspace.unreadStorageResult, storageResultIssue(migration: result) != nil {
+            return .init("存储操作结果需要关注", .warn, "externaldrive.badge.exclamationmark")
+        }
+        if workspace.unreadStorageResult != nil { return .init("有新存储操作结果", .ok, "checkmark.circle") }
+        return nil
+    }
+
+    private var accountSettingsIndicator: StatusPresentation? {
+        guard let status = workspace.accountWithWorstStatus?.authStatus, status != .active else { return nil }
+        return status.presentation
+    }
+
+    @ViewBuilder private func settingsBadge(_ status: StatusPresentation?) -> some View {
+        if let status {
+            StatusIndicator(status: status, pulse: status.tone == .progress)
+                .accessibilityHidden(false).accessibilityLabel(status.title)
+        }
+    }
+
+    @ViewBuilder private var eventBadge: some View {
+        if let badge = VaultFormat.badge(workspace.stats?.unacknowledgedEvents ?? 0) {
+            Text(badge).vaultNumber(.caption2).foregroundStyle(VaultColors.dangerText)
+                .accessibilityLabel("\(badge) 条未读事件")
         }
     }
 
@@ -771,7 +893,7 @@ private struct SessionShell: View {
             .accessibilityValue("\(workspace.stats?.unacknowledgedEvents ?? 0) 条未读")
         }
         ToolbarItem(placement: .primaryAction) {
-            Button { router.sheet = .ingest } label: {
+            Button { router.openIngest() } label: {
                 if compact { Image(systemName: "plus").vaultHitTarget() }
                 else { Label("单链归档", systemImage: "plus").vaultHitTarget() }
             }
@@ -790,7 +912,7 @@ private struct SessionShell: View {
 
     private func isLibrary(_ destination: VaultDestination) -> Bool {
         switch destination {
-        case .library, .unavailable, .collection: true
+        case .library, .unavailable, .collection, .creator: true
         default: false
         }
     }
@@ -798,6 +920,7 @@ private struct SessionShell: View {
     @ViewBuilder private func sheetContent(_ sheet: VaultSheet) -> some View {
         switch sheet {
         case .ingest: IngestSheet(workspace: workspace)
+        case .addCreator: AddCreatorSheet(workspace: workspace)
         case .events: EventCenterSheet(workspace: workspace)
         case .accounts: AccountSwitcherView(workspace: workspace) { router.sheet = nil }
         case .workDetail:

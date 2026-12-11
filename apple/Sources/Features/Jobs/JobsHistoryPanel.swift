@@ -138,9 +138,9 @@ struct JobsHistoryPanel: View {
 
     private func jobTitle(_ job: JobView) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Button(job.scope.title) { openJob(job.id) }
+            Button(jobScopeTitle(job)) { openJob(job.id) }
                 .buttonStyle(.plain).foregroundStyle(VaultColors.accentText).fontWeight(.medium)
-            Text("#\(job.id) · \(job.mode.title) · \(job.trigger.title)")
+            Text("#\(job.id) · \(job.modeTitle) · \(job.trigger.title)")
                 .vaultNumber(.caption).foregroundStyle(VaultColors.textSecondary)
                 .lineLimit(compact ? 2 : 1)
         }
@@ -153,7 +153,8 @@ struct JobsHistoryPanel: View {
     private func load(more: Bool) async {
         let query = query
         await pages.load(more: more) { page in
-            try await workspace.session.api.jobs(status: query.status, scope: query.scope, accountID: query.accountID, page: page)
+            try await workspace.session.api.jobs(status: query.status, scope: query.scope, accountID: query.accountID,
+                                                     includeCreatorScopes: true, page: page)
         }
     }
 }
@@ -177,8 +178,8 @@ struct JobDetailsSheet: View {
                     Section("任务") {
                         LabeledContent("状态") { StatusBadge(job.status.presentation) }
                         LabeledContent("账号", value: job.accountNickname ?? job.accountLabel)
-                        LabeledContent("范围", value: job.scope.title)
-                        LabeledContent("模式", value: job.mode.title)
+                        LabeledContent("范围", value: jobScopeTitle(job))
+                        LabeledContent("模式", value: job.modeTitle)
                         LabeledContent("触发方式", value: job.trigger.title)
                         LabeledContent("创建于", value: job.createdAt.formatted(date: .abbreviated, time: .standard))
                         LabeledContent("耗时") { JobElapsed(job: job) }
@@ -199,7 +200,7 @@ struct JobDetailsSheet: View {
                     }
                     if job.currentStage != nil || job.errorCode != nil || job.targetRef != nil {
                         DisclosureGroup("调试详情") {
-                            if let stage = job.currentStage { LabeledContent("当前阶段", value: Redactor.redact(stage)) }
+                            if let stage = job.currentStage { LabeledContent("当前阶段", value: jobStageTitle(stage)) }
                             if let code = job.errorCode { LabeledContent("错误代码", value: Redactor.redact(code)) }
                             if let ref = job.targetRef { LabeledContent("目标", value: Redactor.redact(ref)) }
                         }.font(.caption.monospaced()).textSelection(.enabled)
@@ -223,7 +224,12 @@ struct JobDetailsSheet: View {
 
     @ViewBuilder private func related(_ job: JobView) -> some View {
         if let ref = job.targetRef {
-            if job.scope == .singleCollection, let id = RecordID(ref) {
+            if job.scope == .singleCreator, let id = RecordID(ref), id > 0 {
+                Button(job.targetCreatorNickname.map { "查看博主 · " + $0 } ?? "查看博主", systemImage: "person.crop.circle") {
+                    dismiss()
+                    workspace.router.openCreator(id)
+                }
+            } else if job.scope == .singleCollection, let id = RecordID(ref) {
                 Button("打开收藏夹", systemImage: "folder") { dismiss(); workspace.router.openCollection(id) }
             } else if job.scope == .manualURL, ref.range(of: #"\A[0-9]{1,32}\z"#, options: .regularExpression) != nil {
                 Button("在作品库中查找", systemImage: "magnifyingglass") { dismiss(); workspace.router.openLibrary(search: ref) }
@@ -264,7 +270,7 @@ private struct JobCancelControl: View {
                 else { cancel() }
             }
             .disabled(!canCancel)
-            .confirmationDialog("取消深度对账 #\(confirmingJobID ?? job.id)？", isPresented: Binding(
+            .confirmationDialog("取消\(job.modeTitle) #\(confirmingJobID ?? job.id)？", isPresented: Binding(
                 get: { confirmingJobID == job.id }, set: { if !$0 { confirmingJobID = nil } }
             ), titleVisibility: .visible, presenting: confirmingJobID) { id in
                 Button("确认取消任务", role: .destructive) { cancel(confirmedJobID: id) }
@@ -311,9 +317,13 @@ private struct JobElapsed: View {
     }
 }
 
-private extension JobMode {
-    var title: String {
-        switch self { case .incremental: "增量"; case .deep: "深度对账"; case .single: "单次" }
+private extension JobView {
+    var modeTitle: String {
+        switch mode {
+        case .incremental: "增量"
+        case .deep: scope == .creators || scope == .singleCreator ? "深度全量" : "深度对账"
+        case .single: "单次"
+        }
     }
 }
 
@@ -324,13 +334,21 @@ private extension JobTrigger {
 }
 
 private func jobStageTitle(_ stage: String) -> String {
-    switch stage {
+    if stage.hasPrefix("creator:") { return "正在同步 " + syncCursorTitle(stage) }
+    return switch stage {
     case "canceling": "正在取消"
     case "starting": "正在启动"
     case "downloading": "正在下载"
     case "like": "扫描点赞"
     case "bookmark": "扫描默认收藏"
     case "collections": "扫描收藏夹"
+    case "creators": "扫描全部博主作品"
+    case "single_creator": "扫描单个博主作品"
     default: Redactor.redact(stage)
     }
+}
+
+private func jobScopeTitle(_ job: JobView) -> String {
+    guard job.scope == .singleCreator, let nickname = job.targetCreatorNickname, !nickname.isEmpty else { return job.scope.title }
+    return "单个博主 · " + nickname
 }

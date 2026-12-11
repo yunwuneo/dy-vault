@@ -31,6 +31,7 @@ import Testing
     let decoder = APICoding.decoder()
     #expect(account.id == 9_007_199_254_740_993 && account.worksCount == account.id)
     #expect(account.isArchived && !account.canDelete && account.secUID == nil)
+    #expect(account.creatorsCount == 0 && !account.syncCreatorsEnabled)
     #expect(account.syncCursors.first?.lastDeepSyncAt == account.archivedAt)
     #expect(try decoder.decode(AccountView.self, from: encoder.encode(account)) == account)
 

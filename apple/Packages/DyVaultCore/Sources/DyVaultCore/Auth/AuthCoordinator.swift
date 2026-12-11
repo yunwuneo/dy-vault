@@ -1,6 +1,7 @@
 import Foundation
 
 public struct ServerCapabilities: Equatable, Sendable {
+    public let canManageStorage: Bool
     public let canManageNotificationChannels: Bool
     public let canViewApiKeys: Bool
     public let canManageApiKeys: Bool
@@ -10,7 +11,8 @@ public struct ServerCapabilities: Equatable, Sendable {
     public static func resolve(authMode: AuthMode, method: AuthMethod, authenticated: Bool) -> Self {
         let session = authenticated && authMode == .password && method == .sessionCookie
         let bearer = authenticated && authMode == .password && method == .apiKey
-        return .init(canManageNotificationChannels: session || (authenticated && authMode == .local),
+        return .init(canManageStorage: session || (authenticated && authMode == .local),
+                     canManageNotificationChannels: session || (authenticated && authMode == .local),
                      canViewApiKeys: session || bearer, canManageApiKeys: session,
                      canLogoutSession: session, isBearerReadOnlyAdmin: bearer)
     }

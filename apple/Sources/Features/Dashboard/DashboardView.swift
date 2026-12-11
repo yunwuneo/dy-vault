@@ -87,7 +87,7 @@ struct DashboardView: View {
             await load(currentQuery)
             for await topics in updates {
                 guard !Task.isCancelled else { return }
-                if !topics.isDisjoint(with: [.stats, .jobs, .downloads, .resync, .accounts]) {
+                if !topics.isDisjoint(with: [.stats, .jobs, .downloads, .resync, .accounts, .storage]) {
                     await load(currentQuery)
                 }
             }
@@ -100,7 +100,7 @@ struct DashboardView: View {
         loading = true
         defer { if token == requestID { loading = false } }
         do {
-            let result = try await workspace.session.api.dashboard(accountID: query.accountID, days: query.days)
+            let result = try await workspace.session.api.dashboard(accountID: query.accountID, days: query.days, includeCreatorScopes: true)
             guard token == requestID, !Task.isCancelled, query == self.query else { return }
             response = result
             error = nil
@@ -198,7 +198,7 @@ struct QuickSyncControl: View {
             } label: {
                 label
             }
-            .disabled(workspace.mutationPending)
+            .disabled(workspace.mutationPending || workspace.writePause != nil)
         } else {
             Button {
                 if let account = targets.first { workspace.sync([account]) }

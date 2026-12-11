@@ -6,6 +6,7 @@ struct LibraryView: View {
     let workspace: VaultWorkspace
     let destination: VaultDestination
     var collectionHeader: CollectionLibraryHeader?
+    var creatorHeader: CreatorLibraryHeader?
     @State private var items: [WorkSummary] = []
     @State private var nextCursor: String?
     @State private var usedCursors: Set<String> = []
@@ -26,7 +27,9 @@ struct LibraryView: View {
     private var router: VaultRouter { workspace.router }
     private var session: VaultSession { workspace.session }
     private var filter: WorksFilter {
-        var value = router.worksFilter(accountID: session.selectedAccountID)
+        var value = router.destination == destination
+            ? router.worksFilter(accountID: session.selectedAccountID) : destination.defaultWorksFilter
+        if case .creator(let id) = destination { value.creatorID = id; value.accountID = nil }
         if value.sort == .sourceOrder,
            value.sourceOrderIssue(accounts: workspace.accounts.count, accountsLoaded: workspace.accountsLoaded) != nil {
             value.sort = destination == .unavailable ? .disappearedDesc : .firstSeenDesc
@@ -41,7 +44,7 @@ struct LibraryView: View {
                 VStack(spacing: 0) {
                     WorkFiltersBar(workspace: workspace, destination: destination, availableWidth: geometry.size.width,
                                    filter: Binding(get: { filter }, set: router.updateLibraryFilter),
-                                   authorName: $router.libraryAuthorName, reset: resetFilters)
+                                   authorName: $router.libraryAuthorName, creatorName: $router.libraryCreatorName, reset: resetFilters)
                     if !newArchives.isEmpty || pendingRefresh {
                         Button(newArchives.isEmpty ? "作品库有更新 · 点击刷新"
                                : "有 \(newArchives.count.formatted()) 条新归档作品 · 点击刷新",
@@ -60,6 +63,8 @@ struct LibraryView: View {
                             GlobalBannersView(workspace: workspace)
                             if let collectionHeader {
                                 collectionHeader.content(total: total, feedButton: feedButton).id("library-top")
+                            } else if let creatorHeader {
+                                creatorHeader.content(total: total, feedButton: feedButton).id("library-top")
                             } else {
                                 header.id("library-top")
                             }
@@ -83,6 +88,7 @@ struct LibraryView: View {
                     .refreshable {
                         await refresh()
                         if let collectionHeader { await collectionHeader.refresh() }
+                        if let creatorHeader { await creatorHeader.refresh() }
                     }
                 }
                 .onChange(of: router.feedReturn?.anchorWorkID, initial: true) {
@@ -90,7 +96,7 @@ struct LibraryView: View {
                     restore(result, reader: reader)
                 }
                 .onChange(of: router.feedRequest) {
-                    if let anchor = firstVisibleID ?? items.first?.id { openFeed(anchor) }
+                    if router.destination == destination, let anchor = firstVisibleID ?? items.first?.id { openFeed(anchor) }
                 }
             }
         }
@@ -157,7 +163,7 @@ struct LibraryView: View {
             Text(title).font(.title2.bold())
             HStack {
                 Text("\(total.formatted()) 条作品")
-                if destination == .library, filter.availability == .all, filter.advancedFilterCount == 0,
+                if destination == .library, filter.availability == .all, filter.advancedFilterCount() == 0,
                    filter.q == nil, filter.source == .all, filter.archiveStatus == nil, let stats = workspace.stats,
                    stats.accountID == filter.accountID {
                     Text("· " + VaultFormat.bytes(stats.totalSizeBytes))
@@ -255,6 +261,8 @@ struct LibraryView: View {
             } else if destination == .unavailable {
                 VaultEmptyState(title: "目前还没有失效作品", icon: "checkmark.shield",
                                 description: "源站删除、设私密或消失的作品将在这里显示。", tone: .preserved)
+            } else if case .creator = destination {
+                VaultEmptyState(title: "该博主暂无归档作品", icon: "person.crop.rectangle.stack")
             } else if case .collection = destination {
                 VaultEmptyState(title: "收藏夹暂无归档作品", icon: "folder")
             } else {

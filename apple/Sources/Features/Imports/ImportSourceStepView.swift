@@ -50,12 +50,20 @@ struct ImportSourceStepView: View {
         subpath.isEmpty || (!subpath.hasPrefix("/") && (try? MultipartFileBuilder.normalizedPath(subpath)) != nil)
     }
 
+    private var validTarget: Bool {
+        model.target.isValid(accounts: model.workspace.accounts, directory: directoryMode, recursive: recursive)
+    }
+
+    private var forecastsCreators: Bool { model.target.mode == .creator && model.target.strategy == .autoDir }
+
     var body: some View {
+        @Bindable var model = model
         VStack(alignment: .leading, spacing: 12) {
             Picker("导入来源", selection: $directoryMode) {
                 Text("上传文件 / 文件夹").tag(false)
                 Text("扫描服务器目录").tag(true)
             }.pickerStyle(.segmented)
+            ImportTargetConfigCard(workspace: model.workspace, draft: $model.target, directory: directoryMode)
             if directoryMode { directorySource } else { uploadSource }
         }
         .disabled(model.busy)
@@ -109,10 +117,15 @@ struct ImportSourceStepView: View {
             }
             selectionWarnings
             if !selection.isEmpty { fileList }
+            if forecastsCreators && !uploadable.isEmpty {
+                ImportCreatorForecastView(api: model.api, source: .upload(uploadable.map(\.upload.relativePath))) {
+                    model.target.strategy = .singleCreator
+                }
+            }
             noteField
             Button("上传并智能识别 (\(uploadable.count))", systemImage: "arrow.up.circle") {
-                model.startUpload(uploadable, note: batchNote)
-            }.buttonStyle(.borderedProminent).disabled(inspecting || exceedsBatch || uploadable.isEmpty || !validNote)
+                model.startUpload(uploadable, note: batchNote, options: model.target.options)
+            }.buttonStyle(.borderedProminent).disabled(inspecting || exceedsBatch || uploadable.isEmpty || !validNote || !validTarget || model.writesDisabled)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(14).vaultCard()
     }
@@ -216,11 +229,17 @@ struct ImportSourceStepView: View {
                     Text("请输入有效的相对目录路径。").foregroundStyle(VaultColors.warnText).font(.caption)
                 }
                 Toggle("递归扫描子目录", isOn: $recursive)
+                if forecastsCreators && validSubpath {
+                    if !recursive { Text("按子目录识别时需启用递归扫描。").font(.caption).foregroundStyle(VaultColors.warnText) }
+                    ImportCreatorForecastView(api: model.api, source: .directory(subpath)) {
+                        model.target.strategy = .singleCreator
+                    }
+                }
                 Text("每批最多扫描 \(config.scanMaxFiles.formatted()) 个文件。").vaultNumber(.caption).foregroundStyle(.secondary)
                 noteField
                 Button("开始扫描并识别", systemImage: "folder.badge.magnifyingglass") {
-                    model.startScan(.init(subpath: subpath, recursive: recursive, note: batchNote))
-                }.buttonStyle(.borderedProminent).disabled(!validSubpath || !validNote)
+                    model.startScan(.init(subpath: subpath, recursive: recursive, note: batchNote, options: model.target.options))
+                }.buttonStyle(.borderedProminent).disabled(!validSubpath || !validNote || !validTarget || model.writesDisabled)
             } else {
                 VaultEmptyState(title: "服务器导入目录未挂载或未启用", icon: "externaldrive.badge.xmark",
                                 description: "将来源目录以只读方式挂载到容器后，再检测挂载状态。", tone: .warn) {

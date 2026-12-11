@@ -185,3 +185,127 @@ private let replacementPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAA
     #expect(disks.count == 1)
     #expect(disks.first?.deletingPathExtension().lastPathComponent == AuthenticatedImageCache.diskKey(serverID: profile.id, path: "/api/v1/media/3"))
 }
+
+@Test func externalAvatarValidatorAndRedirectsEnforceCleanHostsAndHeaders() async throws {
+    let server = try CanonicalOrigin(url: #require(URL(string: "https://vault.byteimg.com/archive")))
+    let validator = ExternalAvatarURLValidator(serverOrigin: server)
+    for allowed in ["douyinpic.com", "a.bytedance.com", "a.byteimg.com", "pstatp.com", "images.snssdk.com"] {
+        #expect(try validator.validate("https://\(allowed)/avatar?width=360").host() == allowed)
+    }
+    for value in [
+        "", "http://byteimg.com/avatar", "https://byteimg.com:443/avatar", "https://byteimg.com:/avatar",
+        "https://vault.byteimg.com/another-path", "https://user:password@byteimg.com/avatar",
+        "https://@byteimg.com/avatar", "https://byteimg.com.example.test/avatar", "https://evilbyteimg.com/avatar",
+        "https://127.0.0.1/avatar", "https://[::1]/avatar", "https://byteimg.com\\@127.0.0.1", "https://a..byteimg.com/",
+        "https://byteimg.com/a b", "https://byteimg.com/a\n", "https://%62yteimg.com/avatar",
+        "https://byteimg.com/" + String(repeating: "a", count: 2048),
+    ] {
+        #expect(throws: DyVaultError.self) { try validator.validate(value) }
+    }
+
+    let delegate = ExternalAvatarRedirectDelegate(validator: validator)
+    let approved = try #require(URL(string: "https://images.snssdk.com/redirect"))
+    let otherApproved = try #require(URL(string: "https://images.byteimg.com/redirect"))
+    let outside = try #require(URL(string: "https://elsewhere.example/redirect"))
+    let session = URLSession(configuration: .ephemeral)
+    defer { session.invalidateAndCancel() }
+    let task = session.dataTask(with: approved)
+    defer { task.cancel() }
+    let response = try #require(HTTPURLResponse(url: approved, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: nil))
+    var unsafeHeaders = URLRequest(url: approved)
+    unsafeHeaders.httpMethod = "POST"
+    unsafeHeaders.setValue("Bearer fixture", forHTTPHeaderField: "Authorization")
+    unsafeHeaders.setValue("session=fixture", forHTTPHeaderField: "Cookie")
+    unsafeHeaders.setValue("https://vault.byteimg.com/", forHTTPHeaderField: "Referer")
+    let first: URLRequest? = await withCheckedContinuation { continuation in
+        delegate.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: unsafeHeaders) {
+            continuation.resume(returning: $0)
+        }
+    }
+    let clean = try #require(first)
+    #expect(clean.allHTTPHeaderFields == ["Accept": "image/*"])
+    #expect(!clean.httpShouldHandleCookies && clean.httpMethod == "GET")
+    #expect(delegate.redirectRequest(taskID: task.taskIdentifier, url: outside) == nil)
+    #expect(delegate.redirectRequest(taskID: task.taskIdentifier, url: URL(string: "https://vault.byteimg.com/raw")) == nil)
+    #expect(delegate.redirectRequest(taskID: task.taskIdentifier, url: URL(string: "https://byteimg.com:443/avatar")) == nil)
+    #expect(delegate.redirectRequest(taskID: task.taskIdentifier, url: URL(string: "https://127.0.0.1/avatar")) == nil)
+    let second = try #require(delegate.redirectRequest(taskID: task.taskIdentifier, url: otherApproved))
+    #expect(second.url == otherApproved && second.allHTTPHeaderFields == ["Accept": "image/*"])
+    #expect(!second.httpShouldHandleCookies && second.httpMethod == "GET")
+    #expect(delegate.redirectRequest(taskID: task.taskIdentifier, url: approved) == nil)
+    delegate.urlSession(session, task: task, didCompleteWithError: nil)
+    #expect(delegate.redirectRequest(taskID: task.taskIdentifier, url: approved) != nil)
+}
+
+@Test func authenticatedImageCacheRejectsExternalURLsBeforeSendingRequests() async throws {
+    let profile = try testProfile(.apiKey)
+    let external = try #require(URL(string: "https://\(UUID().uuidString.lowercased()).byteimg.com/api/v1/media/1"))
+    let mock = MockHTTP { _ in .init(headers: ["Content-Type": "image/png"], body: png) }
+    MockURLProtocol.register(mock, for: profile.baseURL)
+    MockURLProtocol.register(mock, for: external)
+    defer {
+        MockURLProtocol.unregister(profile.baseURL)
+        MockURLProtocol.unregister(external)
+    }
+    let paths = try testPaths()
+    defer { try? FileManager.default.removeItem(at: paths.temporary) }
+    let api = try APIClient(profile: profile, secrets: InMemorySecretStore(), protocolClasses: [MockURLProtocol.self])
+    try await api.auth.installAPIKey("dyv_fixture")
+    let cache = AuthenticatedImageCache(api: api, paths: paths)
+    await #expect(throws: DyVaultError.invalidMediaPath) {
+        try await cache.image(path: external.absoluteString, bucket: .thumb)
+    }
+    #expect(mock.requests.isEmpty)
+}
+
+@Test func externalPreviewCacheCoalescesAndDoesNotReplayCredentialsOrCookies() async throws {
+    let origin = try CanonicalOrigin(url: testProfile().baseURL)
+    let url = try #require(URL(string: "https://\(UUID().uuidString.lowercased()).douyinpic.com/avatar"))
+    let mock = MockHTTP { request in
+        if request.url?.lastPathComponent == "large" {
+            return .init(headers: ["Content-Type": "image/png", "Content-Length": "9000000"])
+        }
+        return .init(headers: ["Content-Type": "image/png", "Set-Cookie": "sample=preview"],
+                     body: png, delay: .milliseconds(15))
+    }
+    MockURLProtocol.register(mock, for: url)
+    defer { MockURLProtocol.unregister(url) }
+    let cache = ExternalPreviewImageCache(serverOrigin: origin, protocolClasses: [MockURLProtocol.self])
+    async let first = cache.image(url.absoluteString)
+    async let second = cache.image(url.absoluteString)
+    let (one, two) = try await (first, second)
+    #expect(one === two && one.pixelWidth == 1)
+    #expect(try await cache.image(url.absoluteString) === one)
+    #expect(mock.requests.count == 1)
+    await cache.clearMemory()
+    #expect(try await cache.image(url.absoluteString) !== one)
+    await #expect(throws: ImageCacheError.tooLarge) { try await cache.image(url.deletingLastPathComponent().appending(path: "large").absoluteString) }
+    #expect(mock.requests.count == 3)
+    #expect(mock.requests.allSatisfy { request in
+        !request.httpShouldHandleCookies && request.value(forHTTPHeaderField: "Accept") == "image/*"
+            && request.value(forHTTPHeaderField: "Authorization") == nil && request.value(forHTTPHeaderField: "Cookie") == nil
+            && request.value(forHTTPHeaderField: "Origin") == nil && request.value(forHTTPHeaderField: "X-DyVault-Capabilities") == nil
+    })
+    await cache.invalidate()
+    await #expect(throws: DyVaultError.cancelled) { try await cache.image(url.absoluteString) }
+}
+
+@Test func externalPreviewCacheCancelsDownloadWhenLastWaiterCancels() async throws {
+    let origin = try CanonicalOrigin(url: testProfile().baseURL)
+    let url = try #require(URL(string: "https://\(UUID().uuidString.lowercased()).douyinpic.com/avatar"))
+    let mock = MockHTTP(indexed: { _, index in
+        .init(headers: ["Content-Type": "image/png"], body: png, delay: index == 1 ? .seconds(30) : nil)
+    })
+    MockURLProtocol.register(mock, for: url)
+    defer { MockURLProtocol.unregister(url) }
+    let cache = ExternalPreviewImageCache(serverOrigin: origin, protocolClasses: [MockURLProtocol.self])
+    let first = Task { try await cache.image(url.absoluteString) }
+    #expect(await eventual { mock.requests.count == 1 })
+    first.cancel()
+    let stopped = await eventual { mock.stoppedRequests.count == 1 }
+    if !stopped { await cache.invalidate() }
+    try #require(stopped)
+    await #expect(throws: CancellationError.self) { try await first.value }
+    #expect(try await cache.image(url.absoluteString).pixelWidth == 1)
+    #expect(mock.requests.count == 2)
+}

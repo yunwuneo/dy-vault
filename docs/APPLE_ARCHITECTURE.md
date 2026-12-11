@@ -23,7 +23,7 @@
    - **默认不持久化明文管理员密码**：登录换取可撤销的 `dy_vault_session`（服务端默认 TTL 14 天）后立即清空内存表单；过期时结合系统密码自动填充重新登录。
    - 遇到抖音账号 `session_expired` / `verification_required` 时仅展示熔断状态并引导人工处理，绝不内嵌任何验证码破解或风控绕过逻辑。
 
-### 0.2 与 Web 端 7 大模块的 1:1 映射及原生扩展
+### 0.2 与 Web 端模块映射及原生扩展
 
 对照 `frontend/src/components/Layout/AppShell.tsx` 导航定义：
 
@@ -35,7 +35,8 @@
 | 4 | **收藏夹（Collections）** | `/collections`、`/collections/:id` | 4 图拼贴卡片、已归档/已失效计数、`removed_from_source` 徽标、iPad/macOS 侧栏置顶前 5 项；详情页复用作品库并启用 `source_order` 排序 | `GET /collections`、`GET /collections/{id}`、`GET /works?collection_id=...` |
 | 5 | **本地导入（Imports）** | `/import` | 文件/文件夹上传（iOS `fileImporter` / `PhotosPicker`；macOS `NSOpenPanel` / 拖拽递归）+ 服务器 `/import` 目录扫描 + 批次管理 + 候选修正 `overrides` + 批量勾选 + 提交/取消/删暂存批次；上传中离页/切服二次确认 | `/imports/*`（14 端点；注：所有写端点在 **`local` 与 `session`** 模式均需 `Origin`） |
 | 6 | **同步任务（Jobs）** | `/jobs` | 任务列表与触发/取消、下载队列（多选 `status`、实时 SSE 进度条、失败重试）、系统事件与未读告警（单条/批量已读） | `/jobs/*`、`/downloads/*`、`/events` |
-| 7 | **设置（Settings）** | `/settings` | 抖音账号 CRUD/Cookie 导入（≤512 KiB）/探测/暂停/恢复/归档、20 项 `RuntimeSettings` 表单、5 类告警推送通道（≤64 KiB，`bearer` 只读降级）、API Key 管理（`session` 可读写、`bearer` 只读、`local` 隐藏）、**原生新增：多服务器管理与本地缓存清理** | `/accounts/*`、`/settings`、`/notification-channels/*`、`/auth/api-keys*` |
+| 7 | **设置（Settings）** | `/settings` | 抖音账号 CRUD/Cookie 导入（≤512 KiB）/探测/暂停/恢复/归档、20 项 `RuntimeSettings` 表单、5 类告警推送通道（≤64 KiB，`bearer` 只读降级）、API Key 管理（`session` 可读写、`bearer` 只读、`local` 隐藏）、**原生新增：多服务器管理与本地缓存清理** | `/accounts/*`、`/settings`、`/storage/*`、`/notification-channels/*`、`/auth/api-keys*` |
+| 8 | **博主（Creators）** | `/creators`、`/creators/:id` | 按账号订阅、添加或绑定本地博主、合并、同步，详情联动作品筛选、任务与导入 | `/creators/*`、`/works?creator_id=...` |
 | +1 | **沉浸式刷库（ImmersiveFeed）** | 原生新增 | 从作品库 / 已失效 / 收藏夹 / 作者页任意作品无缝进入全屏垂直分页刷库，复用当前筛选快照与游标续加载，3 槽位 `AVPlayer` 池 | 复用 `GET /works`（`cursor` 模式）+ `GET /works/{id}` 滑窗预取 |
 
 ### 0.3 高风险后端边界速览（源码核对结论）
@@ -506,6 +507,7 @@ public struct StoredSessionCookie: Codable, Equatable, Sendable {
 
 ```swift
 public struct ServerCapabilities: Equatable, Sendable {
+    public let canManageStorage: Bool
     public let canManageNotificationChannels: Bool
     public let canViewApiKeys: Bool
     public let canManageApiKeys: Bool
@@ -519,6 +521,7 @@ public struct ServerCapabilities: Equatable, Sendable {
     ) -> ServerCapabilities {
         guard authenticated else {
             return .init(
+                canManageStorage: false,
                 canManageNotificationChannels: false,
                 canViewApiKeys: false,
                 canManageApiKeys: false,
@@ -529,6 +532,7 @@ public struct ServerCapabilities: Equatable, Sendable {
         switch (authMode, method) {
         case (.local, _):
             return .init(
+                canManageStorage: true,
                 canManageNotificationChannels: true,
                 canViewApiKeys: false,
                 canManageApiKeys: false,
@@ -537,6 +541,7 @@ public struct ServerCapabilities: Equatable, Sendable {
             )
         case (.password, .sessionCookie):
             return .init(
+                canManageStorage: true,
                 canManageNotificationChannels: true,
                 canViewApiKeys: true,
                 canManageApiKeys: true,
@@ -545,6 +550,7 @@ public struct ServerCapabilities: Equatable, Sendable {
             )
         case (.password, .apiKey):
             return .init(
+                canManageStorage: false,
                 canManageNotificationChannels: false,
                 canViewApiKeys: true,
                 canManageApiKeys: false,
@@ -858,7 +864,7 @@ stateDiagram-v2
   - **iOS**：`scenePhase` 离开 `.active` 进入 `.background` 后，等待 `5` 秒宽限（兼容短暂切出复制链接/通知下拉），随后主动取消 SSE 任务释放服务端槽位，**保留 `lastEventID`**；回到 `.active` 时立即续连，无缝回放期间错过的事件。
   - **macOS**：App 在前后台运行期间保持单一共享连接（多窗口共享同一个 `VaultSession.sseClient`，绝不每窗口开一条流）；收到 `NSWorkspace.willSleepNotification` 时主动断开，收到 `NSWorkspace.didWakeNotification` 时重连并附带 `.resync`。
 
-### 5.3 全部 10 种 SSE 事件类型契约表
+### 5.3 SSE 事件类型契约表
 
 已核对全仓 `event_bus.py`、`downloader.py`、`sync_coordinator.py`、`importers/service.py`、`account_service.py`、`notifier.py` 与 `useEventStream.ts`：
 
@@ -979,7 +985,7 @@ public enum DyVaultError: Error, Sendable {
 
 > 本地化错误码词典 `ErrorMessageCatalog` 对齐 `frontend/src/utils/labels.ts:99-204`，覆盖全部通用错误、鉴权限流、导入错误码与 `NOTIFICATION_*` 推送错误码；后端 `details` 已脱敏，客户端展示前仍对未知 `transport` 错误经过 `Redactor.redact`。
 
-### 6.3 全部 63 个 `/api/v1` 端点清单
+### 6.3 `/api/v1` 端点清单
 
 鉴权标记说明：`Public` = 无需凭据；`Auth` = `local` / `session` / `bearer`；`CSRF*` = 强制同源 `Origin`（含 `local` 模式）；`CSRF-S` = 仅 `session` 模式强制同源 `Origin`（客户端对 `local` 与 `session` 所有写请求统一附带）；`Pwd-Any` = `password` 模式下 `session` 与 `bearer` 均可（`local` 返回 `403`）；`Pwd-Session` = 仅 `password + session`（其余 `403`）；`Manage-Notify` = `local` 或 `password + session`（`password + bearer` 返回 `403`）。
 
@@ -1102,6 +1108,21 @@ public enum DyVaultError: Error, Sendable {
 | `POST` | `/api/v1/notification-channels/{channel_id}/test` | `200` | `Manage-Notify` + `CSRF-S` | `channel_id: RecordID` | `NotificationTestResult(ok, error_code?, message, sent_at?)`（单通道限流 1 次/5 s 返 `429` + `Retry-After: 5`；SSRF 返 `403 SSRF_BLOCKED`） |
 
 > 注：非 `/api/v1` 辅助文档端点 `/api/openapi.json`、`/api/docs`、`/api/redoc` 客户端不调用。
+
+#### L. 博主订阅与智能创作者导入
+
+- 原生 API 请求携带 `X-DyVault-Capabilities: creators`，启用博主相关统计、博主同步范围和扩展账号字段。任务与概览查询也可显式使用 `include_creator_scopes=true`。鉴权能力仍由 `ServerCapabilities` 根据服务器模式、客户端凭据类型和登录状态推导。
+- 博主 API 支持关注列表或链接预览、订阅、更新、绑定、合并和同步。任务输入以 `creator_id` 指定单个博主，任务返回的 `target_ref` 用于跳转详情，`target_creator_nickname` 用于快照标题。
+- 目录导入可按作品来源归入博主。现有博主目标和智能分组共用批次预检流程。智能分组通过 `creator-groups`、`creator-config` 与 `creator-groups/remap` 加载预估、映射和候选明细，提交前展示新建、归入、跳过及冲突预测。作品与本地博主的关系由服务器在提交时建立。
+- 外部预览头像走独立 `ExternalPreviewImageCache`。其无凭据会话限制可接收的 URL 和响应并使用短时内存缓存。已归档头像继续通过同源认证图片缓存加载。
+
+#### M. 外接存储与库迁移
+
+- `VaultWorkspace` 在免密或密码会话下读取 `/storage`，聚合健康、活动迁移、读回状态和清理结果。密码服务器的 API Key 连接跳过 `/storage*`，客户端以 `/system/stats` 提供基础摘要。离线和只读暂停写入，迁移期间暂停新建同步、下载和导入。只读源可迁移并保留源文件，离线源可切换路径或恢复默认。
+- 设置页在前台编辑目标或确认恢复默认时，每 4 秒读取阻塞状态。路径探测以输入文本、迁移模式和当前配置路径作为结果身份，迁移与仅切换提交服务端探测返回的路径。恢复默认由 `/storage/reset-to-default` 解析部署配置。
+- 提交冲突返回的确认要求在本次确认窗中逐项累加。同步、下载与导入阻塞状态刷新后由用户检查和再次提交。旧目录清理提交迁移记录中的原始 `source_path`，清单校验和文件删除由服务端执行。
+- `storage.migration.progress` 提供迁移计数，`storage.migration.updated` 和 `storage.location.updated` 触发详情、统计与媒体库失效刷新。SSE 断开时活动操作轮询快照。同步切换结果在输出成功提示前登记迁移 ID，用于对同一次 SSE 完成通知去重。
+- 已读回执按服务器隔离并绑定迁移结果版本。隐藏旧库备份提示按服务器、迁移 ID 与创建时间持久化。历史记录仍可查看明细及可执行的清理入口。
 
 ### 6.4 核心枚举真值表
 

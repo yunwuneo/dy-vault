@@ -15,7 +15,7 @@ struct SecuritySettingsSection: View {
 
     var body: some View {
         Form {
-            GlobalBannersView(workspace: workspace)
+            GlobalBannersView(workspace: workspace).listRow
             if local {
                 Section("访问安全") {
                     LabeledContent("访问模式", value: "本机免登录")

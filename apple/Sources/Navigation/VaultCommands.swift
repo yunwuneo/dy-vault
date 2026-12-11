@@ -38,7 +38,7 @@ struct VaultCommands: Commands {
             }
         }
         CommandGroup(replacing: .newItem) {
-            Button("单链归档…") { context?.router.sheet = .ingest }
+            Button("单链归档…") { context?.router.openIngest() }
                 .keyboardShortcut("n")
                 .disabled(context == nil || context?.router.sheet == .workDetail || context?.router.sheet == .immersive)
             Button("本地离线导入…") { context?.router.navigate(.imports) }
@@ -84,7 +84,7 @@ struct VaultCommands: Commands {
                 .disabled(context.map {
                     guard $0.router.sheet == nil else { return true }
                     switch $0.router.destination {
-                    case .library, .unavailable, .collection: return false
+                    case .library, .unavailable, .collection, .creator: return false
                     default: return true
                     }
                 } ?? true)
@@ -122,6 +122,54 @@ struct VaultCommands: Commands {
             Button("服务器连接信息") {
                 context?.router.allowLeavingImport(serverChange: true) { context?.router.sheet = .servers }
             }.disabled(context == nil)
+        }
+    }
+}
+#endif
+
+#if os(macOS)
+struct VaultNavigationKeyHandler: NSViewRepresentable {
+    let workspace: VaultWorkspace
+
+    func makeNSView(context: Context) -> KeyView { KeyView(workspace: workspace) }
+    func updateNSView(_ view: KeyView, context: Context) { view.workspace = workspace }
+    static func dismantleNSView(_ view: KeyView, coordinator: ()) { view.removeMonitor() }
+
+    final class KeyView: NSView {
+        var workspace: VaultWorkspace
+        private var router: VaultRouter { workspace.router }
+        private var monitor: Any?
+
+        init(workspace: VaultWorkspace) {
+            self.workspace = workspace
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        func removeMonitor() {
+            guard let monitor else { return }
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            removeMonitor()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window = self.window, event.window === window,
+                      self.workspace.authorized, self.router.sheet == nil, !self.router.sheetDismissDisabled, !event.isARepeat,
+                      event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+                      !(window.firstResponder is NSTextView) else { return event }
+                switch event.charactersIgnoringModifiers?.lowercased() {
+                case "c": self.router.navigate(.creators)
+                case "a" where self.router.destination == .creators
+                    && self.workspace.scopedAccounts.contains(where: { !$0.isArchived }): self.router.sheet = .addCreator
+                default: return event
+                }
+                return nil
+            }
         }
     }
 }

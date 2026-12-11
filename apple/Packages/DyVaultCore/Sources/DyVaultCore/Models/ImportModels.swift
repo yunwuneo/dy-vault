@@ -40,10 +40,20 @@ public struct ImportDirectoryEntry: Codable, Equatable, Sendable {
 
 public struct ImportDirectoriesView: Codable, Equatable, Sendable {
     public let subpath: String
+    public let directFileCount: Int64
     public let parentSubpath: String?
     public let entries: [ImportDirectoryEntry]
 
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        subpath = try fields.decode(String.self, forKey: .subpath)
+        directFileCount = try fields.decodeIfPresent(Int64.self, forKey: .directFileCount) ?? 0
+        parentSubpath = try fields.decodeIfPresent(String.self, forKey: .parentSubpath)
+        entries = try fields.decode([ImportDirectoryEntry].self, forKey: .entries)
+    }
+
     private enum CodingKeys: String, CodingKey {
+        case directFileCount = "direct_file_count"
         case subpath
         case parentSubpath = "parent_subpath"
         case entries
@@ -66,6 +76,16 @@ public struct ImportUploadFilesView: Codable, Equatable, Sendable {
 
 public struct ImportBatchView: Codable, Equatable, Sendable, Identifiable {
     public let id: RecordID
+    public let targetMode: ImportTargetMode
+    public let targetAccountID: RecordID?
+    public let targetAccountLabel: String?
+    public let creatorStrategy: ImportCreatorStrategy?
+    public let defaultCreatorID: RecordID?
+    public let defaultCreatorName: String?
+    public let stripUploadRoot: Bool?
+    public let itemsUnassignedCreator: Int64
+    public let creatorGroupsCount: Int64
+    public let committedCreators: [ImportCommittedCreatorView]
     public let mode: ImportMode
     public let status: ImportStatus
     public let sourceSubpath: String?
@@ -103,7 +123,68 @@ public struct ImportBatchView: Codable, Equatable, Sendable, Identifiable {
     public let createdAt: Date
     public let updatedAt: Date
 
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(RecordID.self, forKey: .id)
+        targetMode = try fields.decodeIfPresent(ImportTargetMode.self, forKey: .targetMode) ?? .library
+        targetAccountID = try fields.decodeIfPresent(RecordID.self, forKey: .targetAccountID)
+        targetAccountLabel = try fields.decodeIfPresent(String.self, forKey: .targetAccountLabel)
+        creatorStrategy = try fields.decodeIfPresent(ImportCreatorStrategy.self, forKey: .creatorStrategy)
+        defaultCreatorID = try fields.decodeIfPresent(RecordID.self, forKey: .defaultCreatorID)
+        defaultCreatorName = try fields.decodeIfPresent(String.self, forKey: .defaultCreatorName)
+        stripUploadRoot = try fields.decodeIfPresent(Bool.self, forKey: .stripUploadRoot)
+        itemsUnassignedCreator = try fields.decodeIfPresent(Int64.self, forKey: .itemsUnassignedCreator) ?? 0
+        creatorGroupsCount = try fields.decodeIfPresent(Int64.self, forKey: .creatorGroupsCount) ?? 0
+        committedCreators = try fields.decodeIfPresent([ImportCommittedCreatorView].self, forKey: .committedCreators) ?? []
+        mode = try fields.decode(ImportMode.self, forKey: .mode)
+        status = try fields.decode(ImportStatus.self, forKey: .status)
+        sourceSubpath = try fields.decodeIfPresent(String.self, forKey: .sourceSubpath)
+        recursive = try fields.decode(Bool.self, forKey: .recursive)
+        note = try fields.decodeIfPresent(String.self, forKey: .note)
+        uploadedFiles = try fields.decode(Int64.self, forKey: .uploadedFiles)
+        uploadedBytes = try fields.decode(Int64.self, forKey: .uploadedBytes)
+        scannedEntries = try fields.decode(Int64.self, forKey: .scannedEntries)
+        scannedFiles = try fields.decode(Int64.self, forKey: .scannedFiles)
+        ignoredFiles = try fields.decode(Int64.self, forKey: .ignoredFiles)
+        previewTruncated = try fields.decode(Bool.self, forKey: .previewTruncated)
+        truncationReason = try fields.decodeIfPresent(String.self, forKey: .truncationReason)
+        itemsTotal = try fields.decode(Int64.self, forKey: .itemsTotal)
+        itemsNew = try fields.decode(Int64.self, forKey: .itemsNew)
+        itemsMerge = try fields.decode(Int64.self, forKey: .itemsMerge)
+        itemsDuplicate = try fields.decode(Int64.self, forKey: .itemsDuplicate)
+        itemsConflict = try fields.decode(Int64.self, forKey: .itemsConflict)
+        itemsError = try fields.decode(Int64.self, forKey: .itemsError)
+        itemsSelected = try fields.decode(Int64.self, forKey: .itemsSelected)
+        itemsProcessed = try fields.decode(Int64.self, forKey: .itemsProcessed)
+        itemsImported = try fields.decode(Int64.self, forKey: .itemsImported)
+        itemsMerged = try fields.decode(Int64.self, forKey: .itemsMerged)
+        itemsSkipped = try fields.decode(Int64.self, forKey: .itemsSkipped)
+        itemsFailed = try fields.decode(Int64.self, forKey: .itemsFailed)
+        bytesTotal = try fields.decode(Int64.self, forKey: .bytesTotal)
+        bytesCopied = try fields.decode(Int64.self, forKey: .bytesCopied)
+        currentStage = try fields.decodeIfPresent(String.self, forKey: .currentStage)
+        currentLabel = try fields.decodeIfPresent(String.self, forKey: .currentLabel)
+        errorCode = try fields.decodeIfPresent(String.self, forKey: .errorCode)
+        errorMessage = try fields.decodeIfPresent(String.self, forKey: .errorMessage)
+        warnings = try fields.decode([String].self, forKey: .warnings)
+        expiresAt = try fields.decodeIfPresent(Date.self, forKey: .expiresAt)
+        startedAt = try fields.decodeIfPresent(Date.self, forKey: .startedAt)
+        finishedAt = try fields.decodeIfPresent(Date.self, forKey: .finishedAt)
+        createdAt = try fields.decode(Date.self, forKey: .createdAt)
+        updatedAt = try fields.decode(Date.self, forKey: .updatedAt)
+    }
+
     private enum CodingKeys: String, CodingKey {
+        case targetMode = "target_mode"
+        case targetAccountID = "target_account_id"
+        case targetAccountLabel = "target_account_label"
+        case creatorStrategy = "creator_strategy"
+        case defaultCreatorID = "default_creator_id"
+        case defaultCreatorName = "default_creator_name"
+        case stripUploadRoot = "strip_upload_root"
+        case itemsUnassignedCreator = "items_unassigned_creator"
+        case creatorGroupsCount = "creator_groups_count"
+        case committedCreators = "committed_creators"
         case id
         case mode
         case status
@@ -174,6 +255,7 @@ public struct ImportFileView: Codable, Equatable, Sendable {
 
 public struct ImportDiffView: Codable, Equatable, Sendable {
     public let existingWorkID: RecordID?
+    public let willAttachCreator: Bool
     public let existingAwemeID: String?
     public let missingAssets: [ImportAssetKey]
     public let existingAssets: [ImportAssetKey]
@@ -182,7 +264,21 @@ public struct ImportDiffView: Codable, Equatable, Sendable {
     public let willWriteRawLatest: Bool
     public let willWriteImportSource: Bool
 
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        existingWorkID = try fields.decodeIfPresent(RecordID.self, forKey: .existingWorkID)
+        willAttachCreator = try fields.decodeIfPresent(Bool.self, forKey: .willAttachCreator) ?? false
+        existingAwemeID = try fields.decodeIfPresent(String.self, forKey: .existingAwemeID)
+        missingAssets = try fields.decode([ImportAssetKey].self, forKey: .missingAssets)
+        existingAssets = try fields.decode([ImportAssetKey].self, forKey: .existingAssets)
+        missingFields = try fields.decode([String].self, forKey: .missingFields)
+        willWriteRawInitial = try fields.decode(Bool.self, forKey: .willWriteRawInitial)
+        willWriteRawLatest = try fields.decode(Bool.self, forKey: .willWriteRawLatest)
+        willWriteImportSource = try fields.decode(Bool.self, forKey: .willWriteImportSource)
+    }
+
     private enum CodingKeys: String, CodingKey {
+        case willAttachCreator = "will_attach_creator"
         case existingWorkID = "existing_work_id"
         case existingAwemeID = "existing_aweme_id"
         case missingAssets = "missing_assets"
@@ -196,6 +292,15 @@ public struct ImportDiffView: Codable, Equatable, Sendable {
 
 public struct ImportItemView: Codable, Equatable, Sendable, Identifiable {
     public let id: RecordID
+    public let detectedCreatorSource: ImportCreatorSource?
+    public let detectedCreatorSecUID: String?
+    public let detectedCreatorName: String?
+    public let creatorGroupKey: String?
+    public let creatorAction: ImportCreatorAction?
+    public let targetCreatorID: RecordID?
+    public let targetCreatorName: String?
+    public let targetCreatorNickname: String?
+    public let hasCreatorOverride: Bool
     public let batchID: RecordID
     public let groupKey: String
     public let detectedAwemeID: String?
@@ -227,7 +332,60 @@ public struct ImportItemView: Codable, Equatable, Sendable, Identifiable {
     public let createdAt: Date
     public let updatedAt: Date
 
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(RecordID.self, forKey: .id)
+        detectedCreatorSource = try fields.decodeIfPresent(ImportCreatorSource.self, forKey: .detectedCreatorSource)
+        detectedCreatorSecUID = try fields.decodeIfPresent(String.self, forKey: .detectedCreatorSecUID)
+        detectedCreatorName = try fields.decodeIfPresent(String.self, forKey: .detectedCreatorName)
+        creatorGroupKey = try fields.decodeIfPresent(String.self, forKey: .creatorGroupKey)
+        creatorAction = try fields.decodeIfPresent(ImportCreatorAction.self, forKey: .creatorAction)
+        targetCreatorID = try fields.decodeIfPresent(RecordID.self, forKey: .targetCreatorID)
+        targetCreatorName = try fields.decodeIfPresent(String.self, forKey: .targetCreatorName)
+        targetCreatorNickname = try fields.decodeIfPresent(String.self, forKey: .targetCreatorNickname)
+        hasCreatorOverride = try fields.decodeIfPresent(Bool.self, forKey: .hasCreatorOverride) ?? false
+        batchID = try fields.decode(RecordID.self, forKey: .batchID)
+        groupKey = try fields.decode(String.self, forKey: .groupKey)
+        detectedAwemeID = try fields.decodeIfPresent(String.self, forKey: .detectedAwemeID)
+        effectiveAwemeID = try fields.decodeIfPresent(String.self, forKey: .effectiveAwemeID)
+        idSource = try fields.decodeIfPresent(String.self, forKey: .idSource)
+        isLocalID = try fields.decode(Bool.self, forKey: .isLocalID)
+        detectedFormat = try fields.decode(ImportFormat.self, forKey: .detectedFormat)
+        confidence = try fields.decode(Double.self, forKey: .confidence)
+        workType = try fields.decode(WorkType.self, forKey: .workType)
+        matchStatus = try fields.decode(ImportMatch.self, forKey: .matchStatus)
+        matchReason = try fields.decodeIfPresent(String.self, forKey: .matchReason)
+        matchedWorkID = try fields.decodeIfPresent(RecordID.self, forKey: .matchedWorkID)
+        selected = try fields.decode(Bool.self, forKey: .selected)
+        commitStatus = try fields.decode(ImportCommitStatus.self, forKey: .commitStatus)
+        committedWorkID = try fields.decodeIfPresent(RecordID.self, forKey: .committedWorkID)
+        displayTitle = try fields.decode(String.self, forKey: .displayTitle)
+        authorNickname = try fields.decode(String.self, forKey: .authorNickname)
+        publishedAt = try fields.decodeIfPresent(Date.self, forKey: .publishedAt)
+        totalSourceBytes = try fields.decode(Int64.self, forKey: .totalSourceBytes)
+        primarySha256 = try fields.decodeIfPresent(String.self, forKey: .primarySha256)
+        parsedMetadata = try fields.decode([String: JSONValue].self, forKey: .parsedMetadata)
+        metadataOnly = try fields.decode(Bool.self, forKey: .metadataOnly)
+        overrides = try fields.decodeIfPresent([String: JSONValue].self, forKey: .overrides)
+        files = try fields.decode([ImportFileView].self, forKey: .files)
+        diff = try fields.decode(ImportDiffView.self, forKey: .diff)
+        warnings = try fields.decode([String].self, forKey: .warnings)
+        errorCode = try fields.decodeIfPresent(String.self, forKey: .errorCode)
+        errorMessage = try fields.decodeIfPresent(String.self, forKey: .errorMessage)
+        createdAt = try fields.decode(Date.self, forKey: .createdAt)
+        updatedAt = try fields.decode(Date.self, forKey: .updatedAt)
+    }
+
     private enum CodingKeys: String, CodingKey {
+        case detectedCreatorSource = "detected_creator_source"
+        case detectedCreatorSecUID = "detected_creator_sec_uid"
+        case detectedCreatorName = "detected_creator_name"
+        case creatorGroupKey = "creator_group_key"
+        case creatorAction = "creator_action"
+        case targetCreatorID = "target_creator_id"
+        case targetCreatorName = "target_creator_name"
+        case targetCreatorNickname = "target_creator_nickname"
+        case hasCreatorOverride = "has_creator_override"
         case id
         case batchID = "batch_id"
         case groupKey = "group_key"

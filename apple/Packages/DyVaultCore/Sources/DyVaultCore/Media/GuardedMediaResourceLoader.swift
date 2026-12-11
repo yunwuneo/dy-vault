@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// AVFoundation loads from a private scheme so all credentialed range requests use the same redirect guard as the API.
 @MainActor
 final class GuardedMediaResourceLoader: NSObject, @preconcurrency AVAssetResourceLoaderDelegate {
+    private(set) var lastError: DyVaultError?
     private let api: APIClient
     private let assetID: RecordID
     private let epoch: UInt64
@@ -38,7 +39,10 @@ final class GuardedMediaResourceLoader: NSObject, @preconcurrency AVAssetResourc
                 try await load(request)
                 if !Task.isCancelled { request.finishLoading() }
             } catch {
-                if !Task.isCancelled { request.finishLoading(with: error) }
+                if !Task.isCancelled {
+                    lastError = error as? DyVaultError
+                    request.finishLoading(with: error)
+                }
             }
         }
         return true
@@ -101,6 +105,7 @@ final class GuardedMediaResourceLoader: NSObject, @preconcurrency AVAssetResourc
     }
 
     private func fillInformation(_ request: AVAssetResourceLoadingRequest, response: HTTPURLResponse) {
+        if response.statusCode == 200 || response.statusCode == 206 { lastError = nil }
         guard let info = request.contentInformationRequest else { return }
         if let mime = response.mimeType { info.contentType = UTType(mimeType: mime)?.identifier }
         if let range = response.value(forHTTPHeaderField: "Content-Range"),

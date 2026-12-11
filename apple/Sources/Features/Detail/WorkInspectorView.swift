@@ -92,6 +92,9 @@ struct WorkInspectorView: View {
         let required = failed.filter { !isOptional($0) }.count
         let optional = failed.count - required
         let pending = detail.mediaAssets.filter { $0.status == .pending || $0.status == .downloading }.count
+        if let pause = workspace.writePause {
+            VaultNotice(pause.message, tone: .warn, icon: "externaldrive.badge.exclamationmark")
+        }
         if required > 0 || optional > 0 || pending > 0 {
             let parts = [required > 0 ? "\(required) 个必需资产失败" : nil,
                          optional > 0 ? "\(optional) 个可选资产失败" : nil,
@@ -124,6 +127,10 @@ struct WorkInspectorView: View {
                 Text(signature).font(.subheadline).lineLimit(fullSignature ? nil : 2).textSelection(.enabled)
                 Button(fullSignature ? "收起签名" : "展开签名") { fullSignature.toggle() }.font(.caption)
             }
+            if let first = detail.creators.first(where: { $0.state == .present }) ?? detail.creators.first {
+                Button("博主主页", systemImage: "person.crop.rectangle") { openCreator(first.creatorID) }
+                    .buttonStyle(.bordered).font(.caption)
+            }
         }.padding(10).vaultCard(fill: VaultColors.surfaceSubtle)
     }
 
@@ -152,8 +159,8 @@ struct WorkInspectorView: View {
 
     private var sources: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("所属来源与收藏夹").font(.headline)
-            if detail.relations.isEmpty && detail.collections.isEmpty { Text("暂无归属").foregroundStyle(.secondary) }
+            Text("所属来源、收藏夹与博主").font(.headline)
+            if detail.relations.isEmpty && detail.collections.isEmpty && detail.creators.isEmpty { Text("暂无归属").foregroundStyle(.secondary) }
             ForEach(detail.relations.prefix(moreRelations ? detail.relations.count : 6)) { relation in
                 let title = SourceBucket(rawValue: relation.sourceType.rawValue)?.title ?? relation.sourceType.rawValue
                 let label = relationTitle(title, account: relation.accountLabel ?? relation.accountNickname,
@@ -178,13 +185,29 @@ struct WorkInspectorView: View {
                     workspace.router.openCollection(membership.collectionID)
                 }.buttonStyle(.plain).foregroundStyle(VaultColors.accentText)
             }
-            if detail.relations.count + detail.collections.count > 6 {
+            VaultFlowLayout {
+                ForEach(detail.creators.prefix(moreRelations ? detail.creators.count : 6)) { membership in
+                    Button { openCreator(membership.creatorID) } label: {
+                        CreatorChipView(session: workspace.session, nickname: relationTitle(membership.nickname,
+                                        account: membership.accountLabel ?? membership.accountNickname,
+                                        archived: membership.accountArchivedAt != nil,
+                                        removed: membership.state != .present || membership.creatorState == .unsubscribed),
+                                        isLocal: membership.isLocal)
+                    }.buttonStyle(.plain)
+                }
+            }
+            if detail.relations.count + detail.collections.count > 6 || detail.creators.count > 6 {
                 Button(moreRelations ? "收起来源" : "展开全部来源") { moreRelations.toggle() }
             }
             if work.hasImportSource {
                 Button("查看导入原始元数据", systemImage: "doc.text") { showRaw(.importSource) }
             }
         }.font(.subheadline)
+    }
+
+    private func openCreator(_ id: RecordID) {
+        onNavigate()
+        workspace.router.openCreator(id)
     }
 
     private var dates: some View {
@@ -224,7 +247,7 @@ struct WorkInspectorView: View {
             }.font(.subheadline)
             DisclosureGroup("原始快照 JSON", isExpanded: $rawExpanded) {
                 if rawExpanded {
-                    RawJsonViewer(session: workspace.session, work: work, variant: $rawVariant).padding(.top, 9)
+                    RawJsonViewer(workspace: workspace, work: work, variant: $rawVariant, onNavigate: onNavigate).padding(.top, 9)
                 }
             }.id("inspector-raw")
         }

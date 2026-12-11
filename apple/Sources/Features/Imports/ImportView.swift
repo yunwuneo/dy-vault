@@ -15,6 +15,11 @@ struct ImportView: View {
             VStack(alignment: .leading, spacing: 16) {
                 GlobalBannersView(workspace: workspace)
                 header
+                if let pause = workspace.writePause {
+                    VaultNotice(status: .init(pause.message, .warn, "externaldrive.badge.exclamationmark")) {
+                        Button("存储与迁移") { workspace.router.openSettings(.storage(.overview)) }
+                    }
+                }
                 VaultWorkflowSteps(titles: ["选择来源", "预检审阅", "导入与结果"],
                                    current: model.step, finished: model.batch?.status == .succeeded,
                                    active: model.uploading || model.batch?.status.isActive == true)
@@ -35,6 +40,12 @@ struct ImportView: View {
                     .padding(.horizontal, 16).padding(.vertical, 6)
                     .frame(maxWidth: 1040)
             }
+        }
+        .onChange(of: workspace.router.importPreset, initial: true) { _, preset in
+            guard let preset, !model.busy, !model.uploading else { return }
+            model.newImport()
+            model.target = .init(preset: preset)
+            workspace.router.importPreset = nil
         }
         .task { await model.refresh() }
         .task { await model.observeEvents() }
@@ -60,7 +71,7 @@ struct ImportView: View {
 
     private var header: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top) { heading; Spacer(); disk }.fixedSize(horizontal: true, vertical: false)
+            HStack(alignment: .top) { heading; Spacer(); disk }
             VStack(alignment: .leading, spacing: 5) { heading; disk }
         }
     }
@@ -73,7 +84,7 @@ struct ImportView: View {
     }
 
     @ViewBuilder private var disk: some View {
-        if let free = workspace.stats?.libraryFreeBytes {
+        if !workspace.storageOffline, let free = workspace.storageStatus?.libraryDisk.freeBytes ?? workspace.stats?.libraryFreeBytes {
             Label("/library 剩余 \(VaultFormat.bytes(free))", systemImage: "internaldrive")
                 .vaultNumber(.caption).foregroundStyle(.secondary)
         }
@@ -120,7 +131,7 @@ struct ImportView: View {
                 .vaultNumber(.subheadline)
             HStack {
                 Button("识别已接收的文件") { model.scanStaged(batch.id) }
-                    .buttonStyle(.borderedProminent).disabled(batch.uploadedFiles == 0)
+                    .buttonStyle(.borderedProminent).disabled(batch.uploadedFiles == 0 || model.writesDisabled)
                 Button("取消上传", role: .destructive) { model.askToCancel(batch) }.buttonStyle(.bordered)
             }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(14).vaultCard().disabled(model.busy)
@@ -159,6 +170,8 @@ final class ImportWorkbench {
     var confirmation: ImportConfirmation?
     var busy = false
     var attachDuplicate = false
+    var attachCreatorOnDuplicate = true
+    var target: ImportTargetDraft
     var historyRevision = 0
     var selectedNew: Int64?
     var selectedMerge: Int64?
@@ -177,7 +190,13 @@ final class ImportWorkbench {
     private var lastUploadSample: (date: Date, bytes: Int64)?
     private var eventBatches: [RecordID: ImportBatchView] = [:]
 
-    init(workspace: VaultWorkspace) { self.workspace = workspace }
+    init(workspace: VaultWorkspace) {
+        self.workspace = workspace
+        self.target = .init(accountID: workspace.session.selectedAccountID)
+    }
+
+    var writesDisabled: Bool { busy || uploading || workspace.writePause != nil }
+
 
     var api: APIClient { workspace.session.api }
     var step: Int {
@@ -227,7 +246,13 @@ final class ImportWorkbench {
                 }
                 if !uploading || value.status != .uploading { historyRevision += 1 }
             case .resync:
-                if let batch { await refreshBatch(batch.id) }
+                if let previous = batch {
+                    await refreshBatch(previous.id)
+                    if let batch, batch.id == previous.id,
+                       previous.status == .previewReady, batch.status == .previewReady, batch != previous, !busy {
+                        needsReviewRefresh += 1
+                    }
+                }
                 historyRevision += 1
             default:
                 break
@@ -243,14 +268,14 @@ final class ImportWorkbench {
     }
 
     func startScan(_ input: ImportScanInput) {
-        run {
+        runWrite {
             let value = try await self.api.createImportScan(input)
             self.activate(value)
         }
     }
 
     func scanStaged(_ id: RecordID) {
-        run { self.apply(try await self.api.scanImportUpload(id)) }
+        runWrite { self.apply(try await self.api.scanImportUpload(id)) }
     }
 
     func newImport() {
@@ -258,6 +283,7 @@ final class ImportWorkbench {
         batch = nil
         issue = nil
         attachDuplicate = false
+        attachCreatorOnDuplicate = true
         selectedNew = nil
         selectedMerge = nil
         selectedDuplicates = nil
@@ -284,7 +310,7 @@ final class ImportWorkbench {
         confirmation = .init(title: "删除批次记录？",
                              message: "批次 #\(batch.id) 的记录和暂存文件将删除。已归档的作品和媒体会保留。",
                              button: "删除记录") {
-            self.run {
+            self.runWrite {
                 try await self.api.deleteImportBatch(batch.id)
                 if self.batch?.id == batch.id { self.batch = nil }
             }
@@ -294,11 +320,14 @@ final class ImportWorkbench {
     func askToRescan(_ batch: ImportBatchView) {
         confirmation = .init(title: "重新扫描目录？", message: "当前预检和已保存的修正将由新批次取代。",
                              button: "重新扫描") {
-            self.run {
+            self.runWrite {
                 let cancelled = try await self.api.cancelImportBatch(batch.id)
                 self.apply(cancelled)
                 let result = try await self.api.createImportScan(
-                    .init(subpath: batch.sourceSubpath ?? "", recursive: batch.recursive, note: batch.note)
+                    .init(subpath: batch.sourceSubpath ?? "", recursive: batch.recursive, note: batch.note,
+                          options: .init(targetMode: batch.targetMode, targetAccountID: batch.targetAccountID,
+                                         creatorStrategy: batch.creatorStrategy, defaultCreatorID: batch.defaultCreatorID,
+                                         defaultCreatorName: batch.defaultCreatorName))
                 )
                 self.activate(result)
             }
@@ -306,12 +335,33 @@ final class ImportWorkbench {
     }
 
     func commit(_ id: RecordID) {
-        run {
+        runWrite {
+            let creatorMode = self.batch?.targetMode == .creator
             let value = try await self.api.commitImportBatch(
-                id, .init(attachRelationOnDuplicate: self.attachDuplicate && self.selectedDuplicates != 0)
+                id, .init(attachRelationOnDuplicate: !creatorMode && self.attachDuplicate && self.selectedDuplicates != 0,
+                          attachCreatorOnDuplicate: creatorMode ? self.attachCreatorOnDuplicate : nil)
             )
             self.apply(value)
         }
+    }
+
+    func runWrite(_ action: @escaping () async throws -> Void) {
+        guard workspace.writePause == nil else { issue = workspace.writePause?.message; return }
+        run(action)
+    }
+
+    func remap(_ id: RecordID, _ input: ImportCreatorRemap) async throws {
+        guard !writesDisabled else {
+            throw DyVaultError.clientValidation(workspace.writePause?.message ?? "批次正在处理")
+        }
+        busy = true
+        defer {
+            busy = false
+            eventBatches.removeAll()
+            historyRevision += 1
+        }
+        apply(try await api.remapImportCreatorGroup(id, input))
+        needsReviewRefresh += 1
     }
 
     func run(_ action: @escaping () async throws -> Void) {
@@ -339,13 +389,14 @@ final class ImportWorkbench {
     private func activate(_ value: ImportBatchView) {
         batch = eventBatches[value.id].flatMap { $0.updatedAt >= value.updatedAt ? $0 : nil } ?? value
         attachDuplicate = false
+        attachCreatorOnDuplicate = true
         selectedNew = nil
         selectedMerge = nil
         selectedDuplicates = nil
     }
 
-    func startUpload(_ selection: [ImportLocalFile], note: String?) {
-        guard let config, !uploading, !busy, !selection.isEmpty else { return }
+    func startUpload(_ selection: [ImportLocalFile], note: String?, options: ImportCreatorOptions) {
+        guard let config, !writesDisabled, !selection.isEmpty else { return }
         uploading = true
         uploadCanceled = false
         issue = nil
@@ -375,7 +426,7 @@ final class ImportWorkbench {
                 historyRevision += 1
             }
             do {
-                let staged = try await api.createImportUpload(.init(note: note))
+                let staged = try await api.createImportUpload(.init(note: note, options: options))
                 stagedID = staged.id
                 activate(staged)
                 if uploadCanceled { throw CancellationError() }
@@ -388,6 +439,7 @@ final class ImportWorkbench {
                     await self.acceptedChunk(result, token: token)
                 })
                 try Task.checkCancellation()
+                if let pause = workspace.writePause { throw DyVaultError.clientValidation(pause.message) }
                 let scanning = try await api.scanImportUpload(staged.id)
                 if uploadCanceled { throw CancellationError() }
                 apply(scanning)

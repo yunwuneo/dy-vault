@@ -26,19 +26,20 @@ extension WorkSummary {
 }
 
 extension WorksFilter {
-    var advancedFilterCount: Int {
-        [workType != nil, codec != .all, authorSecUID != nil, publishedFrom != nil,
+    func advancedFilterCount(creatorPage: Bool = false) -> Int {
+        [workType != nil, codec != .all, authorSecUID != nil, creatorID != nil && !creatorPage, publishedFrom != nil,
          publishedTo != nil, !includeRemovedRelations].filter { $0 }.count
     }
 
     func sourceOrderIssue(accounts: Int, accountsLoaded: Bool) -> String? {
-        if source == .localImport { return "本地导入无源列表顺序" }
-        if (collectionID != nil) == (source != .all) { return "需选单一来源或收藏夹" }
-        if collectionID == nil, accountID == nil {
-            if !accountsLoaded { return "正在确认账号范围" }
-            if accounts > 1 { return "请先选择单个账号" }
+        var candidate = self
+        candidate.sort = .sourceOrder
+        let count = accountsLoaded ? accounts : max(2, accounts)
+        return switch candidate.sourceOrderIssue(allAccountsCount: count) {
+        case .requiresSingleRemoteDimension: "请选择单一来源、收藏夹或博主"
+        case .accountRequired: accountsLoaded ? "请先选择单个账号" : "正在确认账号范围"
+        case nil: nil
         }
-        return nil
     }
 }
 
@@ -49,6 +50,8 @@ extension VaultDestination {
         case .unavailable:
             filter.availability = .unavailable
             filter.sort = .disappearedDesc
+        case .creator(let id):
+            filter.creatorID = id
         case .collection(let id):
             filter.collectionID = id
             filter.sort = .sourceOrder
@@ -66,6 +69,7 @@ extension WorkSourceFilter {
         case .bookmark: "收藏"
         case .manualURL: "手动"
         case .localImport: "导入"
+        case .creator: "博主作品"
         }
     }
 }

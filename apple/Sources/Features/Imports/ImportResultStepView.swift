@@ -21,6 +21,9 @@ struct ImportResultStepView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             summary
+            if batch.status.isTerminal && batch.targetMode == .creator && !batch.committedCreators.isEmpty {
+                ImportCreatorResultsCard(workspace: model.workspace, creators: batch.committedCreators)
+            }
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("结果明细").font(.headline)
@@ -109,7 +112,8 @@ struct ImportResultStepView: View {
                 model.workspace.router.openLibrary(source: .localImport)
             }.buttonStyle(.borderless)
         }
-        Button("删除批次记录", systemImage: "trash", role: .destructive) { model.askToDelete(batch) }.buttonStyle(.borderless)
+        Button("删除批次记录", systemImage: "trash", role: .destructive) { model.askToDelete(batch) }
+            .buttonStyle(.borderless).disabled(model.writesDisabled)
     }
 
     private func metric(_ title: String, _ value: Int64, tone: Color) -> some View {

@@ -36,6 +36,9 @@ struct DownloadQueuePanel: View {
                 Button("刷新下载", systemImage: "arrow.clockwise") { Task { await load() } }
                     .labelStyle(.iconOnly).vaultHitTarget().disabled(pages.loading)
             }
+            if let pause = workspace.writePause {
+                Text(pause.message).font(.caption).foregroundStyle(VaultColors.warnText)
+            }
             ViewThatFits(in: .horizontal) {
                 picker.pickerStyle(.segmented)
                 picker.pickerStyle(.menu)
@@ -123,6 +126,11 @@ private struct DownloadQueueRow: View {
             }
             .font(.caption).foregroundStyle(VaultColors.textSecondary)
             if status == .running { progress }
+            if status == .running || status == .queued, let jobID = item.jobID {
+                Button("查看所属任务", systemImage: "list.bullet.rectangle") {
+                    workspace.router.openJobs(.history(jobID))
+                }.buttonStyle(.borderless)
+            }
             if attention {
                 if let error = item.lastError, !error.isEmpty {
                     DisclosureGroup("错误详情") {
@@ -139,7 +147,7 @@ private struct DownloadQueueRow: View {
                     Button("立即重试", systemImage: "arrow.clockwise") {
                         workspace.retryRemoteWork(item.workID, awemeID: item.awemeID, account: account)
                     }
-                    .disabled(workspace.mutationPending || !account.canSync)
+                    .disabled(workspace.mutationPending || workspace.writePause != nil || !account.canSync)
                 }
             }
         }

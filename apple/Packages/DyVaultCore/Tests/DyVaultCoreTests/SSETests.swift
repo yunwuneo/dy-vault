@@ -136,7 +136,7 @@ private func importBatchJSON(_ id: RecordID, status: String) -> String {
     try await Task.sleep(for: .milliseconds(20))
     let removalIndex = try #require(applied.lastIndex(of: .removeDownload(terminal.progress.taskID)))
     #expect(!applied.suffix(from: applied.index(after: removalIndex)).contains {
-        if case .batch(let downloads, _) = $0 { return downloads[terminal.progress.taskID] != nil }
+        if case .batch(let downloads, _, _) = $0 { return downloads[terminal.progress.taskID] != nil }
         return false
     })
 }

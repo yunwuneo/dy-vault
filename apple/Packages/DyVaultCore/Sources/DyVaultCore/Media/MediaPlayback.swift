@@ -31,7 +31,7 @@ public enum CodecCompatibility: Equatable, Sendable {
 
 public enum MediaPlaybackFailure: Sendable, Equatable {
     case authenticationRequired, redirect, assetNotReady, missingFile, restartFromBeginning, decodeFailed
-    case requestFailed
+    case requestFailed, storageOffline
 }
 
 public struct MediaStreamRequest: Sendable {
@@ -59,13 +59,16 @@ public struct MediaStreamRequestBuilder: Sendable {
         return .init(url: url, assetID: id, headers: snapshot.headers, authEpoch: snapshot.epoch)
     }
 
-    public func diagnoseFailure(assetID: RecordID, assetEpoch: UInt64) async -> MediaPlaybackFailure {
+    public func diagnoseFailure(assetID: RecordID, assetEpoch: UInt64, loaderError: DyVaultError? = nil) async -> MediaPlaybackFailure {
+        if loaderError?.isStorageOffline == true || loaderError?.isStorageReadOnly == true { return .storageOffline }
         do {
             _ = try await api.headMedia(assetID, assetEpoch: assetEpoch)
             return .decodeFailed
         } catch DyVaultError.unexpectedRedirect {
             return .redirect
-        } catch DyVaultError.api(let status, _, _, _, _) {
+        } catch let error as DyVaultError {
+            if error.isStorageOffline || error.isStorageReadOnly { return .storageOffline }
+            guard case .api(let status, _, _, _, _) = error else { return .requestFailed }
             switch status {
             case 401: return .authenticationRequired
             case 404: return .missingFile

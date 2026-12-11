@@ -72,17 +72,31 @@ struct StatusBadge: View {
     @Environment(\.colorSchemeContrast) private var contrast
     let status: StatusPresentation
 
-    init(_ status: StatusPresentation) { self.status = status }
+    var pulse = false
+    var dashed = false
+    var dotOnly = false
+
+    init(_ status: StatusPresentation, pulse: Bool = false, dashed: Bool = false, dotOnly: Bool = false) {
+        self.status = status
+        self.pulse = pulse
+        self.dashed = dashed
+        self.dotOnly = dotOnly
+    }
 
     var body: some View {
-        Label(status.title, systemImage: status.icon)
+        Label {
+            Text(status.title)
+        } icon: {
+            if pulse || dotOnly { StatusIndicator(status: status, pulse: pulse) }
+            else { Image(systemName: status.icon) }
+        }
             .font(.caption2.weight(.semibold).monospacedDigit())
             .foregroundStyle(status.tone.text)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(status.tone.fill, in: .capsule)
             .overlay(Capsule().strokeBorder(contrast == .increased ? VaultColors.borderStrong : status.tone.border,
-                                            lineWidth: 1).allowsHitTesting(false))
+                                            style: StrokeStyle(lineWidth: contrast == .increased ? 2 : 1, dash: dashed ? [4, 3] : [])).allowsHitTesting(false))
     }
 }
 
@@ -94,20 +108,27 @@ struct PreservedBadge: View {
     var body: some View {
         if availability != .active && [.archived, .partial].contains(archiveStatus) {
             if onMedia {
-                Label {
-                    Text("已留存").foregroundStyle(VaultColors.overlayPreservedText)
-                } icon: {
-                    Image(systemName: "shield.checkered").foregroundStyle(VaultColors.overlayPreservedIcon)
-                }
-                .font(.caption2.weight(.semibold))
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(VaultColors.overlayPreservedBg, in: .capsule)
-                .overlay(Capsule().strokeBorder(VaultColors.overlayPreservedBorder, lineWidth: 1))
-                .accessibilityLabel("原作品已失效，本地已留存")
+                MediaPreservedBadge(title: "已留存").accessibilityLabel("原作品已失效，本地已留存")
             } else {
                 StatusBadge(.preserved)
             }
         }
+    }
+}
+
+struct MediaPreservedBadge: View {
+    let title: String
+
+    var body: some View {
+        Label {
+            Text(title).foregroundStyle(VaultColors.overlayPreservedText)
+        } icon: {
+            Image(systemName: "shield.checkered").foregroundStyle(VaultColors.overlayPreservedIcon)
+        }
+        .font(.caption2.weight(.semibold))
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(VaultColors.overlayPreservedBg, in: Capsule(style: .continuous))
+        .overlay(Capsule(style: .continuous).strokeBorder(VaultColors.overlayPreservedBorder, lineWidth: 1))
     }
 }
 
@@ -249,6 +270,7 @@ extension SourceBucket {
         case .collection: "收藏夹"
         case .manualURL: "手动入库"
         case .localImport: "本地导入"
+        case .creator: "博主作品"
         }
     }
 }
@@ -286,12 +308,19 @@ extension JobScope {
         case .bookmark: "收藏同步"
         case .collections: "收藏夹同步"
         case .singleCollection: "单个收藏夹"
+        case .creators: "全部博主"
+        case .singleCreator: "单个博主"
         case .manualURL: "单链归档"
         case .retryDownloads: "下载重试"
         }
     }
 
-    var isListSync: Bool { self != .manualURL && self != .retryDownloads }
+    var isListSync: Bool {
+        switch self {
+        case .all, .like, .bookmark, .collections, .singleCollection, .creators, .singleCreator: true
+        case .manualURL, .retryDownloads: false
+        }
+    }
 }
 
 extension AccountView {
@@ -306,5 +335,19 @@ extension AuthMethod {
         case .sessionCookie: "密码会话"
         case .apiKey: "API Key"
         }
+    }
+}
+
+func syncCursorTitle(_ key: String) -> String {
+    if key.hasPrefix("creator:"), let id = RecordID(key.dropFirst("creator:".count)), id > 0 {
+        return "博主 #\(id)"
+    }
+    return switch key {
+    case "like": "点赞"
+    case "bookmark": "默认收藏"
+    case "collections": "全部收藏夹"
+    case "creators": "全部博主"
+    case "single_creator": "单个博主"
+    default: Redactor.redact(key)
     }
 }

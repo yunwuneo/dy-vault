@@ -2,7 +2,7 @@ import DyVaultCore
 import SwiftUI
 
 struct JobsConsoleView: View {
-    private enum Anchor: String, Hashable { case queue, history, events }
+    private enum Anchor: String, Hashable { case queue, trigger, history, events }
 
     let workspace: VaultWorkspace
     let compact: Bool
@@ -25,17 +25,19 @@ struct JobsConsoleView: View {
                 }
             }
             .task(id: router.jobRequest) {
+                var scrollTo: Anchor?
                 switch router.jobRoute {
                 case .overview: anchor = .queue
+                case .triggerCreator: anchor = .queue; scrollTo = .trigger
                 case .activeDownloads: anchor = .queue; filter = .active
                 case .attentionDownloads: anchor = .queue; filter = .attention
                 case .history(let id): anchor = .history; openJob(id)
                 case .events: anchor = .events
                 }
-                if !compact {
+                if !compact || scrollTo == .trigger {
                     await Task.yield()
                     guard !Task.isCancelled else { return }
-                    withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(anchor, anchor: .top) }
+                    withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(scrollTo ?? anchor, anchor: .top) }
                 }
             }
         }
@@ -83,11 +85,11 @@ struct JobsConsoleView: View {
 
     @ViewBuilder private var queue: some View {
         if compact {
-            TriggerSyncCard(workspace: workspace)
+            TriggerSyncCard(workspace: workspace).id(Anchor.trigger)
             DownloadQueuePanel(workspace: workspace, filter: $filter)
         } else {
             HStack(alignment: .top, spacing: VaultSpacing.lg) {
-                TriggerSyncCard(workspace: workspace)
+                TriggerSyncCard(workspace: workspace).id(Anchor.trigger)
                     .frame(minWidth: 240, idealWidth: 360, maxWidth: 460)
                 DownloadQueuePanel(workspace: workspace, filter: $filter)
                     .frame(maxWidth: .infinity)

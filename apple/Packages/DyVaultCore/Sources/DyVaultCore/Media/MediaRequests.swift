@@ -49,12 +49,22 @@ public extension APIClient {
     func media(
         _ id: RecordID, headers: MediaRequestHeaders = .init(), assetEpoch: UInt64? = nil
     ) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
-        let prepared = try await prepare(.get, recordPath("/media", id), headers: headers.values)
+        let prepared = try await prepare(.get, recordPath("/media", id), headers: headers.values, includeCapabilities: false)
         if let assetEpoch, prepared.epoch != assetEpoch { throw DyVaultError.cancelled }
         return try await network {
             let (bytes, urlResponse) = try await sessions.media.bytes(for: prepared.request)
             do {
-                let header = try await response(urlResponse, prepared: prepared, accepting: [200, 206, 304], source: .media, unauthorizedEpoch: assetEpoch)
+                let accepted: Set<Int> = [200, 206, 304]
+                var data = Data()
+                if let http = urlResponse as? HTTPURLResponse,
+                   !accepted.contains(http.statusCode), http.isJSONContentType {
+                    for try await byte in bytes {
+                        data.append(byte)
+                        if data.count == 64 * 1024 { break }
+                    }
+                }
+                let header = try await response(urlResponse, data: data, prepared: prepared,
+                                                accepting: accepted, source: .media, unauthorizedEpoch: assetEpoch)
                 return (bytes, header)
             } catch {
                 bytes.task.cancel()
@@ -66,7 +76,8 @@ public extension APIClient {
     func headMedia(
         _ id: RecordID, headers: MediaRequestHeaders = .init(), assetEpoch: UInt64? = nil
     ) async throws -> HTTPURLResponse {
-        let prepared = try await prepare(.head, recordPath("/media", id), headers: headers.values)
+        let prepared = try await prepare(.head, recordPath("/media", id), headers: headers.values, includeCapabilities: false)
+        if let assetEpoch, prepared.epoch != assetEpoch { throw DyVaultError.cancelled }
         let (data, urlResponse) = try await network { try await sessions.media.data(for: prepared.request) }
         return try await response(urlResponse, data: data, prepared: prepared, accepting: [200, 206, 304],
                                   source: .media, unauthorizedEpoch: assetEpoch)
@@ -74,7 +85,7 @@ public extension APIClient {
 
     func downloadMedia(_ id: RecordID, headers: MediaRequestHeaders = .init(),
                        progress: @escaping @Sendable (DownloadFileProgress) -> Void = { _ in }) async throws -> MediaDownload {
-        let prepared = try await prepare(.get, recordPath("/media", id, "/download"), headers: headers.values)
+        let prepared = try await prepare(.get, recordPath("/media", id, "/download"), headers: headers.values, includeCapabilities: false)
         let observer = MediaDownloadDelegate(progress: progress)
         let (url, urlResponse) = try await network {
             try await sessions.media.download(for: prepared.request, delegate: observer)

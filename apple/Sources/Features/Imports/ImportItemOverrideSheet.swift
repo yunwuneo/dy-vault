@@ -8,6 +8,8 @@ struct ImportItemOverrideSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: OverrideDraft
     @State private var pending = false
+    @State private var mapping = false
+    @State private var creatorOverride: ImportCreatorOverride?
     @State private var discard = false
     @State private var reset = false
     @State private var issue: String?
@@ -20,7 +22,7 @@ struct ImportItemOverrideSheet: View {
     }
 
     private var original: OverrideDraft { .init(item) }
-    private var dirty: Bool { draft != original }
+    private var dirty: Bool { draft != original || creatorOverride != nil }
 
     var body: some View {
         NavigationStack {
@@ -51,7 +53,14 @@ struct ImportItemOverrideSheet: View {
                     if let detail = draft.validationIssue { Text(detail).font(.caption).foregroundStyle(VaultColors.warnText) }
                     if let issue { VaultNotice(issue, tone: .danger, icon: "exclamationmark.circle") }
                     Button("恢复识别值", role: .destructive) { reset = true }
-                        .disabled(item.overrides?.isEmpty != false && !dirty)
+                        .disabled(model.writesDisabled || item.overrides?.isEmpty != false && !dirty)
+                }
+                if model.batch?.targetMode == .creator {
+                    Section("博主归属") {
+                        Text(creatorMappingLabel)
+                        Button("调整博主归属", systemImage: "arrow.triangle.merge") { mapping = true }
+                            .disabled(model.writesDisabled || model.batch?.targetAccountID == nil)
+                    }
                 }
                 comparison
                 Section("配对文件") {
@@ -82,9 +91,17 @@ struct ImportItemOverrideSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(pending ? "正在保存…" : "保存修正") {
-                        save(.init(overrides: draft.patch(comparedTo: original)))
+                        save(.init(overrides: draft == original ? nil : draft.patch(comparedTo: original), creatorOverride: creatorOverride))
                     }
-                    .disabled(pending || !dirty || draft.validationIssue != nil)
+                    .disabled(pending || model.writesDisabled || !dirty || draft.validationIssue != nil)
+                }
+            }
+        }
+        .sheet(isPresented: $mapping) {
+            if let accountID = model.batch?.targetAccountID {
+                CreatorMapSheet(workspace: model.workspace, accountID: accountID, title: "调整博主归属",
+                                suggestedName: item.targetCreatorName) { action, _ in
+                    creatorOverride = action
                 }
             }
         }
@@ -96,13 +113,23 @@ struct ImportItemOverrideSheet: View {
         .confirmationDialog("恢复所有识别值？", isPresented: $reset, titleVisibility: .visible) {
             Button("恢复识别值", role: .destructive) {
                 if item.overrides?.isEmpty == false { save(.init(resetOverrides: true)) }
-                else { draft = original }
+                else { draft = original; creatorOverride = nil }
             }
             Button("取消", role: .cancel) {}
         }
         #if os(macOS)
         .frame(width: 520).frame(minHeight: 520)
         #endif
+    }
+
+    private var creatorMappingLabel: String {
+        switch creatorOverride {
+        case .creator(let id): "将归入博主 #\(id)"
+        case .createName(let name): "将归入本地博主 · \(name)"
+        case .unassigned: "将移到未分类"
+        case .reset: "将恢复自动识别"
+        case nil: item.targetCreatorNickname ?? item.targetCreatorName ?? "未分类"
+        }
     }
 
     @ViewBuilder private var comparison: some View {
@@ -146,7 +173,7 @@ struct ImportItemOverrideSheet: View {
     }
 
     private func save(_ patch: ImportItemPatch) {
-        guard !pending else { return }
+        guard !pending, !model.writesDisabled else { return }
         pending = true
         issue = nil
         Task {

@@ -41,6 +41,7 @@ public struct AccountPatch: Encodable, Sendable {
     public var secUID: PatchField<String> = .omitted
     public var syncEnabled: Bool?
     public var syncScopes: [SyncScope]?
+    public var syncCreatorsEnabled: Bool?
     public var pollIntervalMinutes: Int?
     public var deepSyncIntervalDays: Int?
 
@@ -49,6 +50,7 @@ public struct AccountPatch: Encodable, Sendable {
         case secUID = "sec_uid"
         case syncEnabled = "sync_enabled"
         case syncScopes = "sync_scopes"
+        case syncCreatorsEnabled = "sync_creators_enabled"
         case pollIntervalMinutes = "poll_interval_minutes"
         case deepSyncIntervalDays = "deep_sync_interval_days"
     }
@@ -58,7 +60,10 @@ public struct AccountPatch: Encodable, Sendable {
     public func encode(to encoder: Encoder) throws {
         try validate(label.map { (1...128).contains($0.unicodeScalars.count) } ?? true, "Invalid account label")
         if case .value(let uid) = secUID { try validate(uid.unicodeScalars.count <= 2048, "Invalid sec_uid") }
-        try validate(syncScopes.map { $0.count <= 3 && Set($0).count == $0.count } ?? true, "Invalid sync scopes")
+        try validate(syncScopes.map { $0.count <= 4 && Set($0).count == $0.count } ?? true, "Invalid sync scopes")
+        if let syncCreatorsEnabled, let syncScopes {
+            try validate(syncCreatorsEnabled == syncScopes.contains(.creators), "Conflicting creator scope settings")
+        }
         try validate(pollIntervalMinutes.map { (15...43200).contains($0) } ?? true, "Invalid poll interval")
         try validate(deepSyncIntervalDays.map { (1...365).contains($0) } ?? true, "Invalid deep sync interval")
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -66,6 +71,7 @@ public struct AccountPatch: Encodable, Sendable {
         try values.encodePatch(secUID, forKey: .secUID)
         try values.encodeIfPresent(syncEnabled, forKey: .syncEnabled)
         try values.encodeIfPresent(syncScopes, forKey: .syncScopes)
+        try values.encodeIfPresent(syncCreatorsEnabled, forKey: .syncCreatorsEnabled)
         try values.encodeIfPresent(pollIntervalMinutes, forKey: .pollIntervalMinutes)
         try values.encodeIfPresent(deepSyncIntervalDays, forKey: .deepSyncIntervalDays)
     }
@@ -76,6 +82,7 @@ public struct AccountCreate: Encodable, Sendable {
     public var secUID: PatchField<String> = .omitted
     public var syncEnabled: Bool?
     public var syncScopes: [SyncScope]?
+    public var syncCreatorsEnabled: Bool?
     public var pollIntervalMinutes: Int?
     public var deepSyncIntervalDays: Int?
     public var adapterName: String?
@@ -85,6 +92,7 @@ public struct AccountCreate: Encodable, Sendable {
         case secUID = "sec_uid"
         case syncEnabled = "sync_enabled"
         case syncScopes = "sync_scopes"
+        case syncCreatorsEnabled = "sync_creators_enabled"
         case pollIntervalMinutes = "poll_interval_minutes"
         case deepSyncIntervalDays = "deep_sync_interval_days"
         case adapterName = "adapter_name"
@@ -95,7 +103,10 @@ public struct AccountCreate: Encodable, Sendable {
     public func encode(to encoder: Encoder) throws {
         try validate(label.map { (1...128).contains($0.unicodeScalars.count) } ?? true, "Invalid account label")
         if case .value(let uid) = secUID { try validate(uid.unicodeScalars.count <= 2048, "Invalid sec_uid") }
-        try validate(syncScopes.map { $0.count <= 3 && Set($0).count == $0.count } ?? true, "Invalid sync scopes")
+        try validate(syncScopes.map { $0.count <= 4 && Set($0).count == $0.count } ?? true, "Invalid sync scopes")
+        if let syncCreatorsEnabled, let syncScopes {
+            try validate(syncCreatorsEnabled == syncScopes.contains(.creators), "Conflicting creator scope settings")
+        }
         try validate(pollIntervalMinutes.map { (15...43200).contains($0) } ?? true, "Invalid poll interval")
         try validate(deepSyncIntervalDays.map { (1...365).contains($0) } ?? true, "Invalid deep sync interval")
         try validate(adapterName.map { (1...64).contains($0.unicodeScalars.count) } ?? true, "Invalid adapter name")
@@ -104,6 +115,7 @@ public struct AccountCreate: Encodable, Sendable {
         try values.encodePatch(secUID, forKey: .secUID)
         try values.encodeIfPresent(syncEnabled, forKey: .syncEnabled)
         try values.encodeIfPresent(syncScopes, forKey: .syncScopes)
+        try values.encodeIfPresent(syncCreatorsEnabled, forKey: .syncCreatorsEnabled)
         try values.encodeIfPresent(pollIntervalMinutes, forKey: .pollIntervalMinutes)
         try values.encodeIfPresent(deepSyncIntervalDays, forKey: .deepSyncIntervalDays)
         try values.encodeIfPresent(adapterName, forKey: .adapterName)
@@ -205,19 +217,22 @@ public struct AckAllInput: Encodable, Sendable {
 
 public struct ImportUploadInput: Encodable, Sendable {
     public var note: String?
+    public var options: ImportCreatorOptions
 
     private enum CodingKeys: String, CodingKey {
         case note
     }
 
-    public init(note: String? = nil) {
+    public init(note: String? = nil, options: ImportCreatorOptions = .init()) {
         self.note = note
+        self.options = options
     }
 
     public func encode(to encoder: Encoder) throws {
         try validate((note?.unicodeScalars.count ?? 0) <= 1024, "Invalid import note")
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encodeIfPresent(note, forKey: .note)
+        try options.encode(to: encoder)
     }
 }
 
@@ -225,6 +240,7 @@ public struct ImportScanInput: Encodable, Sendable {
     public var subpath: String = ""
     public var recursive: Bool = true
     public var note: String?
+    public var options: ImportCreatorOptions
 
     private enum CodingKeys: String, CodingKey {
         case subpath
@@ -232,10 +248,11 @@ public struct ImportScanInput: Encodable, Sendable {
         case note
     }
 
-    public init(subpath: String = "", recursive: Bool = true, note: String? = nil) {
+    public init(subpath: String = "", recursive: Bool = true, note: String? = nil, options: ImportCreatorOptions = .init()) {
         self.subpath = subpath
         self.recursive = recursive
         self.note = note
+        self.options = options
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -244,18 +261,22 @@ public struct ImportScanInput: Encodable, Sendable {
         try values.encode(subpath, forKey: .subpath)
         try values.encode(recursive, forKey: .recursive)
         try values.encodeIfPresent(note, forKey: .note)
+        try options.encode(to: encoder)
     }
 }
 
 public struct ImportCommitInput: Encodable, Sendable {
     public var attachRelationOnDuplicate: Bool = false
+    public var attachCreatorOnDuplicate: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case attachRelationOnDuplicate = "attach_relation_on_duplicate"
+        case attachCreatorOnDuplicate = "attach_creator_on_duplicate"
     }
 
-    public init(attachRelationOnDuplicate: Bool = false) {
+    public init(attachRelationOnDuplicate: Bool = false, attachCreatorOnDuplicate: Bool? = nil) {
         self.attachRelationOnDuplicate = attachRelationOnDuplicate
+        self.attachCreatorOnDuplicate = attachCreatorOnDuplicate
     }
 }
 
@@ -309,17 +330,21 @@ public struct ImportItemPatch: Encodable, Sendable {
     public var selected: Bool?
     public var overrides: ImportItemOverrides?
     public var resetOverrides: Bool?
+    public var creatorOverride: ImportCreatorOverride?
 
     private enum CodingKeys: String, CodingKey {
         case selected
         case overrides
         case resetOverrides = "reset_overrides"
+        case creatorOverride = "creator_override"
     }
 
-    public init(selected: Bool? = nil, overrides: ImportItemOverrides? = nil, resetOverrides: Bool? = nil) {
+    public init(selected: Bool? = nil, overrides: ImportItemOverrides? = nil, resetOverrides: Bool? = nil,
+                creatorOverride: ImportCreatorOverride? = nil) {
         self.selected = selected
         self.overrides = overrides
         self.resetOverrides = resetOverrides
+        self.creatorOverride = creatorOverride
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -328,6 +353,7 @@ public struct ImportItemPatch: Encodable, Sendable {
         try fields.encodeIfPresent(selected, forKey: .selected)
         try fields.encodeIfPresent(overrides, forKey: .overrides)
         try fields.encodeIfPresent(resetOverrides, forKey: .resetOverrides)
+        try fields.encodeIfPresent(creatorOverride, forKey: .creatorOverride)
     }
 }
 
@@ -337,6 +363,7 @@ public struct ImportBulkSelect: Encodable, Sendable {
     public var detectedFormat: ImportFormat?
     public var q: String?
     public var itemIDs: [RecordID]?
+    public var creatorGroupKey: String?
 
     private enum CodingKeys: String, CodingKey {
         case action
@@ -344,6 +371,7 @@ public struct ImportBulkSelect: Encodable, Sendable {
         case detectedFormat = "detected_format"
         case q
         case itemIDs = "item_ids"
+        case creatorGroupKey = "creator_group_key"
     }
 
     public init(action: ImportBulkAction) {
@@ -358,6 +386,8 @@ public struct ImportBulkSelect: Encodable, Sendable {
         try values.encodeIfPresent(detectedFormat, forKey: .detectedFormat)
         try values.encodeIfPresent(q, forKey: .q)
         try values.encodeIfPresent(itemIDs, forKey: .itemIDs)
+        try validateImportCreatorGroupKey(creatorGroupKey)
+        try values.encodeIfPresent(creatorGroupKey, forKey: .creatorGroupKey)
     }
 }
 

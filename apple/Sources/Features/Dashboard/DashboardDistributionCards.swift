@@ -10,6 +10,17 @@ struct DashboardStorageCard: View {
 
     private var segments: [WorkSegment] { WorkSegment.from(storage.byWorkType) }
     private var highlighted: WorkType? { hovered ?? selected }
+    private var health: StorageHealth {
+        if workspace.stats?.storageStatus == .offline || storage.storageStatus == .offline || workspace.storageOffline {
+            return .offline
+        }
+        if workspace.writePause == .storageUnavailable(readOnly: true)
+            || workspace.stats?.storageStatus == .readOnly || storage.storageStatus == .readOnly {
+            return .readOnly
+        }
+        return workspace.storageStatus?.health ?? storage.storageStatus
+    }
+    private var storagePath: String? { workspace.storageStatus?.configuredPath }
 
     var body: some View {
         DashboardCard(title: "存储空间") {
@@ -44,12 +55,45 @@ struct DashboardStorageCard: View {
                 }
             }
             codecSummary
-            if storage.libraryFreeBytes != nil || storage.dataFreeBytes != nil { Divider() }
-            if let free = storage.libraryFreeBytes {
-                volume("媒体库卷", path: "/library", free: free, total: storage.libraryTotalBytes)
+            Divider()
+            storageLocation
+            if health == .offline || health == .readOnly {
+                Button("排查媒体库存储", systemImage: "arrow.right") {
+                    workspace.router.openSettings(.storage(.overview))
+                }.buttonStyle(.borderless)
+            } else if let free = storage.libraryFreeBytes {
+                volume("媒体库卷", path: nil, free: free, total: storage.libraryTotalBytes)
             }
             if let free = storage.dataFreeBytes {
                 volume("数据卷", path: "/data", free: free, total: storage.dataTotalBytes)
+            }
+        }
+    }
+
+    private var storageLocation: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let storagePath {
+                StoragePathView(path: storagePath, compact: true, external: workspace.storageStatus?.isExternalStorage == true)
+            }
+            VaultFlowLayout {
+                if workspace.storageStatus?.isExternalStorage == true {
+                    StatusBadge(.init("外部存储", .ok, "externaldrive"))
+                }
+                if health != .online {
+                    Button { workspace.router.openSettings(.storage(.overview)) } label: {
+                        StatusBadge(StoragePresentation.health(health))
+                    }.buttonStyle(.plain)
+                }
+                if let active = workspace.storageStatus?.activeMigration?.summary {
+                    let status = StoragePresentation.operation(active, workspace: workspace)
+                    Button { workspace.router.openSettings(.storage(.migration)) } label: {
+                        StatusBadge(status, pulse: status.tone == .progress)
+                    }.buttonStyle(.plain)
+                } else if workspace.storageOperationActive || (workspace.storageStatus == nil && storage.storageMigrationActive) {
+                    Button { workspace.router.openSettings(.storage(.migration)) } label: {
+                        StatusBadge(.init("迁移中", .progress, "arrow.left.arrow.right"), pulse: true)
+                    }.buttonStyle(.plain)
+                }
             }
         }
     }
@@ -63,11 +107,16 @@ struct DashboardStorageCard: View {
         }
     }
 
-    private func volume(_ title: String, path: String, free: Int64, total: Int64?) -> some View {
+    private func volume(_ title: String, path: String?, free: Int64, total: Int64?) -> some View {
         let low = workspace.settings.map { Double(free) < Double($0.minFreeDiskMB) * 1_048_576 } ?? false
         return VStack(alignment: .leading, spacing: 5) {
             ViewThatFits(in: .horizontal) {
-                HStack { Text(title); Text(path).font(.caption2.monospaced()); Spacer(); capacity(free, total) }
+                HStack {
+                    Text(title)
+                    if let path { Text(path).font(.caption2.monospaced()) }
+                    Spacer()
+                    capacity(free, total)
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
                     capacity(free, total)
@@ -80,7 +129,7 @@ struct DashboardStorageCard: View {
             }
             if low {
                 Button("低于预留阈值 · 调整设置", systemImage: "exclamationmark.triangle") {
-                    workspace.router.openSettings(.storage)
+                    workspace.router.openSettings(.storage(.overview))
                 }
                 .buttonStyle(.plain).font(.caption).foregroundStyle(VaultColors.warnText)
             }
@@ -149,6 +198,7 @@ struct DashboardDistributionCard: View {
 
     private func open(_ source: SourceBucket) {
         switch source {
+        case .creator: workspace.router.openLibrary(source: .creator)
         case .collection: workspace.router.navigate(.collections)
         case .localImport: workspace.router.openLibrary(source: .localImport)
         case .like: workspace.router.openLibrary(source: .like)
@@ -230,25 +280,36 @@ struct DashboardActivityCard: View {
                 Text("暂无同步记录").font(.caption).foregroundStyle(VaultColors.textSecondary)
             }
             ForEach(jobs.prefix(5)) { job in
-                Button {
-                    workspace.router.openJobs(.history(job.id))
-                } label: {
-                    HStack(spacing: VaultSpacing.sm) {
-                        StatusIndicator(status: job.status.presentation)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(jobTitle(job)).font(.subheadline.weight(.medium)).lineLimit(1)
-                            Text(jobSummary(job))
-                                .vaultNumber(.caption).foregroundStyle(VaultColors.textSecondary)
-                        }
-                        Spacer(minLength: 0)
-                        Text((job.finishedAt ?? job.startedAt ?? job.createdAt).formatted(.relative(presentation: .named)))
-                            .vaultNumber(.caption2).foregroundStyle(VaultColors.textTertiary)
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(VaultColors.textTertiary)
-                    }.vaultHitTarget()
+                VStack(alignment: .leading, spacing: 3) {
+                    jobRow(job)
+                    if job.scope == .singleCreator, let ref = job.targetRef, let id = RecordID(ref), id > 0 {
+                        Button(job.targetCreatorNickname ?? "查看博主", systemImage: "person.crop.circle") {
+                            workspace.router.openCreator(id)
+                        }.buttonStyle(.borderless).font(.caption)
+                    }
                 }
-                .buttonStyle(.plain)
             }
         }
+    }
+
+    private func jobRow(_ job: DashboardJobItem) -> some View {
+        Button {
+            workspace.router.openJobs(.history(job.id))
+        } label: {
+            HStack(spacing: VaultSpacing.sm) {
+                StatusIndicator(status: job.status.presentation)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(jobTitle(job)).font(.subheadline.weight(.medium)).lineLimit(1)
+                    Text(jobSummary(job))
+                        .vaultNumber(.caption).foregroundStyle(VaultColors.textSecondary)
+                }
+                Spacer(minLength: 0)
+                Text((job.finishedAt ?? job.startedAt ?? job.createdAt).formatted(.relative(presentation: .named)))
+                    .vaultNumber(.caption2).foregroundStyle(VaultColors.textTertiary)
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(VaultColors.textTertiary)
+            }.vaultHitTarget()
+        }
+        .buttonStyle(.plain)
     }
 
     private func healthRow(_ account: AccountView) -> some View {

@@ -56,7 +56,7 @@ struct ImportHistoryPanel: View {
                 StatusBadge(batch.status.importPresentation)
                 if batch.status.isTerminal || batch.status == .previewReady || batch.status == .uploading {
                     Button("删除批次 #\(batch.id)", systemImage: "trash", role: .destructive) { model.askToDelete(batch) }
-                        .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(model.busy || model.uploading).vaultHitTarget()
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(model.writesDisabled).vaultHitTarget()
                 }
             }
         }.padding(8).vaultCard(radius: 9, fill: VaultColors.surfaceSubtle)

@@ -14,6 +14,7 @@ struct IngestSheet: View {
     @State private var inputText = ""
     @State private var pending = false
     @State private var clipboardLink = false
+    @State private var usedPrefill = false
     @State private var issue: IngestIssue?
     @State private var result: IngestView?
     @State private var job: JobView?
@@ -79,7 +80,15 @@ struct IngestSheet: View {
             guard result == nil, !pending, account == nil else { return }
             accountID = accounts.first { $0.id == workspace.session.selectedAccountID }?.id ?? accounts.first?.id
         }
-        .task { await detectClipboard() }
+        .task {
+            if let prefill = workspace.router.ingestPrefill {
+                usedPrefill = true
+                fill(prefill)
+                router.ingestPrefill = nil
+            } else if !usedPrefill {
+                await detectClipboard()
+            }
+        }
         .task(id: result?.jobID) { await listen() }
         .task(id: result?.jobID) {
             guard let result, result.status == .queued else { return }
@@ -101,6 +110,11 @@ struct IngestSheet: View {
 
     private var input: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let pause = workspace.writePause {
+                VaultNotice(status: .init(pause.message, .warn, "externaldrive.badge.exclamationmark")) {
+                    Button("查看存储") { showSettings(.storage(.overview)) }
+                }
+            }
             if !workspace.accountsLoaded {
                 ProgressView("正在读取账号状态")
             } else if accounts.isEmpty {
@@ -151,7 +165,7 @@ struct IngestSheet: View {
     }
 
     @ViewBuilder private var clipboardSuggestion: some View {
-        if clipboardLink {
+        if clipboardLink && !usedPrefill {
             HStack(spacing: 8) {
                 Label("剪贴板中检测到链接", systemImage: "link")
                     .font(.footnote).foregroundStyle(VaultColors.okText)
@@ -168,7 +182,7 @@ struct IngestSheet: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
         }
         #if os(macOS)
-        if !clipboardLink {
+        if !clipboardLink || usedPrefill {
             Button("粘贴剪贴板", systemImage: "clipboard") { fill(NSPasteboard.general.string(forType: .string)) }
                 .buttonStyle(.borderless)
         }
@@ -250,15 +264,15 @@ struct IngestSheet: View {
             Button(pending ? "正在安全展开链接…" : "开始归档", action: submit)
                 .vaultGlassButton(prominent: true)
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(pending || account == nil || inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(pending || workspace.writePause != nil || account == nil || inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 
     private func notice(_ issue: IngestIssue) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             VaultNotice(status: .init(issue.title, .warn, "exclamationmark.triangle")) {
-                if issue.code == "DISK_SPACE_LOW" {
-                    Button("查看存储设置") { showSettings(.storage) }
+                if let code = issue.code, ["STORAGE_OFFLINE", "STORAGE_READ_ONLY", "STORAGE_MIGRATION_ACTIVE", "DISK_SPACE_LOW"].contains(code) {
+                    Button("查看存储设置") { showSettings(.storage(code == "STORAGE_MIGRATION_ACTIVE" ? .migration : .overview)) }
                 } else if let id = accountID {
                     if issue.status == .pausedAuth || issue.code == "ACCOUNT_SESSION_EXPIRED" {
                         Button("更新 Cookie") { showSettings(.credentials(id)) }
@@ -316,13 +330,14 @@ struct IngestSheet: View {
     }
 
     private func submit() {
-        guard let account, !pending else { return }
+        guard let account, !pending, workspace.writePause == nil else { return }
         let value = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return }
         pending = true
         issue = nil
         Task {
             defer { pending = false }
+            guard workspace.writePause == nil else { return }
             do {
                 result = try await workspace.session.api.ingest(.init(accountID: account.id, inputText: value))
                 inputText = ""

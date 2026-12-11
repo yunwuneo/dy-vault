@@ -4,6 +4,7 @@ import SwiftUI
 struct ImportReviewStepView: View {
     let model: ImportWorkbench
     let batch: ImportBatchView
+    @State private var grouped = true
     @State private var filter = ReviewFilter.all
     @State private var format: ImportFormat?
     @State private var query = ""
@@ -19,6 +20,35 @@ struct ImportReviewStepView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             summary
+            if batch.targetMode == .creator {
+                ImportCreatorReviewConfigView(model: model, batch: batch)
+                Picker("候选布局", selection: $grouped) {
+                    Text("按博主分组").tag(true)
+                    Text("平铺列表").tag(false)
+                }.pickerStyle(.segmented)
+            }
+            if batch.targetMode == .creator && grouped {
+                ImportCreatorGroupsView(model: model, batch: batch, row: row)
+            } else {
+                flatCandidates
+            }
+        }
+        .task(id: batch.targetMode == .creator && grouped ? nil : request) {
+            if batch.targetMode != .creator || !grouped { await load(request) }
+        }
+        .task(id: SummaryScope(batch: batch, refresh: model.needsReviewRefresh)) { await loadSelection() }
+        .onChange(of: model.workspace.authorized) { _, authorized in
+            guard !authorized else { return }
+            matchedWorkToOpen = nil
+            editing = nil
+        }
+        .sheet(item: $editing, onDismiss: openMatchedWork) { item in
+            ImportItemOverrideSheet(model: model, item: item) { matchedWorkToOpen = $0 }
+        }
+    }
+
+    private var flatCandidates: some View {
+        VStack(alignment: .leading, spacing: 10) {
             controls
             if let issue {
                 VaultNotice(status: .init(issue, .warn, "exclamationmark.triangle")) {
@@ -38,16 +68,6 @@ struct ImportReviewStepView: View {
             } else if loading {
                 ProgressView("正在读取候选作品")
             }
-        }
-        .task(id: request) { await load(request) }
-        .task(id: SummaryScope(batch: batch, refresh: model.needsReviewRefresh)) { await loadSelection() }
-        .onChange(of: model.workspace.authorized) { _, authorized in
-            guard !authorized else { return }
-            matchedWorkToOpen = nil
-            editing = nil
-        }
-        .sheet(item: $editing, onDismiss: openMatchedWork) { item in
-            ImportItemOverrideSheet(model: model, item: item) { matchedWorkToOpen = $0 }
         }
     }
 
@@ -79,7 +99,7 @@ struct ImportReviewStepView: View {
             HStack {
                 if batch.mode == .directory {
                     Button("重新扫描", systemImage: "arrow.clockwise") { model.askToRescan(batch) }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.bordered).disabled(model.writesDisabled)
                 }
                 Button("丢弃批次", systemImage: "trash", role: .destructive) { model.askToCancel(batch) }.buttonStyle(.bordered)
             }.disabled(model.busy)
@@ -140,7 +160,7 @@ struct ImportReviewStepView: View {
                 pageSelect(eligible, selected: selected)
                 bulkMenu
             }
-        }.disabled(model.busy || loading)
+        }.disabled(model.writesDisabled || loading)
     }
 
     private func pageSelect(_ eligible: [ImportItemView], selected: Int) -> some View {
@@ -164,14 +184,14 @@ struct ImportReviewStepView: View {
     private func row(_ item: ImportItemView) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Button(item.selected ? "取消选择" : "选择作品", systemImage: item.selected ? "checkmark.square.fill" : "square") {
-                model.run {
+                model.runWrite {
                     _ = try await model.api.patchImportItem(batch.id, itemID: item.id, .init(selected: !item.selected))
                     model.apply(try await model.api.importBatch(batch.id))
                     model.needsReviewRefresh += 1
                 }
             }
             .labelStyle(.iconOnly).buttonStyle(.borderless).vaultHitTarget()
-            .disabled(!item.isSelectable || model.busy || loading)
+            .disabled(!item.isSelectable || model.writesDisabled)
             .accessibilityAddTraits(item.selected ? .isSelected : [])
             Button { editing = item } label: {
                 HStack(alignment: .top, spacing: 8) {
@@ -180,6 +200,11 @@ struct ImportReviewStepView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.importTitle).font(.subheadline.weight(.semibold)).lineLimit(2)
                         Text(item.reviewSubtitle).vaultNumber(.caption).foregroundStyle(.secondary)
+                        if item.creatorAction == .unassigned {
+                            Label("未分类", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(VaultColors.warnText)
+                        } else if let name = item.targetCreatorNickname ?? item.targetCreatorName {
+                            Text("博主 · \(name)").font(.caption).foregroundStyle(VaultColors.accentText)
+                        }
                         if !item.diff.existingAssets.isEmpty || !item.diff.missingAssets.isEmpty || !item.diff.missingFields.isEmpty {
                             Text("已有 \(item.diff.existingAssets.count) 项资产 · 补全 \(item.diff.missingAssets.count) 项资产 / \(item.diff.missingFields.count) 个字段")
                                 .vaultNumber(.caption2).foregroundStyle(VaultColors.accentText)
@@ -190,7 +215,7 @@ struct ImportReviewStepView: View {
                         Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
                     }
                 }.padding(.vertical, 7).contentShape(.rect)
-            }.buttonStyle(.plain).disabled(model.busy || loading)
+            }.buttonStyle(.plain).disabled(model.busy)
         }.padding(8).vaultCard(radius: 11)
     }
 
@@ -233,7 +258,7 @@ struct ImportReviewStepView: View {
     }
 
     private func bulk(_ action: ImportBulkAction, ids: [RecordID]? = nil) {
-        model.run {
+        model.runWrite {
             var input = ImportBulkSelect(action: action)
             input.itemIDs = ids
             model.apply(try await model.api.bulkSelectImportItems(batch.id, input).batch)
@@ -242,7 +267,7 @@ struct ImportReviewStepView: View {
     }
 
     private func chooseOnly(_ action: ImportBulkAction, match: ImportMatchFilter) {
-        model.run {
+        model.runWrite {
             defer { model.needsReviewRefresh += 1 }
             var discard = ImportBulkSelect(action: .deselectAll)
             discard.matchStatus = .duplicateSkip
@@ -279,15 +304,17 @@ struct ImportReviewFooter: View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 8) {
             ViewThatFits(in: .horizontal) {
-                HStack { summary; Spacer(); commit }.fixedSize(horizontal: true, vertical: false)
+                HStack { summary; Spacer(); commit }
                 VStack(alignment: .leading, spacing: 8) { summary; commit }
             }
-            if model.selectedDuplicates.map({ $0 > 0 }) ?? (batch.itemsDuplicate > 0 && batch.itemsSelected > 0) {
+            if batch.targetMode == .creator {
+                Toggle("为重复作品补挂博主归属", isOn: $model.attachCreatorOnDuplicate).font(.caption)
+            } else if model.selectedDuplicates.map({ $0 > 0 }) ?? (batch.itemsDuplicate > 0 && batch.itemsSelected > 0) {
                 Toggle("为重复作品补记本地导入来源", isOn: $model.attachDuplicate).font(.caption)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12).vaultGlass(in: .rect(cornerRadius: 20), fallbackFill: VaultColors.glassSurfaceSolid)
-            .disabled(model.busy)
+            .padding(12).vaultGlass(in: .rect(cornerRadius: 20, style: .continuous), fallbackFill: VaultColors.glassSurfaceSolid)
+            .disabled(model.writesDisabled)
     }
 
     private var summary: some View {
@@ -297,6 +324,14 @@ struct ImportReviewFooter: View {
                          model.selectedDuplicates.flatMap { $0 > 0 ? "重复 \($0.formatted())" : nil },
                          VaultFormat.bytes(batch.bytesTotal)]
             Text(parts.compactMap { $0 }.joined(separator: " · ")).vaultNumber(.caption.weight(.semibold))
+            if batch.targetMode == .creator {
+                let count = max(0, batch.creatorGroupsCount - (batch.itemsUnassignedCreator > 0 ? 1 : 0))
+                Text("已识别 \(count.formatted()) 位归入博主").font(.caption2).foregroundStyle(.secondary)
+                if batch.itemsUnassignedCreator > 0 {
+                    Label("\(batch.itemsUnassignedCreator.formatted()) 件未分类，指定博主后可导入", systemImage: "exclamationmark.triangle")
+                        .font(.caption2).foregroundStyle(VaultColors.warnText)
+                }
+            }
             Text("仅补全缺失内容，保留已有归档").font(.caption2).foregroundStyle(.secondary)
         }
     }
@@ -365,7 +400,7 @@ private enum ReviewFilter: String, CaseIterable, Identifiable {
 }
 
 extension ImportItemView {
-    var isSelectable: Bool { matchStatus != .conflict && matchStatus != .error }
+    var isSelectable: Bool { creatorAction != .unassigned && matchStatus != .conflict && matchStatus != .error }
     var importTitle: String {
         let title = displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         return title.isEmpty || title.range(of: #"\A[0-9]{19}\z"#, options: .regularExpression) != nil ? "无标题作品" : title

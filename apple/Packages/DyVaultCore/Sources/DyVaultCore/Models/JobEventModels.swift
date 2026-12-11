@@ -23,6 +23,7 @@ public struct Page<T: Codable & Equatable & Sendable>: Codable, Equatable, Senda
 
 public struct JobView: Codable, Equatable, Sendable, Identifiable {
     public let accountLabel: String
+    public let targetCreatorNickname: String?
     public let accountNickname: String?
     public let accountArchivedAt: Date?
     public let id: RecordID
@@ -53,6 +54,7 @@ public struct JobView: Codable, Equatable, Sendable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case targetCreatorNickname = "target_creator_nickname"
         case accountLabel = "account_label"
         case accountNickname = "account_nickname"
         case accountArchivedAt = "account_archived_at"

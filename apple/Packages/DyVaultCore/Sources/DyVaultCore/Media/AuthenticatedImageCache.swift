@@ -1,7 +1,6 @@
 import CoreGraphics
 import CryptoKit
 import Foundation
-import ImageIO
 
 public enum ImageSizeBucket: String, CaseIterable, Sendable {
     case thumb, card, stage, original
@@ -116,7 +115,7 @@ public actor AuthenticatedImageCache {
         let bytes = try await readBytes(key: key, assetID: id, reload: reload)
         try Task.checkCancellation()
         let image = try await Task.detached(priority: .userInitiated) {
-            try Self.decode(bytes.data, bucket: bucket, stale: bytes.stale)
+            try ImagePayloadDecoder.decode(bytes.data, bucket: bucket, stale: bytes.stale)
         }.value
         try Task.checkCancellation()
         try await requireAuthentication()
@@ -232,7 +231,7 @@ public actor AuthenticatedImageCache {
             }
             guard response.statusCode == 200 else { throw ImageCacheError.unexpectedResponse }
             guard response.expectedContentLength <= byteLimit else { throw ImageCacheError.tooLarge }
-            let data = try await Self.readImageBytes(bytes, limit: byteLimit)
+            let data = try await ImagePayloadDecoder.readImageBytes(bytes, limit: byteLimit)
             guard flights[key]?.id == flightID else { throw CancellationError() }
             let meta = Meta(etag: response.value(forHTTPHeaderField: "ETag"), mimeType: response.mimeType,
                             contentLength: Int64(data.count), cachedAt: now, lastAccessedAt: now,
@@ -295,18 +294,6 @@ public actor AuthenticatedImageCache {
         }
     }
 
-    @concurrent
-    private static func readImageBytes(_ bytes: URLSession.AsyncBytes, limit: Int) async throws -> Data {
-        var data = Data()
-        for try await byte in bytes {
-            guard data.count < limit else { throw ImageCacheError.tooLarge }
-            data.append(byte)
-        }
-        try Task.checkCancellation()
-        _ = try imageSource(data)
-        return data
-    }
-
     private static func maxAge(_ response: HTTPURLResponse) -> TimeInterval? {
         guard let header = response.value(forHTTPHeaderField: "Cache-Control") else { return nil }
         let directives = header.lowercased().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -321,29 +308,5 @@ public actor AuthenticatedImageCache {
         else if let urlError = error as? URLError { code = urlError.code }
         else { return false }
         return [.notConnectedToInternet, .timedOut, .networkConnectionLost, .cannotConnectToHost].contains(code)
-    }
-
-    private static func imageSource(_ bytes: Data) throws -> (CGImageSource, Int, Int) {
-        let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithData(bytes as CFData, options),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int, width > 0, height > 0,
-              width <= 100_000_000 / height else { throw ImageCacheError.invalidImage }
-        return (source, width, height)
-    }
-
-    private static func decode(_ bytes: Data, bucket: ImageSizeBucket, stale: Bool) throws -> DecodedImage {
-        let (source, width, height) = try imageSource(bytes)
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: min(bucket.maxPixel ?? max(width, height), max(width, height)),
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            throw ImageCacheError.invalidImage
-        }
-        return .init(image, isAnimated: CGImageSourceGetCount(source) > 1, isStale: stale)
     }
 }

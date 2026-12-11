@@ -11,16 +11,38 @@ struct TriggerSyncCard: View {
     @State private var collectionIssue: String?
     @State private var fetchingCollections = false
     @State private var confirmDeep = false
+    @State private var routedAccount: RecordID?
+    @State private var creatorID: RecordID?
+    @State private var creator: CreatorView?
+    @State private var creatorIssue: String?
+    @State private var creatorPickerPresented = false
 
     private var account: AccountView? {
+        if let routedAccount { return workspace.account(routedAccount) }
         if let selected = workspace.session.selectedAccountID { return workspace.account(selected) }
         return workspace.account(target).flatMap { $0.isArchived ? nil : $0 } ?? availableAccounts.first
     }
     private var availableAccounts: [AccountView] { workspace.accounts.filter { !$0.isArchived } }
-    private var allAccounts: Bool { workspace.session.selectedAccountID == nil }
+    private var allAccounts: Bool { workspace.session.selectedAccountID == nil && routedAccount == nil }
+    private var creatorScope: Bool { scope == .creators || scope == .singleCreator }
+    private var deepTitle: String { creatorScope ? "深度全量" : "深度对账" }
+
+    private struct CreatorQuery: Equatable {
+        let creator: RecordID
+        let account: RecordID?
+    }
+
+    private var creatorQuery: CreatorQuery? {
+        guard scope == .singleCreator, let creatorID else { return nil }
+        return .init(creator: creatorID, account: account?.id)
+    }
 
     var body: some View {
         ConsolePanel(title: "手动触发同步") {
+            if let pause = workspace.writePause {
+                StorageMessage(message: pause.message, tone: .warn, icon: "externaldrive.badge.exclamationmark")
+                Button("查看存储") { workspace.router.openSettings(.storage(.overview)) }.buttonStyle(.borderless)
+            }
             if allAccounts && availableAccounts.count > 1 {
                 Button("同步全部正常账号", systemImage: "arrow.trianglehead.2.clockwise") { workspace.sync(availableAccounts) }
                     .disabled(workspace.mutationPending || !availableAccounts.contains(where: workspace.canSync))
@@ -34,20 +56,30 @@ struct TriggerSyncCard: View {
                     LabeledContent("同步账号", value: account.displayName)
                 }
                 Picker("同步范围", selection: $scope) {
-                    Text("全部已启用维度").tag(JobScope.all)
-                    Text("点赞").tag(JobScope.like)
-                    Text("默认收藏").tag(JobScope.bookmark)
-                    Text("全部收藏夹").tag(JobScope.collections)
-                    Text("单个收藏夹").tag(JobScope.singleCollection)
+                    Section("常规") {
+                        Text("全部已启用维度").tag(JobScope.all)
+                        Text("点赞").tag(JobScope.like)
+                        Text("默认收藏").tag(JobScope.bookmark)
+                    }
+                    Section("收藏夹") {
+                        Text("全部收藏夹").tag(JobScope.collections)
+                        Text("单个收藏夹").tag(JobScope.singleCollection)
+                    }
+                    Section("博主") {
+                        Text("全部博主").tag(JobScope.creators)
+                        Text("单个博主").tag(JobScope.singleCreator)
+                    }
                 }
+                .pickerStyle(.menu)
                 if scope == .singleCollection { collectionPicker }
+                if scope == .singleCreator { creatorField(account) }
                 Picker("同步模式", selection: $mode) {
                     Text("增量同步").tag(SyncJobMode.incremental)
-                    Text("深度对账").tag(SyncJobMode.deep)
+                    Text(deepTitle).tag(SyncJobMode.deep)
                 }
                 .pickerStyle(.segmented)
                 if mode == .deep {
-                    Text("深度对账会完整遍历列表。取消时跳过本轮失效对账，已归档媒体保留。")
+                    Text(creatorScope ? "深度全量会完整遍历博主作品，请求较多。" : "深度对账会完整遍历列表。取消时跳过本轮失效对账，已归档媒体保留。")
                         .font(.caption).foregroundStyle(VaultColors.warnText)
                 }
                 if !account.canSync {
@@ -79,11 +111,88 @@ struct TriggerSyncCard: View {
                 await loadCollections(id)
             }
         }
-        .confirmationDialog("执行深度对账？", isPresented: $confirmDeep, titleVisibility: .visible) {
-            Button("执行深度对账") { if let account { submit(account) } }
+        .task(id: workspace.router.jobRequest) {
+            let request = workspace.router.jobRoute
+            if case .triggerCreator(let accountID, let creatorID) = request {
+                routedAccount = accountID
+                target = accountID
+                scope = .singleCreator
+                mode = .incremental
+                creator = nil
+                creatorIssue = nil
+                self.creatorID = creatorID
+            } else {
+                routedAccount = nil
+            }
+        }
+        .onChange(of: workspace.session.selectedAccountID) { routedAccount = nil }
+        .onChange(of: account?.id) {
+            if let creator, creator.accountID != account?.id { self.creator = nil; creatorID = nil }
+            confirmDeep = false
+        }
+        .onChange(of: scope) { confirmDeep = false }
+        .task(id: creatorQuery) {
+            guard let query = creatorQuery else { return }
+            let updates = await workspace.session.invalidations.updates()
+            await loadCreator(query)
+            for await topics in updates where !topics.isDisjoint(with: [.creators, .creator(query.creator), .resync]) {
+                await loadCreator(query)
+            }
+        }
+        .sheet(isPresented: $creatorPickerPresented) {
+            NavigationStack {
+                CreatorPickerSheet(workspace: workspace, accountID: account?.id, onlineOnly: true) { picked in
+                    creatorID = picked.id
+                    creator = picked
+                    creatorIssue = nil
+                    confirmDeep = false
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("关闭") { creatorPickerPresented = false } }
+                }
+            }
+            #if os(macOS)
+            .frame(minWidth: 420, minHeight: 460)
+            #endif
+        }
+        .confirmationDialog("执行\(deepTitle)？", isPresented: $confirmDeep, titleVisibility: .visible) {
+            Button("执行\(deepTitle)") { if let account { submit(account) } }
+                .disabled(workspace.mutationPending || account.map { workspace.canSync($0) && request($0) != nil } != true)
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将完整遍历选定范围。若取消任务，本轮失效对账将跳过。")
+            Text(creatorScope ? "将完整遍历所选博主的全部作品。此模式请求较多。"
+                 : "将完整遍历选定范围。若取消任务，本轮失效对账将跳过。")
+        }
+    }
+
+    @ViewBuilder private func creatorField(_ account: AccountView) -> some View {
+        Button(creator?.nickname ?? "选择博主", systemImage: "person.crop.circle") { creatorPickerPresented = true }
+        Text("本地博主绑定抖音主页后可参与同步。")
+            .font(.caption).foregroundStyle(VaultColors.textSecondary)
+        if let creatorIssue {
+            VaultNotice(creatorIssue, tone: .warn)
+        } else if creatorID != nil && creator == nil {
+            ProgressView("正在载入博主…")
+        } else if let creator, !canSelect(creator, for: account) {
+            VaultNotice("所选博主当前无法在此账号下同步。", tone: .warn)
+        }
+    }
+
+    private func canSelect(_ creator: CreatorView, for account: AccountView) -> Bool {
+        creator.id == creatorID && creator.accountID == account.id && creator.kind == .online
+            && creator.state == .active && !creator.isUpstreamUnavailable
+    }
+
+    private func loadCreator(_ query: CreatorQuery) async {
+        do {
+            let value = try await workspace.session.api.creator(query.creator)
+            guard !Task.isCancelled, query == creatorQuery else { return }
+            creator = value
+            creatorIssue = nil
+        } catch {
+            guard !Task.isCancelled, query == creatorQuery else { return }
+            creator = nil
+            creatorIssue = vaultErrorMessage(error)
         }
     }
 
@@ -123,8 +232,9 @@ struct TriggerSyncCard: View {
     }
 
     private func submitTitle(_ account: AccountView) -> String {
+        if workspace.writePause != nil { return "同步已暂停" }
         if account.canSync && !workspace.canSync(account) { return "列表同步进行中" }
-        return mode == .deep ? "确认并执行深度对账" : "执行增量同步"
+        return mode == .deep ? "确认并执行" + deepTitle : "执行增量同步"
     }
 
     private func request(_ account: AccountView) -> JobInput? {
@@ -138,12 +248,15 @@ struct TriggerSyncCard: View {
                 collections.contains { $0.id == id && $0.accountID == account.id && $0.state == .present }
                     ? .singleCollection(accountID: account.id, collectionID: id, mode: mode) : nil
             }
+        case .creators: .creators(accountID: account.id, mode: mode)
+        case .singleCreator:
+            creator.flatMap { canSelect($0, for: account) ? .singleCreator(accountID: account.id, creatorID: $0.id, mode: mode) : nil }
         case .manualURL, .retryDownloads: nil
         }
     }
 
     private func submit(_ account: AccountView) {
-        guard let input = request(account) else { return }
+        guard workspace.canSync(account), let input = request(account) else { return }
         workspace.submitSync([account]) { _ in input }
     }
 }
@@ -159,7 +272,7 @@ struct SyncCursorsView: View {
             ForEach(cursors, id: \.scopeKey) { cursor in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text(cursor.scopeKey).font(.caption.monospaced())
+                        Text(syncCursorTitle(cursor.scopeKey)).font(.caption.monospaced())
                         Spacer()
                         StatusBadge(cursor.backfillCompleted ? .init("已完成", .ok, "checkmark.circle") :
                                         .init("回填中", .progress, "clock.arrow.circlepath"))

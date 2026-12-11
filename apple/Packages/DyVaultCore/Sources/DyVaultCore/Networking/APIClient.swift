@@ -73,7 +73,8 @@ public final class APIClient: Sendable {
 
     func prepare(
         _ method: HTTPMethod, _ path: String, query: [URLQueryItem] = [],
-        body: Data? = nil, publicRequest: Bool = false, headers: [String: String] = [:]
+        body: Data? = nil, publicRequest: Bool = false, headers: [String: String] = [:],
+        includeCapabilities: Bool = true
     ) async throws -> PreparedRequest {
         guard var components = URLComponents(string: profile.baseURL.absoluteString + "/api/v1" + path) else {
             throw DyVaultError.invalidServerURL(.invalidPath)
@@ -86,7 +87,7 @@ public final class APIClient: Sendable {
         guard let url = components.url, try CanonicalOrigin(url: url) == origin else {
             throw DyVaultError.invalidServerURL(.invalidPath)
         }
-        for item in query where ["account_id", "job_id", "collection_id"].contains(item.name) {
+        for item in query where ["account_id", "job_id", "collection_id", "creator_id"].contains(item.name) {
             try validate(item.value.flatMap(Int64.init).map { $0 > 0 } == true, "Invalid record ID")
         }
         let snapshot: AuthSnapshot
@@ -100,6 +101,7 @@ public final class APIClient: Sendable {
         request.httpShouldHandleCookies = false
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+        request.setValue(includeCapabilities ? "creators" : nil, forHTTPHeaderField: "X-DyVault-Capabilities")
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -133,7 +135,9 @@ public final class APIClient: Sendable {
             case 404: "NOT_FOUND"
             case 409: source == .media ? "ASSET_NOT_READY" : "HTTP_409"
             case 416: "RANGE_NOT_SATISFIABLE"
-            case 503: source == .sse ? "SSE_UNAVAILABLE" : "HTTP_503"
+            case 503 where data.isEmpty && source == .sse: "SSE_UNAVAILABLE"
+            case 503 where data.isEmpty && source == .media && prepared.request.httpMethod == "HEAD"
+                && http.isJSONContentType: "STORAGE_OFFLINE"
             default: "HTTP_\(http.statusCode)"
             }
             throw DyVaultError.api(status: http.statusCode, code: detail.map { Redactor.redact($0.code) } ?? code,
@@ -194,4 +198,13 @@ func recordPath(_ path: String, _ id: RecordID, _ suffix: String = "") throws ->
 func pageQuery(_ page: Int32, _ pageSize: Int) throws -> [URLQueryItem] {
     try validate(page > 0 && (1...100).contains(pageSize), "Invalid pagination")
     return query([("page", page), ("page_size", pageSize)])
+}
+
+extension HTTPURLResponse {
+    var isJSONContentType: Bool {
+        guard let value = value(forHTTPHeaderField: "Content-Type")?
+            .split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return value == "application/json" || value.hasSuffix("+json")
+    }
 }

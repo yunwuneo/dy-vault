@@ -19,10 +19,14 @@ final class MockHTTP: @unchecked Sendable {
     private let lock = NSLock()
     private let handler: @Sendable (URLRequest, Int) -> MockResponse
     private var recorded: [URLRequest] = []
+    private var stopped: [URLRequest] = []
 
     init(_ handler: @escaping Handler) { self.handler = { request, _ in handler(request) } }
     init(indexed handler: @escaping @Sendable (URLRequest, Int) -> MockResponse) { self.handler = handler }
     var requests: [URLRequest] { lock.withLock { recorded } }
+    var stoppedRequests: [URLRequest] { lock.withLock { stopped } }
+
+    func recordStop(_ request: URLRequest) { lock.withLock { stopped.append(request) } }
 
     func fetch(_ request: URLRequest) -> MockResponse {
         let index = lock.withLock {
@@ -80,6 +84,7 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
             work?.cancel()
             work = nil
         }
+        if let host = request.url?.host() { Self.endpoints.get(host)?.recordStop(request) }
     }
 }
 
@@ -118,7 +123,8 @@ final class TestClock: @unchecked Sendable {
     private var sleepers: [UUID: Sleeper] = [:]
 
     var provider: ClockProvider {
-        .init(now: { self.lock.withLock { self.date } }, sleep: { try await self.sleep($0) })
+        .init(now: { self.lock.withLock { self.date } }, sleep: { try await self.sleep($0) },
+              monotonic: { self.lock.withLock { .seconds(self.date.timeIntervalSince1970 - 1000) } })
     }
 
     var pendingCount: Int { lock.withLock { sleepers.count } }

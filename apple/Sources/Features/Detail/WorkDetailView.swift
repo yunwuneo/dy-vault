@@ -18,6 +18,7 @@ struct WorkDetailView: View {
     @State private var loadingNext = false
     @State private var detail: WorkDetail?
     @State private var issue: String?
+    @State private var storageFailure = false
     @State private var playback: DetailPlayback?
     @State private var pictureInPicture = PlayerPictureInPicture()
     @State private var showInspector = false
@@ -44,7 +45,9 @@ struct WorkDetailView: View {
     private var current: WorkDetail? { detail?.id == selectedID ? detail : nil }
     private var summary: WorkSummary? { current?.summary ?? items.first { $0.id == selectedID } }
     private var index: Int? { items.firstIndex { $0.id == selectedID } }
-    private var mediaActive: Bool { scenePhase == .active || pictureInPicture.keepsPlaybackActive }
+    private var mediaActive: Bool {
+        !workspace.storageOffline && !storageFailure && (scenePhase == .active || pictureInPicture.keepsPlaybackActive)
+    }
     private var compact: Bool {
         #if os(iOS)
         sizeClass == .compact
@@ -94,7 +97,7 @@ struct WorkDetailView: View {
             let updates = await session.invalidations.updates()
             for await topics in updates {
                 guard !Task.isCancelled else { return }
-                if topics.contains(.work(selectedID)) || topics.contains(.resync)
+                if !topics.isDisjoint(with: [.work(selectedID), .resync, .library, .creators])
                     || (topics.contains(.accounts) && current?.mediaAssets.contains(where: { [.scheduled, .pausedAccount].contains($0.retryState) }) == true) {
                     refreshID += 1
                 }
@@ -104,6 +107,10 @@ struct WorkDetailView: View {
             syncPlayback()
         }
         .onChange(of: playback == nil) { syncPlayback() }
+        .onChange(of: workspace.storageOffline) { wasOffline, isOffline in
+            if wasOffline && !isOffline { refreshID += 1 }
+            if isOffline { pictureInPicture.detach() }
+        }
         .onChange(of: slideIndex) { playback?.setLive(nil) }
         .onDisappear { pictureInPicture.detach(); playback?.release() }
         #if os(iOS)
@@ -116,7 +123,7 @@ struct WorkDetailView: View {
 
     private var stage: some View {
         MediaStageView(workspace: workspace, summary: summary, detail: current, active: mediaActive,
-                       slideIndex: $slideIndex, zoom: $zoom, controls: stageControls, showRaw: showRaw)
+                       storageOffline: storageFailure, slideIndex: $slideIndex, zoom: $zoom, controls: stageControls, showRaw: showRaw)
             .id(selectedID)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .backgroundExtensionEffect()
@@ -126,7 +133,7 @@ struct WorkDetailView: View {
                         Text(issue).font(.subheadline)
                         Button("重新加载") { refreshID += 1 }.buttonStyle(.bordered)
                     }.modifier(StageFallbackCard(immersive: false))
-                } else if current == nil {
+                } else if current == nil && !workspace.storageOffline && !storageFailure {
                     ProgressView("正在载入作品…")
                         .padding(12).vaultGlass(in: .capsule, variant: .clear)
                 }
@@ -214,9 +221,11 @@ struct WorkDetailView: View {
             let data = try await session.api.work(id)
             guard !Task.isCancelled, selectedID == id else { return }
             detail = data
+            storageFailure = false
         } catch {
             guard !Task.isCancelled, selectedID == id else { return }
-            issue = vaultErrorMessage(error)
+            storageFailure = (error as? DyVaultError)?.isStorageOffline == true
+            if !storageFailure { issue = vaultErrorMessage(error) }
         }
     }
 
@@ -243,6 +252,7 @@ struct WorkDetailView: View {
         pictureInPicture.detach()
         playback?.release()
         selectedID = id
+        storageFailure = false
         slideIndex = 0
         zoom = 1
         rawExpanded = false

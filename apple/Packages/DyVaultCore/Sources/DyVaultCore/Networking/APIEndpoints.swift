@@ -10,10 +10,12 @@ public extension APIClient {
     }
 
     func dashboard(accountID: RecordID? = nil, days: Int = 14,
-                   timezoneOffsetMinutes: Int = TimeZone.current.secondsFromGMT() / 60) async throws -> DashboardResponse {
+                   timezoneOffsetMinutes: Int = TimeZone.current.secondsFromGMT() / 60,
+                   includeCreatorScopes: Bool = false) async throws -> DashboardResponse {
         try validate((7...90).contains(days) && (-720...840).contains(timezoneOffsetMinutes), "Invalid dashboard period")
         return try await json(.get, "/system/dashboard", query: query([
             ("account_id", accountID), ("days", days), ("tz_offset_minutes", timezoneOffsetMinutes),
+            ("include_creator_scopes", includeCreatorScopes ? true : nil),
         ]))
     }
 
@@ -140,9 +142,10 @@ public extension APIClient {
     }
 
     func jobs(status: JobStatus? = nil, scope: JobScope? = nil, accountID: RecordID? = nil,
-              page: Int32 = 1, pageSize: Int = 20) async throws -> Page<JobView> {
+              includeCreatorScopes: Bool = false, page: Int32 = 1, pageSize: Int = 20) async throws -> Page<JobView> {
         try await json(.get, "/jobs", query: query([
             ("status", status?.rawValue), ("scope", scope?.rawValue), ("account_id", accountID),
+            ("include_creator_scopes", includeCreatorScopes ? true : nil),
         ]) + pageQuery(page, pageSize))
     }
 
@@ -210,8 +213,8 @@ public extension APIClient {
         try await json(.post, "/imports/uploads", input: input, accepting: [201])
     }
 
-    func scanImportUpload(_ id: RecordID) async throws -> ImportBatchView {
-        try await json(.post, recordPath("/imports/uploads", id, "/scan"), accepting: [202])
+    func scanImportUpload(_ id: RecordID, options: ImportCreatorOptions? = nil) async throws -> ImportBatchView {
+        try await json(.post, recordPath("/imports/uploads", id, "/scan"), input: options, accepting: [202])
     }
 
     func importBatches(status: ImportStatus? = nil, mode: ImportMode? = nil,
@@ -225,15 +228,29 @@ public extension APIClient {
         try await json(.get, recordPath("/imports/batches", id))
     }
 
+    func importCreatorGroups(_ id: RecordID, page: Int32 = 1, pageSize: Int = 25) async throws -> Page<ImportCreatorGroupView> {
+        try await json(.get, recordPath("/imports/batches", id, "/creator-groups"), query: pageQuery(page, pageSize))
+    }
+
+    func patchImportCreatorConfig(_ id: RecordID, _ input: ImportCreatorConfigPatch) async throws -> ImportBatchView {
+        try await json(.patch, recordPath("/imports/batches", id, "/creator-config"), input: input)
+    }
+
+    func remapImportCreatorGroup(_ id: RecordID, _ input: ImportCreatorRemap) async throws -> ImportBatchView {
+        try await json(.post, recordPath("/imports/batches", id, "/creator-groups/remap"), input: input)
+    }
+
     func importItems(
         _ batchID: RecordID, matchStatus: ImportMatchFilter? = nil, commitStatus: ImportCommitStatus? = nil,
         detectedFormat: ImportFormat? = nil, selected: Bool? = nil, editedOnly: Bool? = nil, q: String? = nil,
-        page: Int32 = 1, pageSize: Int = 25
+        creatorGroupKey: String? = nil, creatorAction: ImportCreatorAction? = nil, page: Int32 = 1, pageSize: Int = 25
     ) async throws -> Page<ImportItemView> {
         try validate((q?.unicodeScalars.count ?? 0) <= 256, "Import search is too long")
+        try validateImportCreatorGroupKey(creatorGroupKey)
         return try await json(.get, recordPath("/imports/batches", batchID, "/items"), query: query([
             ("match_status", matchStatus?.rawValue), ("commit_status", commitStatus?.rawValue),
             ("detected_format", detectedFormat?.rawValue), ("selected", selected), ("edited_only", editedOnly), ("q", q),
+            ("creator_group_key", creatorGroupKey), ("creator_action", creatorAction?.rawValue),
         ]) + pageQuery(page, pageSize))
     }
 

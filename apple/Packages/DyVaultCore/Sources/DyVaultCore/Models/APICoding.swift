@@ -171,3 +171,27 @@ public enum DyVaultError: Error, Equatable, Sendable {
     case clientValidation(String)
     case cancelled
 }
+
+protocol OpenWireEnum: RawRepresentable, Codable, Hashable, Sendable where RawValue == String {
+    init(rawValue: String)
+}
+
+extension OpenWireEnum {
+    public init(from decoder: Decoder) throws {
+        self.init(rawValue: try decoder.singleValueContainer().decode(String.self))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+extension DyVaultError {
+    func decodeDetails<T: Decodable>(_ type: T.Type, code expectedCode: String, status expectedStatus: Int) -> T? {
+        guard case .api(let status, let code, _, let details, _) = self,
+              status == expectedStatus, code == expectedCode,
+              let data = try? APICoding.encoder().encode(details) else { return nil }
+        return try? APICoding.decoder().decode(type, from: data)
+    }
+}

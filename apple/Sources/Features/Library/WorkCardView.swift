@@ -164,12 +164,12 @@ struct WorkRetryMenu: View {
                         Button(account.displayName) { workspace.retry(work, accountID: account.id) }
                             .disabled(!workspace.canRetry(account))
                     }
-                }.disabled(workspace.mutationPending)
+                }.disabled(workspace.mutationPending || workspace.writePause != nil)
             } else {
                 Button(title, systemImage: "arrow.clockwise") {
                     workspace.retry(work, accountID: accounts.first?.id)
                 }
-                .disabled(workspace.mutationPending || accounts.first.map(workspace.canRetry) != true)
+                .disabled(workspace.mutationPending || workspace.writePause != nil || accounts.first.map(workspace.canRetry) != true)
             }
         }
     }

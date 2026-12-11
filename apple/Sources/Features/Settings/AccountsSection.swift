@@ -382,7 +382,7 @@ struct AccountsSection: View {
         if case .api(409, "ACCOUNT_HAS_DATA", _, let details, _) = error as? DyVaultError,
            case .object(let references) = details["references"] {
             let titles = [
-                ("work_relations", "作品关联"), ("collections", "收藏夹"), ("sync_cursors", "同步游标"),
+                ("work_relations", "作品关联"), ("collections", "收藏夹"), ("creators", "博主"), ("sync_cursors", "同步游标"),
                 ("sync_jobs", "同步任务"), ("download_tasks", "下载任务"), ("notification_channels", "告警通道")
             ]
             let counts = titles.compactMap { key, title -> String? in

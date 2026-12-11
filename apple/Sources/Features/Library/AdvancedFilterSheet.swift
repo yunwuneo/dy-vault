@@ -5,14 +5,21 @@ struct AdvancedFilterSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Binding var filter: WorksFilter
     @Binding var authorName: String?
-    let session: VaultSession
+    @Binding var creatorName: String?
+    let workspace: VaultWorkspace
+    let fixedCreator: Bool
     @State private var draft: WorksFilter
     @State private var draftAuthorName: String?
+    @State private var draftCreatorName: String?
 
-    init(filter: Binding<WorksFilter>, authorName: Binding<String?>, session: VaultSession) {
+    init(filter: Binding<WorksFilter>, authorName: Binding<String?>, creatorName: Binding<String?>,
+         workspace: VaultWorkspace, fixedCreator: Bool) {
         _filter = filter
         _authorName = authorName
-        self.session = session
+        _creatorName = creatorName
+        self.workspace = workspace
+        self.fixedCreator = fixedCreator
+        _draftCreatorName = State(initialValue: creatorName.wrappedValue)
         _draft = State(initialValue: filter.wrappedValue)
         _draftAuthorName = State(initialValue: authorName.wrappedValue)
     }
@@ -35,13 +42,32 @@ struct AdvancedFilterSheet: View {
                             ForEach(WorksCodecFilter.allCases, id: \.self) { Text($0.title).tag($0) }
                         }
                         NavigationLink {
-                            AuthorPickerSheet(session: session, accountID: draft.accountID,
+                            AuthorPickerSheet(session: workspace.session, accountID: draft.accountID,
                                               includeRemoved: draft.includeRemovedRelations, selectedID: draft.authorSecUID) { author in
                                 draft.authorSecUID = author?.secUID
                                 draftAuthorName = author?.nickname
+                                if author != nil && !fixedCreator {
+                                    draft.creatorID = nil
+                                    draftCreatorName = nil
+                                }
                             }
                         } label: {
                             LabeledContent("作者", value: draftAuthorName ?? (draft.authorSecUID == nil ? "全部作者" : "指定作者"))
+                        }.disabled(fixedCreator)
+                        if !fixedCreator {
+                            NavigationLink {
+                                CreatorPickerSheet(workspace: workspace, accountID: draft.accountID) { creator in
+                                    draft.creatorID = creator.id
+                                    draftCreatorName = creator.displayName
+                                    draft.authorSecUID = nil
+                                    draftAuthorName = nil
+                                }
+                            } label: {
+                                LabeledContent("博主", value: draftCreatorName ?? (draft.creatorID == nil ? "全部博主" : "指定博主"))
+                            }
+                            if draft.creatorID != nil {
+                                Button("清除博主筛选") { draft.creatorID = nil; draftCreatorName = nil }
+                            }
                         }
                     }
                     Section("发布时间") {
@@ -104,6 +130,7 @@ struct AdvancedFilterSheet: View {
         draft.publishedTo = nil
         draft.includeRemovedRelations = true
         draftAuthorName = nil
+        if !fixedCreator { draft.creatorID = nil; draftCreatorName = nil }
     }
 
     private func apply() {
@@ -112,6 +139,7 @@ struct AdvancedFilterSheet: View {
         draft.publishedTo = draft.publishedTo.flatMap { calendar.dateInterval(of: .day, for: $0)?.end.addingTimeInterval(-0.000001) }
         filter = draft
         authorName = draftAuthorName
+        creatorName = draftCreatorName
         dismiss()
     }
 }

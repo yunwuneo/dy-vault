@@ -1,9 +1,11 @@
 import Foundation
 
 public enum ProgressUpdate: Sendable, Equatable {
-    case batch(downloads: [RecordID: DownloadProgressEvent], imports: [RecordID: ImportProgressEvent])
+    case batch(downloads: [RecordID: DownloadProgressEvent], imports: [RecordID: ImportProgressEvent],
+               migrations: [RecordID: StorageProgressEvent] = [:])
     case removeDownload(RecordID)
     case removeImport(RecordID)
+    case removeMigration(RecordID)
     case clear
 }
 
@@ -12,6 +14,8 @@ public actor ProgressBatcher {
     private let apply: @MainActor @Sendable (ProgressUpdate) -> Void
     private var downloads: [RecordID: DownloadProgressEvent] = [:]
     private var imports: [RecordID: ImportProgressEvent] = [:]
+    private var migrations: [RecordID: StorageProgressEvent] = [:]
+    private var blockedMigrations: Set<RecordID> = []
     private var terminalDownloads: Set<RecordID> = []
     private var terminalImports: Set<RecordID> = []
     private var timer: Task<Void, Never>?
@@ -57,12 +61,27 @@ public actor ProgressBatcher {
         }
     }
 
+    public func add(_ event: StorageProgressEvent) {
+        guard !blockedMigrations.contains(event.id) else { return }
+        migrations[event.id] = event.preservingCancellation(from: migrations[event.id])
+        schedule()
+    }
+
+    public func update(_ event: StorageMigrationView) async {
+        guard event.status != .running else { return }
+        blockedMigrations.insert(event.id)
+        migrations.removeValue(forKey: event.id)
+        await enqueue(.removeMigration(event.id)).value
+    }
+
     public func clear() async {
         timer?.cancel()
         timer = nil
         revision &+= 1
         downloads.removeAll()
         imports.removeAll()
+        migrations.removeAll()
+        blockedMigrations.removeAll()
         terminalDownloads.removeAll()
         terminalImports.removeAll()
         await enqueue(.clear).value
@@ -81,10 +100,11 @@ public actor ProgressBatcher {
     private func flush(_ current: UInt64) async {
         guard current == revision else { return }
         timer = nil
-        guard !downloads.isEmpty || !imports.isEmpty else { return }
-        let update = ProgressUpdate.batch(downloads: downloads, imports: imports)
+        guard !downloads.isEmpty || !imports.isEmpty || !migrations.isEmpty else { return }
+        let update = ProgressUpdate.batch(downloads: downloads, imports: imports, migrations: migrations)
         downloads.removeAll()
         imports.removeAll()
+        migrations.removeAll()
         await enqueue(update).value
     }
 

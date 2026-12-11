@@ -16,6 +16,9 @@ public enum SyncScope: String, Codable, Sendable, CaseIterable {
     case like
     case bookmark
     case collections
+    case creators
+
+    public static let defaultScopes: [SyncScope] = [.like, .bookmark, .collections]
 }
 
 public enum CookieFormat: String, Codable, Sendable, CaseIterable {
@@ -39,9 +42,10 @@ public enum WorkAccountSource: RawRepresentable, Codable, Sendable, Hashable, Ca
     case collection
     case manualURL
     case localImport
+    case creator
     case unknown(String)
 
-    public static let allCases: [Self] = [.like, .bookmark, .collection, .manualURL, .localImport]
+    public static let allCases: [Self] = [.like, .bookmark, .collection, .manualURL, .localImport, .creator]
 
     public init(rawValue: String) {
         self = switch rawValue {
@@ -50,6 +54,7 @@ public enum WorkAccountSource: RawRepresentable, Codable, Sendable, Hashable, Ca
         case "collection": .collection
         case "manual_url": .manualURL
         case "local_import": .localImport
+        case "creator": .creator
         default: .unknown(rawValue)
         }
     }
@@ -61,6 +66,7 @@ public enum WorkAccountSource: RawRepresentable, Codable, Sendable, Hashable, Ca
         case .collection: "collection"
         case .manualURL: "manual_url"
         case .localImport: "local_import"
+        case .creator: "creator"
         case .unknown(let value): value
         }
     }
@@ -76,6 +82,7 @@ public enum WorkAccountSource: RawRepresentable, Codable, Sendable, Hashable, Ca
 }
 
 public enum SourceBucket: String, Codable, Sendable, CaseIterable {
+    case creator
     case like
     case bookmark
     case collection
@@ -181,6 +188,8 @@ public enum JobScope: String, Codable, Sendable, CaseIterable {
     case bookmark
     case collections
     case singleCollection = "single_collection"
+    case creators
+    case singleCreator = "single_creator"
     case manualURL = "manual_url"
     case retryDownloads = "retry_downloads"
 }
@@ -191,6 +200,8 @@ public enum JobTriggerScope: String, Codable, Sendable, CaseIterable {
     case bookmark
     case collections
     case singleCollection = "single_collection"
+    case creators
+    case singleCreator = "single_creator"
     case retryDownloads = "retry_downloads"
 }
 
@@ -341,6 +352,7 @@ public enum BarkLevel: String, Codable, Sendable, CaseIterable {
 }
 
 public enum WorkSourceFilter: String, Codable, Sendable, CaseIterable {
+    case creator
     case all
     case like
     case bookmark

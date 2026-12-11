@@ -49,9 +49,7 @@ struct VaultNotice<Actions: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(VaultSpacing.md)
         .foregroundStyle(status.tone.text)
-        .background(status.tone.fill, in: .rect(cornerRadius: VaultRadius.md))
-        .overlay(RoundedRectangle(cornerRadius: VaultRadius.md)
-            .strokeBorder(status.tone.border, lineWidth: 1).allowsHitTesting(false))
+        .vaultCard(radius: VaultRadius.md, fill: status.tone.fill)
     }
 }
 

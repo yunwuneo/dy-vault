@@ -139,7 +139,7 @@ public final class AVPlayerSlot: PlayerSlotManaging {
         guard binding == token, failure == nil, !diagnosing else { return }
         diagnosing = true
         defer { if binding == token { diagnosing = false } }
-        let result = await builder.diagnoseFailure(assetID: assetID, assetEpoch: epoch)
+        let result = await builder.diagnoseFailure(assetID: assetID, assetEpoch: epoch, loaderError: loader?.lastError)
         guard binding == token, failure == nil else { return }
         failure = result
         player.pause()

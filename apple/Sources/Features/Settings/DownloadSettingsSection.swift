@@ -12,7 +12,7 @@ struct DownloadSettingsSection: View {
 
     var body: some View {
         Form {
-            GlobalBannersView(workspace: workspace)
+            GlobalBannersView(workspace: workspace).listRow
             if let draft, let original {
                 settingsFields(draft, original: original)
             } else if loading || issue == nil {
@@ -37,8 +37,11 @@ struct DownloadSettingsSection: View {
             number(.downloadConcurrency)
             number(.maxVideoSizeMB)
             number(.minFreeDiskMB)
+            Button("管理存储位置与迁移 →") { workspace.router.openSettings(.storage(.overview)) }
             if let stats = workspace.stats {
-                Text("/library 可用 \(VaultFormat.bytes(stats.libraryFreeBytes)) · /data 可用 \(VaultFormat.bytes(stats.dataFreeBytes))")
+                let library = stats.storageStatus == .offline || workspace.storageOffline
+                    ? "媒体库不可访问" : "媒体库可用 \(VaultFormat.bytes(stats.libraryFreeBytes))"
+                Text("\(library) · /data 可用 \(VaultFormat.bytes(stats.dataFreeBytes))")
                     .vaultNumber(.caption).foregroundStyle(VaultColors.textSecondary)
             }
             Toggle("下载失败自动重试", isOn: flag(\.autoRetry))

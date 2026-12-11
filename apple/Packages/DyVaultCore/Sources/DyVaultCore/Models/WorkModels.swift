@@ -292,6 +292,75 @@ public struct MusicView: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public enum CreatorMembershipOrigin: OpenWireEnum {
+    case remoteSync
+    case localImport
+    case hybrid
+    case unknown(String)
+
+    public init(rawValue: String) {
+        self = switch rawValue {
+        case "remote_sync": .remoteSync
+        case "local_import": .localImport
+        case "hybrid": .hybrid
+        default: .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .remoteSync: "remote_sync"
+        case .localImport: "local_import"
+        case .hybrid: "hybrid"
+        case .unknown(let value): value
+        }
+    }
+}
+
+public struct CreatorMembershipView: Codable, Equatable, Sendable, Identifiable {
+    public let id: RecordID
+    public let state: RelationState
+    public let sortPosition: Int64?
+    public let firstSeenAt: Date
+    public let lastSeenAt: Date
+    public let removedAt: Date?
+    public let accountID: RecordID
+    public let accountLabel: String?
+    public let accountNickname: String?
+    public let accountArchivedAt: Date?
+    public let creatorID: RecordID
+    public let secUID: String?
+    public let nickname: String
+    public let creatorState: CreatorState
+    public let origin: CreatorMembershipOrigin
+    public let isLocal: Bool
+    public let hasRemoteSource: Bool
+    public let hasLocalSource: Bool
+    public let isPinned: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case state
+        case sortPosition = "sort_position"
+        case firstSeenAt = "first_seen_at"
+        case lastSeenAt = "last_seen_at"
+        case removedAt = "removed_at"
+        case accountID = "account_id"
+        case accountLabel = "account_label"
+        case accountNickname = "account_nickname"
+        case accountArchivedAt = "account_archived_at"
+        case creatorID = "creator_id"
+        case secUID = "sec_uid"
+        case nickname
+        case creatorState = "creator_state"
+        case origin
+        case isLocal = "is_local"
+        case hasRemoteSource = "has_remote_source"
+        case hasLocalSource = "has_local_source"
+        case isPinned = "is_pinned"
+    }
+}
+
 public struct WorkDetail: Codable, Equatable, Sendable, Identifiable {
     public let summary: WorkSummary
     public let storageRelDir: String
@@ -304,6 +373,7 @@ public struct WorkDetail: Codable, Equatable, Sendable, Identifiable {
     public let ipLabel: String?
     public let relations: [WorkRelationView]
     public let collections: [MembershipView]
+    public let creators: [CreatorMembershipView]
     public let mediaAssets: [AssetView]
     public let snapshots: [SnapshotView]
     public var id: RecordID { summary.id }
@@ -319,6 +389,7 @@ public struct WorkDetail: Codable, Equatable, Sendable, Identifiable {
         case ipLabel = "ip_label"
         case relations
         case collections
+        case creators
         case mediaAssets = "media_assets"
         case snapshots
     }
@@ -336,6 +407,7 @@ public struct WorkDetail: Codable, Equatable, Sendable, Identifiable {
         ipLabel = try values.decodeIfPresent(String.self, forKey: .ipLabel)
         relations = try values.decode([WorkRelationView].self, forKey: .relations)
         collections = try values.decode([MembershipView].self, forKey: .collections)
+        creators = try values.decodeIfPresent([CreatorMembershipView].self, forKey: .creators) ?? []
         mediaAssets = try values.decode([AssetView].self, forKey: .mediaAssets)
         snapshots = try values.decode([SnapshotView].self, forKey: .snapshots)
     }
@@ -353,6 +425,7 @@ public struct WorkDetail: Codable, Equatable, Sendable, Identifiable {
         try values.encodeIfPresent(ipLabel, forKey: .ipLabel)
         try values.encode(relations, forKey: .relations)
         try values.encode(collections, forKey: .collections)
+        try values.encode(creators, forKey: .creators)
         try values.encode(mediaAssets, forKey: .mediaAssets)
         try values.encode(snapshots, forKey: .snapshots)
     }

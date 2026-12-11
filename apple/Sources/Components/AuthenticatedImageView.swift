@@ -8,6 +8,7 @@ struct AuthenticatedImageView: View {
     var contentMode: ContentMode = .fill
     var fallbackPath: String?
     var transparentBackground = false
+    var showsPlaceholder = true
 
     var body: some View {
         GeometryReader { geometry in
@@ -18,7 +19,7 @@ struct AuthenticatedImageView: View {
                 fallbackPath: fallbackPath,
                 bucket: pixels <= 360 ? .thumb : pixels <= 720 ? .card : .stage,
                 contentMode: contentMode,
-                transparentBackground: transparentBackground
+                transparentBackground: transparentBackground, showsPlaceholder: showsPlaceholder
             )
             .id(ImageIdentity(server: session.profile.id, instance: session.sessionInstanceID,
                               epoch: session.authEpoch, path: path, fallback: fallbackPath))
@@ -44,6 +45,7 @@ struct AuthenticatedImageView: View {
         let bucket: ImageSizeBucket
         let contentMode: ContentMode
         let transparentBackground: Bool
+        let showsPlaceholder: Bool
 
         var body: some View {
             Color.clear.overlay {
@@ -54,7 +56,7 @@ struct AuthenticatedImageView: View {
                             .resizable()
                             .aspectRatio(contentMode: contentMode)
                             .transition(.opacity)
-                    } else {
+                    } else if showsPlaceholder {
                         Image(systemName: failed ? "photo.badge.exclamationmark" : "photo")
                             .foregroundStyle(VaultColors.textTertiary)
                     }

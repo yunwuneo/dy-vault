@@ -241,6 +241,7 @@ extension MediaPlaybackFailure {
         case .restartFromBeginning: "媒体范围已变化，请从头重试。"
         case .decodeFailed: "当前设备无法直接解码此视频编码"
         case .requestFailed: "媒体暂时无法加载，请重试。"
+        case .storageOffline: "媒体库存储离线，暂时无法读取媒体。"
         }
     }
 }

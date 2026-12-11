@@ -30,11 +30,18 @@ extension APIClient: SSEConnecting {
         if let id = lastEventID, id.utf8.count <= 512, id.utf8.allSatisfy({ (32...126).contains($0) }) {
             headers["Last-Event-ID"] = id
         }
-        let prepared = try await prepare(.get, "/events/stream", headers: headers)
+        let prepared = try await prepare(.get, "/events/stream", headers: headers, includeCapabilities: false)
         try await network {
             let (bytes, urlResponse) = try await sessions.sse.bytes(for: prepared.request)
             defer { bytes.task.cancel() }
-            let http = try await response(urlResponse, prepared: prepared, accepting: [200], source: .sse)
+            var errorBody = Data()
+            if let http = urlResponse as? HTTPURLResponse, http.statusCode != 200 {
+                for try await byte in bytes {
+                    errorBody.append(byte)
+                    if errorBody.count == 64 * 1024 { break }
+                }
+            }
+            let http = try await response(urlResponse, data: errorBody, prepared: prepared, accepting: [200], source: .sse)
             guard http.mimeType == "text/event-stream" else { throw SSEError.invalidContentType }
             await opened()
             var parser = SSEParser()

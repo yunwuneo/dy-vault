@@ -2,7 +2,8 @@ import Foundation
 
 public enum InvalidationTopic: Hashable, Sendable {
     case resync, stats, accounts, collections, library, jobs, downloads, events, notifications, imports
-    case work(RecordID), job(RecordID), importBatch(RecordID)
+    case creators, storage, storageMigrations
+    case work(RecordID), job(RecordID), importBatch(RecordID), creator(RecordID), storageMigration(RecordID)
 }
 
 public actor InvalidationBus {
