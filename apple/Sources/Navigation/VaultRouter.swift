@@ -1,0 +1,277 @@
+import DyVaultCore
+import SwiftUI
+
+enum VaultDestination: Hashable, Identifiable {
+    case dashboard, library, unavailable, collections, imports, jobs, settings
+    case collection(RecordID)
+
+    static let primary: [Self] = [.dashboard, .library, .unavailable, .collections, .imports, .jobs, .settings]
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .dashboard: "概览"
+        case .library: "作品库"
+        case .unavailable: "已失效"
+        case .collections, .collection: "收藏夹"
+        case .imports: "本地导入"
+        case .jobs: "同步任务"
+        case .settings: "设置"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .dashboard: "square.grid.2x2"
+        case .library: "play.square.stack"
+        case .unavailable: "shield.checkered"
+        case .collections, .collection: "folder"
+        case .imports: "square.and.arrow.down"
+        case .jobs: "arrow.trianglehead.2.clockwise"
+        case .settings: "gearshape"
+        }
+    }
+
+    var inheritsAccountScope: Bool {
+        switch self {
+        case .settings, .imports, .collection: false
+        default: true
+        }
+    }
+}
+
+enum VaultSheet: String, Identifiable {
+    case ingest, servers, events, accounts, workDetail, immersive
+    var id: Self { self }
+}
+
+enum JobRoute: Equatable {
+    case overview, activeDownloads, attentionDownloads, history(RecordID), events
+}
+
+enum SettingsRoute: Hashable, Identifiable {
+    case account(RecordID), credentials(RecordID), newAccount, storage, section(SettingsSection)
+    var id: Self { self }
+}
+
+struct VaultToast: Identifiable, Equatable {
+    let id = UUID()
+    let message: String
+    let tone: StatusTone
+}
+
+@MainActor @Observable
+final class VaultRouter {
+    private(set) var destination: VaultDestination = .dashboard
+    private(set) var libraryFilter = WorksFilter()
+    var libraryAuthorName: String?
+    private(set) var jobRoute: JobRoute = .overview
+    private(set) var jobRequest = 0
+    var settingsRoute: SettingsRoute?
+    var passwordLoginRequested = false
+    var sheet: VaultSheet?
+    private var afterSheetDismissal: (() -> Void)?
+    var workID: RecordID?
+    var detailSeed: FeedSeed?
+    var feedSeed: FeedSeed?
+    var feedReturn: FeedSeed?
+    var feedRequest = 0
+    var unreadEventsOnly = true
+    var searchText = ""
+    var searchRequest = 0
+    var refreshRequest = 0
+    var sidebarVisibility: NavigationSplitViewVisibility = .all
+    var toast: VaultToast?
+    var isImportUploading = false
+    var sheetDismissDisabled = false
+    var pendingNavigation: (() -> Void)?
+    var uploadWarning = ""
+    var cancelUpload: (() async -> Void)?
+
+    func navigate(_ destination: VaultDestination) {
+        guard destination != self.destination else { return }
+        allowLeavingImport {
+            self.destination = destination
+            self.searchText = ""
+            self.libraryFilter = destination.defaultWorksFilter
+            self.libraryAuthorName = nil
+            self.feedReturn = nil
+            self.jobRoute = .overview
+        }
+    }
+
+    func finishIngest(_ action: @escaping () -> Void) {
+        afterClosingSheet(action)
+    }
+
+    func afterClosingSheet(_ action: @escaping () -> Void) {
+        afterSheetDismissal = action
+        sheet = nil
+    }
+
+    func completeSheetDismissal() {
+        let action = afterSheetDismissal
+        afterSheetDismissal = nil
+        action?()
+    }
+
+    func openCollection(_ id: RecordID) {
+        navigate(.collection(id))
+    }
+
+    func openLibrary(search: String? = nil, source: WorkSourceFilter = .all, archive: ArchiveStatus? = nil,
+                     availability: AvailabilityFilter = .all, type: WorkType? = nil,
+                     author: String? = nil, authorName: String? = nil, topic: String? = nil, collection: RecordID? = nil) {
+        allowLeavingImport {
+            let destination: VaultDestination = if let collection { .collection(collection) }
+                else { availability == .all || availability == .active ? .library : .unavailable }
+            var filter = destination.defaultWorksFilter
+            filter.q = search ?? topic.map { "#\($0)" }
+            filter.source = source
+            filter.archiveStatus = archive
+            if availability != .all { filter.availability = availability }
+            filter.workType = type
+            filter.authorSecUID = author
+            filter.collectionID = collection
+            self.libraryFilter = filter
+            self.libraryAuthorName = author == nil ? nil : authorName
+            self.searchText = filter.q ?? ""
+            self.feedReturn = nil
+            self.destination = destination
+        }
+    }
+
+    func applySearch() {
+        let value = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = value.isEmpty ? nil : value
+        switch destination {
+        case .library, .unavailable, .collection: libraryFilter.q = query
+        default: if let query { openLibrary(search: query) }
+        }
+    }
+
+    func worksFilter(accountID: RecordID?) -> WorksFilter {
+        var filter = libraryFilter
+        if destination.inheritsAccountScope && filter.source != .localImport { filter.accountID = accountID }
+        return filter
+    }
+
+    func updateLibraryFilter(_ filter: WorksFilter) {
+        var filter = filter
+        filter.accountID = nil
+        if destination == .unavailable && [.all, .active].contains(filter.availability) {
+            filter.availability = .unavailable
+        }
+        libraryFilter = filter
+        if filter.authorSecUID == nil { libraryAuthorName = nil }
+        searchText = filter.q ?? ""
+        feedReturn = nil
+    }
+
+    func focusSearch() {
+        guard sheet == nil else { return }
+        if destination != .library && destination != .unavailable {
+            if case .collection = destination {} else { navigate(.library) }
+        }
+        searchRequest += 1
+    }
+
+    func openJobs(_ route: JobRoute) {
+        allowLeavingImport {
+            self.destination = .jobs
+            self.jobRoute = route
+            self.jobRequest += 1
+        }
+    }
+
+    func openEvents(unreadOnly: Bool = true) {
+        unreadEventsOnly = unreadOnly
+        openJobs(.events)
+    }
+
+    func openPasswordLogin() {
+        allowLeavingImport(serverChange: true) {
+            self.passwordLoginRequested = true
+            self.sheet = .servers
+        }
+    }
+
+    func openSettings(_ route: SettingsRoute) {
+        allowLeavingImport {
+            self.sheet = nil
+            self.destination = .settings
+            self.settingsRoute = route
+        }
+    }
+
+    func showWork(_ id: RecordID, seed: FeedSeed? = nil) {
+        workID = id
+        detailSeed = seed
+        sheet = .workDetail
+    }
+
+    func showFeed(_ seed: FeedSeed) {
+        feedSeed = seed
+        feedReturn = nil
+        sheet = .immersive
+    }
+
+    func closeWorkPresentation() {
+        if sheet == .workDetail || sheet == .immersive { sheet = nil }
+        detailSeed = nil
+        workID = nil
+        feedSeed = nil
+    }
+
+    func closeCurrentContent() {
+        guard !sheetDismissDisabled, sheet != .servers else { return }
+        if sheet == .workDetail || sheet == .immersive {
+            closeWorkPresentation()
+        } else {
+            sheet = nil
+            settingsRoute = nil
+        }
+    }
+
+    func reset() {
+        destination = .dashboard
+        libraryFilter = .init()
+        libraryAuthorName = nil
+        jobRoute = .overview
+        settingsRoute = nil
+        passwordLoginRequested = false
+        afterSheetDismissal = nil
+        sheet = nil
+        workID = nil
+        detailSeed = nil
+        feedSeed = nil
+        feedReturn = nil
+        searchText = ""
+        toast = nil
+        isImportUploading = false
+        sheetDismissDisabled = false
+        pendingNavigation = nil
+        cancelUpload = nil
+    }
+
+    func notify(_ message: String, tone: StatusTone = .ok) {
+        toast = VaultToast(message: message, tone: tone)
+    }
+
+    func allowLeavingImport(serverChange: Bool = false, _ action: @escaping () -> Void) {
+        guard isImportUploading else { action(); return }
+        uploadWarning = serverChange
+            ? "上传尚未结束。切换服务器会中断上传，确定继续吗？"
+            : "上传尚未结束。离开本地导入会中断上传，确定离开吗？"
+        pendingNavigation = action
+    }
+
+    func confirmLeavingImport() {
+        let action = pendingNavigation
+        pendingNavigation = nil
+        Task {
+            await cancelUpload?()
+            action?()
+        }
+    }
+}

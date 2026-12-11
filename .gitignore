@@ -1,9 +1,12 @@
 .env
 .env.*
 !.env.example
-data/
-library/
-import/
+/data/
+/library/
+/import/
+/backend/data/
+/backend/library/
+/backend/import/
 *.db
 *.db-*
 *.sqlite*
@@ -32,3 +35,17 @@ frontend/dist/
 .DS_Store
 Thumbs.db
 *.swp
+
+# Apple project generation, build products, and local signing
+/apple/DyVault.xcodeproj/
+/apple/Config/Local.xcconfig
+/apple/.build/
+/apple/Packages/DyVaultCore/.build/
+/apple/Packages/DyVaultCore/.swiftpm/
+xcuserdata/
+*.xcuserstate
+*.p12
+*.mobileprovision
+*.cer
+*.ipa
+DerivedData/

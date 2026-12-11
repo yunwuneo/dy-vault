@@ -1,0 +1,12 @@
+import Foundation
+
+public struct ClockProvider: Sendable {
+    public let now: @Sendable () -> Date
+    public let sleep: @Sendable (Duration) async throws -> Void
+
+    public init(now: @escaping @Sendable () -> Date = { Date() },
+                sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.now = now
+        self.sleep = sleep
+    }
+}
