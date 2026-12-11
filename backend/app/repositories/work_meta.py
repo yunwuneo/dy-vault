@@ -10,6 +10,8 @@ from app.db.models import (
     Account,
     Collection,
     CollectionItem,
+    Creator,
+    CreatorWork,
     MediaAsset,
     Work,
     WorkRelation,
@@ -48,6 +50,15 @@ async def export_committed_work(
             .order_by(CollectionItem.id)
         )
     ).all()
+    creators = (
+        await session.execute(
+            select(CreatorWork, Account, Creator)
+            .join(Creator, Creator.id == CreatorWork.creator_id)
+            .join(Account, Account.id == Creator.account_id)
+            .where(CreatorWork.work_id == work.id)
+            .order_by(CreatorWork.id)
+        )
+    ).all()
     assets = (
         await session.scalars(
             select(MediaAsset)
@@ -56,7 +67,7 @@ async def export_committed_work(
         )
     ).all()
     relations = []
-    for row in (*direct, *grouped):
+    for row in (*direct, *grouped, *creators):
         relation, account = row[:2]
         data = {
             "account": {
@@ -75,6 +86,15 @@ async def export_committed_work(
             data.update(
                 source_type=relation.source_type, source_input_url=relation.source_input_url
             )
+        elif isinstance(relation, CreatorWork):
+            creator = row[2]
+            data["creator"] = {
+                "sec_uid": creator.sec_uid,
+                "nickname": creator.nickname,
+                "creator_state": creator.state,
+                "has_remote_source": relation.has_remote_source,
+                "has_local_source": relation.has_local_source,
+            }
         else:
             collection = row[2]
             data["collection"] = {

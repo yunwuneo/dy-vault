@@ -1,12 +1,13 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ApiError } from '../api/client'
 import { getImportBatch, getImportConfig } from '../api/endpoints'
-import type { ImportBatchView } from '../api/types'
+import type { ImportBatchView, ImportCreatorOptions, ImportCreatorStrategy } from '../api/types'
 import { hasImportResults, ImportHistoryPanel, ImportSteps } from '../components/imports/ImportBatchPanels'
 import { ImportDirectory } from '../components/imports/ImportDirectory'
 import { ImportExecution, ImportScanning, StagedUpload } from '../components/imports/ImportExecution'
 import { ImportPreview } from '../components/imports/ImportPreview'
+import { ImportTargetConfig } from '../components/imports/ImportTargetConfig'
 import { ImportUpload } from '../components/imports/ImportUpload'
 import { useVault } from '../components/Layout/VaultProvider'
 import { Bytes, EmptyState, ErrorNotice } from '../components/ui'
@@ -24,7 +25,15 @@ export function ImportPage() {
   const batchId = positiveId(batchParam)
   const config = useResource('import-config', getImportConfig, 'import-config')
   const selected = useResource(batchId ? String(batchId) : null, (signal) => getImportBatch(batchId!, signal), `import:${batchId}`)
-  const { stats, notify, importUploading: uploading } = useVault()
+  const { stats, notify, nonArchivedAccounts, importUploading: uploading } = useVault()
+  const [defaultName, setDefaultName] = useState('')
+  const selectedAccountId = positiveId(params.get('account_id'))
+  const account = nonArchivedAccounts.find(({ id }) => id === selectedAccountId) ?? (selectedAccountId === undefined && nonArchivedAccounts.length === 1 ? nonArchivedAccounts[0] : undefined)
+  const strategy = params.get('classify') === 'single' || params.get('classify') === 'single_creator' || (!params.has('classify') && params.has('creator_id')) ? 'single_creator' : 'auto_dir'
+  const target: ImportCreatorOptions = params.get('target') === 'creator' ? {
+    target_mode: 'creator', target_account_id: account?.id, creator_strategy: strategy,
+    ...(strategy === 'single_creator' && { default_creator_id: positiveId(params.get('creator_id')), default_creator_name: defaultName || undefined }),
+  } : { target_mode: 'library' }
   const { mutate, reload } = selected
   const batch = selected.data
   const batchMode = batch?.mode === 'directory' ? 'scan' : batch ? 'upload' : mode
@@ -42,13 +51,22 @@ export function ImportPage() {
     return () => clearInterval(timer)
   }, [active, reload])
 
+  function targetParams(changes: Record<string, string | undefined>) {
+    const next = new URLSearchParams(params)
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === undefined) next.delete(key)
+      else next.set(key, value)
+    }
+    void setParams(next)
+  }
+
   function source(nextMode: SourceMode) {
-    void setParams({ mode: nextMode })
+    targetParams({ mode: nextMode, batch: undefined })
   }
 
   function onBatch(view: ImportBatchView) {
     if (batchId !== view.id) {
-      void setParams({ mode: view.mode === 'directory' ? 'scan' : 'upload', batch: String(view.id) })
+      targetParams({ mode: view.mode === 'directory' ? 'scan' : 'upload', batch: String(view.id) })
     } else {
       mutate((current) => current.updated_at > view.updated_at ? current : view)
     }
@@ -58,6 +76,9 @@ export function ImportPage() {
   function onNew() {
     source(batchMode)
     invalidate('imports')
+  }
+  function changeStrategy(value: ImportCreatorStrategy) {
+    targetParams({ classify: value === 'single_creator' ? 'single' : 'subdir', ...(value === 'auto_dir' && { creator_id: undefined }) })
   }
 
   return <section className="page import-page">
@@ -69,6 +90,11 @@ export function ImportPage() {
       {stats.data && <span className="heading-meta tabular-nums">/library 剩余 <Bytes value={stats.data.library_free_bytes} /></span>}
     </header>
     <ImportSteps step={step} />
+    {batchParam === null && <ImportTargetConfig target={target} disabled={uploading}
+      onTarget={(creator) => targetParams({ target: creator ? 'creator' : undefined })}
+      onAccount={(id) => { setDefaultName(''); targetParams({ account_id: id ? String(id) : undefined, creator_id: undefined }) }}
+      onStrategy={changeStrategy}
+      onDefault={({ id, name }) => { setDefaultName(name ?? ''); if (id || params.has('creator_id')) targetParams({ creator_id: id ? String(id) : undefined }) }} />}
     {batchParam === null && <div className="segmented import-source-tabs" role="group" aria-label="导入来源">
       <button type="button" className={mode === 'upload' ? 'selected' : ''} aria-pressed={mode === 'upload'} disabled={uploading}
         onClick={() => source('upload')}>上传文件 / 文件夹</button>
@@ -82,10 +108,11 @@ export function ImportPage() {
     {batchParam === null && <ErrorNotice error={config.error} retry={config.reload} />}
     {batchParam === null && config.loading && <p className="muted" role="status">正在读取导入配置…</p>}
     {batchParam === null && config.data && (mode === 'upload'
-      ? <ImportUpload config={config.data} onBatch={onBatch}
+      ? <ImportUpload config={config.data} target={target} onBatch={onBatch} onSingle={() => changeStrategy('single_creator')}
         onStagedError={(error) => notify(error instanceof ApiError
           ? errorText(error.code, error.message) : '批次仍在暂存，请从批次页继续操作。', 'warn')} />
-      : <ImportDirectory config={config.data} reloadConfig={config.reload} onBatch={onBatch} useUpload={() => source('upload')} />)}
+      : <ImportDirectory config={config.data} target={target} reloadConfig={config.reload} onBatch={onBatch}
+        useUpload={() => source('upload')} onSingle={() => changeStrategy('single_creator')} />)}
     {batchParam !== null && !batchId && <EmptyState title="批次编号无效"
       action={<button type="button" className="button" onClick={onNew}>返回来源选择</button>} />}
     {selected.loading && <p className="muted" role="status">正在读取批次…</p>}

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import re
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -19,12 +20,15 @@ from app.collectors.errors import (
     SessionExpiredError,
     VerificationRequiredError,
 )
+from app.collectors.identifiers import validate_sec_uid
 from app.collectors.pacer import CompositeRequestPacer, RequestPacer
 from app.collectors.registry import CollectorRegistry, parse_credentials
 from app.db.models import (
     Account,
     Collection,
+    Creator,
     DownloadTask,
+    ImportBatch,
     NotificationChannel,
     SyncCursor,
     SyncJob,
@@ -53,17 +57,20 @@ AUTH_FAILURES = {
 
 
 ACCOUNT_REFERENCE_MODELS = (
-    WorkRelation, Collection, SyncCursor, SyncJob, DownloadTask, NotificationChannel,
+    (WorkRelation, WorkRelation.account_id), (Collection, Collection.account_id),
+    (SyncCursor, SyncCursor.account_id), (SyncJob, SyncJob.account_id),
+    (DownloadTask, DownloadTask.account_id), (NotificationChannel, NotificationChannel.account_id),
+    (Creator, Creator.account_id), (ImportBatch, ImportBatch.target_account_id),
 )
 
 
 def account_reference_counts(account_ids: list[int]):
     counts = [
-        select(model.account_id.label("account_id"), func.count().label(model.__tablename__))
-        .where(model.account_id.in_(account_ids))
-        .group_by(model.account_id)
+        select(fk.label("account_id"), func.count().label(model.__tablename__))
+        .where(fk.in_(account_ids))
+        .group_by(fk)
         .subquery()
-        for model in ACCOUNT_REFERENCE_MODELS
+        for model, fk in ACCOUNT_REFERENCE_MODELS
     ]
     query = select(Account.id, *(list(count.c)[1] for count in counts))
     for count in counts:
@@ -82,9 +89,10 @@ def normalize_sec_uid(value: str) -> str:
         url = sanitize_and_validate_url(value, allowed_domains=DOUYIN_ALLOWED_DOMAINS)
         match = re.fullmatch(r"/user/([A-Za-z0-9_-]{1,256})/?", urlsplit(url).path)
         value = match[1] if match else ""
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", value):
-        raise AppError(422, "VALIDATION_ERROR", "Invalid Douyin profile identifier")
-    return value
+    try:
+        return validate_sec_uid(value)
+    except ValueError:
+        raise AppError(422, "VALIDATION_ERROR", "Invalid Douyin profile identifier") from None
 
 
 class AccountService:
@@ -151,8 +159,11 @@ class AccountService:
 
     def require_sync_ready(self, account: Account) -> None:
         self.require_active(account)
-        if account.cooldown_until and parse_utc(account.cooldown_until) > datetime.now(UTC):
-            raise AppError(429, "UPSTREAM_RATE_LIMITED", "Account is cooling down")
+        if account.cooldown_until:
+            remaining = (parse_utc(account.cooldown_until) - datetime.now(UTC)).total_seconds()
+            if remaining > 0:
+                raise AppError(429, "UPSTREAM_RATE_LIMITED", "Account is cooling down",
+                               headers={"Retry-After": str(math.ceil(remaining))})
 
     async def _duplicate(self, sec_uid: str | None) -> AppError:
         async with self.jobs.db.read_session() as session:
@@ -194,15 +205,26 @@ class AccountService:
             self._publish(updated)
         return updated
 
-    async def patch(self, account_id: int, fields: dict) -> Account:
+    async def patch(
+        self, account_id: int, fields: dict, *, preserve_creator_scope: bool = False,
+        sync_creators_enabled: bool | None = None,
+    ) -> Account:
         async with self.lock(account_id):
             account = await self.get(account_id)
-            if fields.keys() - {"label"}:
+            if fields.keys() - {"label"} or sync_creators_enabled is not None:
                 self.require_unarchived(account)
             if fields.get("sec_uid") is not None:
                 fields["sec_uid"] = normalize_sec_uid(fields["sec_uid"])
             if "sync_scopes" in fields:
-                fields["sync_scopes_json"] = json.dumps(fields.pop("sync_scopes"))
+                scopes = fields.pop("sync_scopes")
+                if preserve_creator_scope and "creators" in json.loads(account.sync_scopes_json):
+                    scopes = [*scopes, "creators"] if "creators" not in scopes else scopes
+                fields["sync_scopes_json"] = json.dumps(scopes)
+            elif sync_creators_enabled is not None:
+                scopes = [scope for scope in json.loads(account.sync_scopes_json) if scope != "creators"]
+                if sync_creators_enabled:
+                    scopes.append("creators")
+                fields["sync_scopes_json"] = json.dumps(scopes)
             return await self.update(account, **fields)
 
     async def archive(self, account_id: int, enqueue_lock: asyncio.Lock, jitter: dict) -> Account:
@@ -215,6 +237,11 @@ class AccountService:
                     SyncJob.account_id == account_id, SyncJob.status.in_(("queued", "running")),
                 ).limit(1)) is not None:
                     raise AppError(409, "CONFLICT_JOB_RUNNING", "A sync job is queued or running")
+                if await session.scalar(select(ImportBatch.id).where(
+                    ImportBatch.target_account_id == account_id,
+                    ImportBatch.status.in_(("scanning", "queued", "running")),
+                ).limit(1)) is not None:
+                    raise AppError(409, "IMPORT_BATCH_ACTIVE", "A creator import is active")
                 account.archived_at = account.updated_at = utc_now()
                 account.sync_enabled = 0
                 account.credentials_enc = account.credentials_updated_at = account.cooldown_until = None
@@ -248,7 +275,7 @@ class AccountService:
             async with self.jobs.db.write_transaction() as session:
                 account = account_by_id(await session.get(Account, account_id))
                 row = (await session.execute(account_reference_counts([account_id]))).one()
-                references = {model.__tablename__: count or 0 for model, count in zip(
+                references = {model.__tablename__: count or 0 for (model, _), count in zip(
                     ACCOUNT_REFERENCE_MODELS, row[1:], strict=True,
                 )}
                 if any(references.values()):
@@ -427,10 +454,21 @@ class AccountService:
                 account, auth_status="paused_manual", auth_status_reason="Paused by the user"
             )
 
+    async def apply_rate_limit(
+        self, account_id: int, expected_credentials_updated_at: str | None, cooldown_until: datetime,
+    ) -> None:
+        async with self.lock(account_id):
+            current = await self.get(account_id)
+            if current.archived_at is not None or current.credentials_updated_at != expected_credentials_updated_at:
+                return
+            until = format_utc(cooldown_until)
+            if current.cooldown_until is None or parse_utc(current.cooldown_until) < cooldown_until:
+                await self.update(current, cooldown_until=until)
+
     async def trip(
         self,
         account_id: int,
-        job_id: int,
+        job_id: int | None = None,
         *,
         expected_credentials_updated_at: str | None,
         status: Literal["session_expired", "verification_required", "error"],

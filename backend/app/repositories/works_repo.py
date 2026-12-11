@@ -27,6 +27,8 @@ from app.db.models import (
     ChangeLog,
     Collection,
     CollectionItem,
+    Creator,
+    CreatorWork,
     DownloadTask,
     MediaAsset,
     SyncJob,
@@ -256,6 +258,7 @@ class WorksRepository:
         self.db = db
         self.layout = layout
         self._work_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._meta_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self._ingest_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def work_lock(self, aweme_id: str) -> asyncio.Lock:
@@ -281,14 +284,24 @@ class WorksRepository:
 
         async def export_after_commit(session: AsyncSession) -> None:
             for work_id in sorted(affected):
-                work = await session.get(Work, work_id)
-                try:
-                    await export_committed_work(session, self.layout, work)
-                except OSError as exc:
-                    logger.warning("Could not export metadata for work %s (%s)", work_id, exc)
+                await self._export_meta(work_id, session)
 
         async with self.db.write_transaction(after_commit=export_after_commit) as session:
             yield session, affected
+
+    async def _export_meta(self, work_id: int, session: AsyncSession) -> None:
+        async with self._meta_locks.setdefault(work_id, asyncio.Lock()):
+            work = await session.get(Work, work_id, populate_existing=True)
+            if work is None:
+                return
+            try:
+                await export_committed_work(session, self.layout, work)
+            except OSError as exc:
+                logger.warning("Could not export metadata for work %s (%s)", work_id, exc)
+
+    async def refresh_work_meta(self, work_id: int) -> None:
+        async with self.db.read_session() as session:
+            await self._export_meta(work_id, session)
 
     async def get_work(self, work_id: int) -> Work | None:
         async with self.db.read_session() as session:
@@ -1088,6 +1101,64 @@ class WorksRepository:
             affected.add(work_id)
         return item
 
+    async def upsert_creator_work(
+        self,
+        creator_id: int,
+        work_id: int,
+        *,
+        has_remote: bool = True,
+        is_pinned: bool = False,
+        job_id: int | None = None,
+        offset_in_scope: int | None = None,
+        backfill: bool = False,
+    ) -> CreatorWork:
+        async with self.archive_transaction() as (session, affected):
+            now = utc_now()
+            if not has_remote:
+                item = await self.attach_local_creator_work(session, creator_id, work_id, now)
+            else:
+                filters = (CreatorWork.creator_id == creator_id,)
+                item = await session.scalar(select(CreatorWork).where(
+                    *filters, CreatorWork.work_id == work_id,
+                ))
+                if item is None:
+                    item = CreatorWork(creator_id=creator_id, work_id=work_id, first_seen_at=now)
+                    session.add(item)
+                item.has_remote_source = 1
+                item.is_pinned = int(is_pinned)
+                item.sort_position = await self._sort_position(
+                    session, CreatorWork, filters, item.sort_position, job_id, offset_in_scope, backfill,
+                )
+                changed = item.state == "removed_from_source"
+                self._seen(item, now, job_id)
+                await session.flush()
+                record_change(
+                    session, "creator_work", item.id, "state_changed" if changed else "upsert", now,
+                )
+            affected.add(work_id)
+        return item
+
+    @staticmethod
+    async def attach_local_creator_work(
+        session: AsyncSession, creator_id: int, work_id: int, now: str,
+    ) -> CreatorWork:
+        item = await session.scalar(select(CreatorWork).where(
+            CreatorWork.creator_id == creator_id, CreatorWork.work_id == work_id,
+        ))
+        if item is None:
+            item = CreatorWork(
+                creator_id=creator_id, work_id=work_id, has_local_source=1,
+                first_seen_at=now, last_seen_at=now,
+            )
+            session.add(item)
+        elif item.has_local_source:
+            return item
+        else:
+            item.has_local_source, item.last_seen_at = 1, now
+        await session.flush()
+        record_change(session, "creator_work", item.id, "upsert", now)
+        return item
+
     async def reconcile_deep_scan(
         self,
         job_id: int,
@@ -1096,6 +1167,8 @@ class WorksRepository:
         completed_sources: Iterable[str] | None = None,
         catalog_completed: bool = False,
         completed_collection_ids: Iterable[int] | None = None,
+        creators_completed: bool = False,
+        completed_creator_ids: Iterable[int] | None = None,
         settle_availability: bool = True,
         write_missing_tombstones: bool = False,
     ) -> set[int]:
@@ -1104,6 +1177,7 @@ class WorksRepository:
             return set()
         sources = set() if completed_sources is None else set(completed_sources)
         collection_ids = set() if completed_collection_ids is None else set(completed_collection_ids)
+        creator_ids = set(completed_creator_ids or ())
         async with self.archive_transaction() as (session, affected):
             job = await session.get(SyncJob, job_id)
             if job is None:
@@ -1113,7 +1187,12 @@ class WorksRepository:
             if job.scope == "all" and settle_availability:
                 account = await session.get(Account, job.account_id)
                 required = set(json.loads(account.sync_scopes_json))
-                if required - (sources | ({"collections"} if catalog_completed else set())):
+                completed_scopes = sources.copy()
+                if catalog_completed:
+                    completed_scopes.add("collections")
+                if creators_completed:
+                    completed_scopes.add("creators")
+                if required - completed_scopes:
                     return set()
                 if "collections" in required:
                     observed = set(
@@ -1127,27 +1206,40 @@ class WorksRepository:
                     )
                     if observed - collection_ids:
                         return set()
+                if "creators" in required:
+                    eligible = select(Creator.id).where(
+                        Creator.account_id == job.account_id, Creator.state == "active",
+                        Creator.sync_enabled == 1, Creator.sec_uid.is_not(None),
+                        Creator.created_at <= (job.started_at or job.created_at),
+                    )
+                    if set(await session.scalars(eligible)) - creator_ids:
+                        settle_availability = False
             elif job.scope in {"like", "bookmark"}:
                 if completed_sources is not None and not sources:
                     return set()
-                if catalog_completed or collection_ids or sources - {job.scope}:
+                if catalog_completed or collection_ids or creators_completed or creator_ids or sources - {job.scope}:
                     raise ValueError("Scan dimensions must belong to the sync job")
                 sources.add(job.scope)
             elif job.scope == "collections":
-                if sources:
+                if sources or creators_completed or creator_ids:
                     raise ValueError("Collection sync cannot settle other dimensions")
             elif job.scope == "single_collection":
                 if completed_collection_ids is not None and not collection_ids:
                     return set()
                 target = int(job.target_ref)
-                if sources or catalog_completed or collection_ids - {target}:
+                if sources or catalog_completed or creators_completed or creator_ids or collection_ids - {target}:
                     raise ValueError("Scan dimensions must belong to the selected collection")
                 collection_ids.add(target)
+            elif job.scope in {"creators", "single_creator"}:
+                if sources or catalog_completed or collection_ids:
+                    raise ValueError("Creator sync cannot settle other dimensions")
+                if job.scope == "single_creator" and creator_ids - {int(job.target_ref)}:
+                    raise ValueError("Scan dimensions must belong to the selected creator")
             elif job.scope != "all":
                 return set()
             if sources - {"like", "bookmark"}:
                 raise ValueError("Only list sources can be reconciled")
-            if not (sources or catalog_completed or collection_ids):
+            if not (sources or catalog_completed or collection_ids or creator_ids):
                 return set()
             now = utc_now()
             await self._reconcile_relations(
@@ -1157,13 +1249,14 @@ class WorksRepository:
                 sources,
                 catalog_completed,
                 collection_ids,
+                creator_ids,
                 now,
             )
             if not settle_availability:
                 return set()
             previously_removed = None
-            if job.scope == "all" and write_missing_tombstones:
-                # An earlier all-scope run may have reconciled healthy dimensions
+            if job.scope in {"all", "creators", "single_creator"} and write_missing_tombstones:
+                # An earlier run may have reconciled healthy dimensions
                 # while deferring availability because one dimension looked anomalous.
                 previously_removed = or_(
                     select(WorkRelation.id).where(
@@ -1179,6 +1272,12 @@ class WorksRepository:
                             (Collection.state == "removed_from_source") if catalog_completed else False,
                         ),
                     ).exists(),
+                    select(CreatorWork.id).join(Creator).where(
+                        CreatorWork.work_id == Work.id, Creator.account_id == job.account_id,
+                        Creator.id.in_(creator_ids), Creator.state == "active",
+                        Creator.sec_uid.is_not(None), CreatorWork.has_remote_source == 1,
+                        CreatorWork.state == "removed_from_source",
+                    ).exists(),
                 )
             return await self._settle_missing(
                 session, affected, now, previously_removed=previously_removed,
@@ -1193,6 +1292,7 @@ class WorksRepository:
         sources: set[str],
         catalog_completed: bool,
         collection_ids: set[int],
+        creator_ids: set[int],
         now: str,
     ) -> None:
         if catalog_completed:
@@ -1242,6 +1342,17 @@ class WorksRepository:
                     ),
                 ),
             ),
+            (
+                CreatorWork,
+                "creator_work",
+                (
+                    CreatorWork.has_remote_source == 1,
+                    CreatorWork.creator_id.in_(select(Creator.id).where(
+                        Creator.account_id == job.account_id, Creator.id.in_(creator_ids),
+                        Creator.state == "active", Creator.sec_uid.is_not(None),
+                    )),
+                ),
+            ),
         ):
             rows = (
                 await session.scalars(
@@ -1255,6 +1366,8 @@ class WorksRepository:
             for row in rows:
                 row.state = "removed_from_source"
                 row.removed_at = now
+                if isinstance(row, CreatorWork):
+                    row.is_pinned = 0
                 affected.add(row.work_id)
                 record_change(session, entity, row.id, "state_changed", now)
 
@@ -1283,6 +1396,10 @@ class WorksRepository:
                 Collection.state == "present",
             )
         )
+        remote_creator = select(CreatorWork.id).join(Creator).where(
+            CreatorWork.work_id == Work.id, CreatorWork.has_remote_source == 1,
+            Creator.state == "active",
+        )
         candidates = Work.id.in_(affected)
         if previously_removed is not None:
             candidates = or_(candidates, previously_removed)
@@ -1291,9 +1408,10 @@ class WorksRepository:
                 select(Work).where(
                     candidates,
                     Work.availability == "active",
-                    or_(direct.exists(), any_collection.exists()),
+                    or_(direct.exists(), any_collection.exists(), remote_creator.exists()),
                     ~direct.where(WorkRelation.state == "present").exists(),
                     ~present_collection.exists(),
+                    ~remote_creator.where(CreatorWork.state == "present").exists(),
                 )
             )
         ).all()

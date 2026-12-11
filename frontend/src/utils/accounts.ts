@@ -57,7 +57,7 @@ export function withAccountParam(to: string, accountId?: number) {
 }
 
 export function readAccountScope(pathname: string, search: string) {
-  if (/^\/(?:settings|import|collections\/.+)\/?$/i.test(pathname)) return undefined
+  if (/^\/(?:settings|import|collections\/.+|creators\/.+)\/?$/i.test(pathname)) return undefined
   return positiveId(new URLSearchParams(search).get('account_id'))
 }
 

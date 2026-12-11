@@ -12,6 +12,16 @@ export function trustedShareUrl(value: string | null) {
   return null
 }
 
+export function creatorAvatarUrl(value: string | null | undefined) {
+  if (!value) return undefined
+  try {
+    const url = new URL(value)
+    const domains = ['douyinpic.com', 'bytedance.com', 'byteimg.com', 'pstatp.com', 'snssdk.com']
+    if (url.protocol === 'https:' && !url.port && !url.username && !url.password
+      && domains.some((domain) => url.hostname === domain || url.hostname.endsWith(`.${domain}`))) return url.href
+  } catch { /* Invalid avatar URL. */ }
+}
+
 export function mediaUrl(value: string | null | undefined) {
   return value && /^\/api\/v1\/media\/[1-9]\d*(?:\/download)?$/.test(value) ? value : undefined
 }

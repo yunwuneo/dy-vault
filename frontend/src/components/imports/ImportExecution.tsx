@@ -5,13 +5,17 @@ import { cancelImportBatch, deleteImportBatch, listImportItems, triggerUploadSca
 import type { ImportBatchView } from '../../api/types'
 import { useAction } from '../../hooks/useAction'
 import { useResource } from '../../hooks/useResource'
+import { withAccountParam } from '../../utils/accounts'
 import { formatDuration, formatNumber } from '../../utils/format'
 import { importBatchLabels, importCommitLabels, importFinished, importStageLabels, statusTone } from '../../utils/labels'
+import { creatorHref } from '../creators/creatorStatus'
 import { useVault } from '../Layout/VaultProvider'
 import { Bytes, EmptyState, ErrorNotice, Pagination, Pill, ProgressBar, Time } from '../ui'
 import { BatchIdentity, hasImportResults, ImportConfirmation, ImportMessages, ImportWorkIcon, useImportProgress } from './ImportBatchPanels'
 
 type BatchActionProps = { batch: ImportBatchView; onBatch: (batch: ImportBatchView) => void }
+
+import { ImportCreatorResults } from './ImportCreatorResults'
 
 export function ImportScanning({ batch, onBatch }: BatchActionProps) {
   const current = useImportProgress(batch)
@@ -140,13 +144,19 @@ export function ImportExecution({ batch, onBatch, onNew, backgroundPath }: Batch
     ? emptyResultTitles[batch.status] : '导入结果'
   const title = withoutResults ? phaseTitle : terminal ? '导入结果' : '导入执行'
   const [confirm, setConfirm] = useState<'cancel' | 'delete'>()
+  const committed = batch.committed_creators ?? []
+  const onlyCreator = committed.length === 1 ? committed[0] : undefined
   return <section className="stack" aria-label="导入与结果">
     <div className="panel stack">
       <BatchIdentity batch={batch} title={title} />
       <ExecutionProgress key={batch.id} batch={batch} />
       <ImportMessages warnings={batch.warnings} errorCode={batch.error_code} errorMessage={batch.error_message} />
       {terminal ? <div className="row wrap">
-        <Link className={withoutResults ? 'button' : 'button primary'} to="/?source=local_import">前往作品库查看本地导入<ArrowRight size={16} /></Link>
+        {committed.length > 0 ? <Link className={withoutResults ? 'button' : 'button primary'}
+          to={onlyCreator ? creatorHref(onlyCreator.id) : withAccountParam('/creators', batch.target_account_id ?? undefined)}>
+          {onlyCreator ? `前往博主「${onlyCreator.nickname}」` : '前往博主列表'}<ArrowRight size={16} /></Link>
+          : <Link className={withoutResults ? 'button' : 'button primary'} to="/?source=local_import">前往作品库查看本地导入<ArrowRight size={16} /></Link>}
+        {committed.length > 0 && <Link className="button" to="/?source=local_import">前往作品库查看本地导入<ArrowRight size={16} /></Link>}
         <button className={withoutResults ? 'button primary' : 'button'} type="button" onClick={onNew}><Plus size={16} />继续导入新批次</button>
         <button type="button" className="button" onClick={() => setConfirm('delete')}><Trash2 size={15} />删除批次记录</button>
       </div> : <div className="row wrap">
@@ -154,6 +164,7 @@ export function ImportExecution({ batch, onBatch, onNew, backgroundPath }: Batch
         <button type="button" className="button" onClick={() => setConfirm('cancel')}>取消导入</button>
       </div>}
     </div>
+    {terminal && <ImportCreatorResults batch={batch} />}
     {!withoutResults && (batch.items_selected > 0 || batch.items_processed > 0) && <ImportResults batch={batch} active={!terminal} />}
     {confirm === 'cancel' && <ImportConfirmation title="取消本次导入" label="取消导入"
       description="服务会停止处理剩余候选，已完成的归档将保留。"

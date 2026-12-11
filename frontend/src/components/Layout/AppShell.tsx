@@ -1,4 +1,4 @@
-import { Archive, Bell, FolderOpen, FolderUp, LayoutDashboard, Library, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, ShieldCheck, X } from 'lucide-react'
+import { Archive, Bell, CircleUserRound, FolderOpen, FolderUp, LayoutDashboard, Library, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, ShieldCheck, X } from 'lucide-react'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { MouseEvent, RefObject } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
@@ -46,6 +46,8 @@ function Navigation({ collapsed = false, close, toggle, confirmLeaveImport }: {
     { to: '/?availability=unavailable', title: '已失效', icon: ShieldCheck, active: lost,
       extra: count && count.unavailable_works > 0 && formatNumber(count.unavailable_works) },
     { to: '/collections', title: '收藏夹', icon: FolderOpen, active: pathname === '/collections' || pathname.startsWith('/collections/'), extra: count && formatNumber(count.total_collections) },
+    { to: '/creators', title: '博主', icon: CircleUserRound, active: pathname === '/creators' || pathname.startsWith('/creators/'),
+      extra: count && count.total_creators > 0 && formatNumber(count.total_creators) },
     { to: '/import', title: '本地导入', icon: FolderUp, active: isImportPath(pathname),
       extra: activeImportStatus === 'preview_ready'
         ? <span className="status-dot tone-warn" aria-hidden="true" />
@@ -65,7 +67,7 @@ function Navigation({ collapsed = false, close, toggle, confirmLeaveImport }: {
         const statusLabel = to === '/import' && importStatusLabel ? ` · ${importStatusLabel}`
           : to === '/dashboard' && overviewAlert ? ' · 有事项待关注' : ''
         return <Link key={to} to={to === '/settings' || to === '/import' ? to : scoped(to)} onClick={close} className={active ? 'active' : ''}
-          title={collapsed ? `${title}${to === '/import' ? ' (I)' : ''}${statusLabel}` : undefined}
+          title={collapsed ? `${title}${to === '/import' ? ' (I)' : to === '/creators' ? ' (C)' : ''}${statusLabel}` : undefined}
           aria-label={`${title}${statusLabel}`} aria-current={active ? 'page' : undefined}>
           <Icon size={17} /><span>{title}</span>{extra && <small className="nav-extra">{extra}</small>}
         </Link>
@@ -115,7 +117,7 @@ function GlobalSearch({ field, confirmLeaveImport }: { field: RefObject<HTMLInpu
   const navigate = useNavigate()
   const { selectedAccountId } = useVault()
   const params = new URLSearchParams(search)
-  const inLibrary = pathname === '/' || /^\/collections\/[^/]+\/?$/.test(pathname)
+  const inLibrary = pathname === '/' || /^\/(?:collections|creators)\/[^/]+\/?$/.test(pathname)
   const current = inLibrary ? params.get('q') ?? '' : ''
   const base = pathname + '?' + current + ':' + (selectedAccountId ?? '')
   const [draft, setDraft] = useState<{ base: string; value: string }>()
@@ -173,7 +175,7 @@ export function AppShell() {
   const navigate = useNavigate()
   const [collapsed, setCollapsed] = useState(() => readPreference(sidebarPreference) === 'true' || (readPreference(sidebarPreference) === null && matchMedia('(min-width: 768px) and (max-width: 1199px)').matches))
   const [drawerKey, setDrawerKey] = useState<string>()
-  const [ingest, setIngest] = useState(false)
+  const [ingest, setIngest] = useState<string | null>(null)
   const field = useRef<HTMLInputElement>(null)
   const drawer = drawerKey === location.key
   const alerts = stats.data?.unacknowledged_events ?? 0
@@ -188,7 +190,7 @@ export function AppShell() {
       event.stopPropagation()
     }
   }
-  const openIngest = () => setIngest(true)
+  const openIngest = (text?: unknown) => setIngest(typeof text === 'string' ? text : '')
   const toggle = () => {
     savePreference(sidebarPreference, String(!collapsed))
     setCollapsed(!collapsed)
@@ -202,6 +204,7 @@ export function AppShell() {
     if (event.ctrlKey || event.metaKey || event.altKey || editing(event.target)) return
     if (key === '/') { event.preventDefault(); field.current?.focus() }
     if (key === 'i' && !isImportPath(location.pathname)) { event.preventDefault(); void navigate('/import') }
+    if (key === 'c' && location.pathname !== '/creators' && confirmLeaveImport()) { event.preventDefault(); void navigate(scoped('/creators')) }
     if (key === 'n') { event.preventDefault(); openIngest() }
     if (key === '[' && matchMedia('(min-width: 768px)').matches) { event.preventDefault(); toggle() }
   })
@@ -235,7 +238,7 @@ export function AppShell() {
           </div>
           <Link className="button icon-button alert-link glass-pill" to={scoped('/jobs?unacknowledged_only=true#events')} title={`系统事件 · ${alerts} 条未读告警`} aria-label={`系统事件，${alerts} 条未读告警`}>
             <Bell size={17} />{alerts > 0 && <span>{alerts > 99 ? '99+' : alerts}</span>}</Link>
-          <button className="button primary ingest-launch" type="button" onClick={openIngest} title="单链归档 (N)" aria-label="单链归档" aria-haspopup="dialog">
+          <button className="button primary ingest-launch" type="button" onClick={() => openIngest()} title="单链归档 (N)" aria-label="单链归档" aria-haspopup="dialog">
             <Plus size={17} /><span>单链归档</span></button>
         </div>
       </header>
@@ -255,6 +258,7 @@ export function AppShell() {
           { to: '/dashboard', label: '概览', icon: LayoutDashboard, active: location.pathname === '/dashboard' },
           { to: '/', label: '作品库', icon: Library, active: location.pathname === '/' || location.pathname.startsWith('/works/') },
           { to: '/collections', label: '收藏夹', icon: FolderOpen, active: location.pathname.startsWith('/collections') },
+          { to: '/creators', label: '博主', icon: CircleUserRound, active: location.pathname.startsWith('/creators') },
           { to: '/jobs', label: '任务', icon: RefreshCw, active: location.pathname === '/jobs' },
           { to: '/settings', label: '设置', icon: Settings, active: location.pathname === '/settings' },
         ].map(({ to, label, icon: Icon, active }) => <Link to={to === '/settings' ? to : scoped(to)} key={to} aria-current={active ? 'page' : undefined}>
@@ -262,6 +266,6 @@ export function AppShell() {
         </Link>)}
       </nav>
     </div>
-    {ingest && <IngestModal onClose={() => setIngest(false)} />}
+    {ingest !== null && <IngestModal initialText={ingest} onClose={() => setIngest(null)} />}
   </div>
 }

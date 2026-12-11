@@ -6,8 +6,15 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-from app.collectors.base import MEDIA_REFERER, CollectedCollection, CollectedWork, MediaCandidate
+from app.collectors.base import (
+    MEDIA_REFERER,
+    CollectedCollection,
+    CollectedCreatorProfile,
+    CollectedWork,
+    MediaCandidate,
+)
 from app.collectors.errors import CollectorError, Unavailability
+from app.collectors.identifiers import clean_creator_display_name, validate_sec_uid
 from app.storage.exporter import is_valid_full_payload
 from app.storage.layout import validate_aweme_id
 
@@ -275,6 +282,7 @@ def normalize_aweme_item(
             availability="active",
             is_stub=True,
             raw_payload=raw_item,
+            is_top=_flag(raw_item.get("is_top")),
             desc_text=_text(raw_item.get("desc")) or "",
             upstream_reason=UNSUPPORTED_ARTICLE,
             is_ignored=True,
@@ -364,6 +372,7 @@ def normalize_aweme_item(
         availability=availability,
         is_stub=is_stub,
         raw_payload=raw_item,
+        is_top=_flag(raw_item.get("is_top")),
         desc_text=_text(raw_item.get("desc")) or _text(raw_item.get("caption")) or "",
         hashtags=list(hashtags),
         author_sec_uid=_text(author.get("sec_uid")),
@@ -412,4 +421,27 @@ def normalize_collection_item(raw_col: dict[str, Any]) -> CollectedCollection:
         description=_text(raw_col.get("description")),
         reported_item_count=_number(raw_col.get("total_number")),
         raw_meta=raw_col,
+    )
+
+
+def normalize_creator_profile(raw_user: dict[str, Any]) -> CollectedCreatorProfile:
+    followers = _number(raw_user.get("follower_count"))
+    if followers is None:
+        followers = _number(raw_user.get("mplatform_followers_count"))
+    return CollectedCreatorProfile(
+        sec_uid=validate_sec_uid(_identifier(raw_user.get("sec_uid")) or ""),
+        uid=_identifier(raw_user.get("uid")),
+        unique_id=_text(raw_user.get("unique_id")),
+        short_id=_identifier(raw_user.get("short_id")),
+        nickname=clean_creator_display_name(_text(raw_user.get("nickname")) or "") or "",
+        signature=_text(raw_user.get("signature")),
+        avatar_urls=_urls(_first_address(
+            raw_user.get("avatar_larger"), raw_user.get("avatar_medium"), raw_user.get("avatar_thumb")
+        )),
+        aweme_count=_number(raw_user.get("aweme_count")),
+        follower_count=followers,
+        following_count=_number(raw_user.get("following_count")),
+        is_private=_flag(raw_user.get("secret")),
+        is_banned=_flag(raw_user.get("is_ban")) or _flag(raw_user.get("user_deleted")),
+        raw_meta=raw_user,
     )

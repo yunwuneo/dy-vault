@@ -3,6 +3,7 @@
 import json
 import math
 import re
+from contextlib import suppress
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import PurePosixPath
@@ -12,6 +13,7 @@ from xml.parsers import expat
 from zoneinfo import ZoneInfo
 
 from app.api.errors import AppError
+from app.collectors.identifiers import BARE_SEC_UID_RE, validate_sec_uid
 from app.collectors.normalizer import normalize_aweme_item
 from app.db.models import ASSET_ROLES, WORK_TYPES, format_utc
 from app.importers.models import Metadata, SourceError, SourceFile
@@ -19,7 +21,7 @@ from app.importers.sniff import MIB, SIDECAR_MAX_BYTES, read_text
 from app.importers.sources import SourceReader
 from app.security.redaction import redact_text
 from app.security.url_guard import DOUYIN_ALLOWED_DOMAINS, sanitize_and_validate_url
-from app.services.url_resolver import extract_aweme_id_from_url
+from app.services.url_resolver import extract_aweme_id_from_url, extract_sec_uid_from_url
 from app.storage.exporter import is_valid_full_payload
 from app.storage.layout import validate_aweme_id
 
@@ -58,7 +60,7 @@ _FIELDS = {
         "作者昵称",
     ),
     "author_uid": ("author_uid", "uploader_id", "作者id"),
-    "author_sec_uid": ("author_sec_uid", "sec_uid"),
+    "author_sec_uid": ("author_sec_uid", "sec_uid", "sec_user_id"),
     "author_unique_id": ("author_unique_id", "unique_id", "抖音号"),
     "author_signature": ("author_signature",),
     "published_at": (
@@ -224,6 +226,11 @@ def _bounded_int(value: Any, minimum: int = 0) -> int | None:
 def _field_value(field: str, value: Any) -> Any:
     if field in {"aweme_id", "author_uid"}:
         return numeric_id(value)
+    if field == "author_sec_uid":
+        if isinstance(value, str):
+            with suppress(ValueError):
+                return validate_sec_uid(value)
+        return None
     if field == "published_at":
         return published(value)
     if field == "share_url":
@@ -245,12 +252,27 @@ def _fields(raw: dict, *, hashtag_text: str | None = None) -> dict:
     for container, names in _NESTED_FIELDS.items():
         obj = _normalized(normalized.get(container))
         nested.update({field: obj.get(key) for field, key in names.items()})
+        if container == "author":
+            nested["author_sec_uid"] = (
+                _field_value("author_sec_uid", obj.get("sec_uid"))
+                or obj.get("sec_user_id")
+            )
     result = {}
     for field, aliases in _FIELDS.items():
         for value in (*(normalized.get(alias) for alias in aliases), nested.get(field)):
             if (valid := _field_value(field, value)) is not None:
                 result[field] = valid
                 break
+    if "author_sec_uid" not in result:
+        for key in ("uploader_url", "channel_url"):
+            url = normalized.get(key)
+            if isinstance(url, str) and (identity := extract_sec_uid_from_url(url)):
+                result["author_sec_uid"] = identity[0]
+                break
+        else:
+            channel_id = normalized.get("channel_id")
+            if isinstance(channel_id, str) and BARE_SEC_UID_RE.fullmatch(channel_id):
+                result["author_sec_uid"] = validate_sec_uid(channel_id, require_prefix=True)
 
     stats = _normalized(normalized.get("statistics"))
     for field, aliases in _COUNTS.items():
@@ -358,6 +380,7 @@ def parse_json_record(
             for key, value in fields.items()
         }
         fields["hashtags"] = _tags(fields.get("hashtags"))
+        fields["author_sec_uid"] = _fields(data).get("author_sec_uid")
         meta = Metadata("douyin_raw", 0.95, aweme.aweme_id, "douyin_raw", aweme.work_type, fields)
         meta.historical = {(item.role, item.sort_order) for item in aweme.media_candidates}
         variant = file.path.stem
@@ -455,8 +478,12 @@ def _nfo(text: str) -> Metadata:
     tags = []
     for element in root.iter():
         name = element.tag.rsplit("}", 1)[-1].lower()
-        if name == "uniqueid" and element.attrib.get("type", "").lower() in {"douyin", "aweme"}:
-            name = "aweme_id"
+        if name == "uniqueid":
+            id_type = element.attrib.get("type", "").lower()
+            if id_type in {"douyin", "aweme"}:
+                name = "aweme_id"
+            elif id_type in {"sec_uid", "douyin_sec_uid"}:
+                name = "author_sec_uid"
         if name == "tag":
             tags.append(element.text)
         elif element.text and element.text.strip():

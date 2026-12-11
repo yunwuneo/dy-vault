@@ -176,10 +176,19 @@ async def test_local_validation_credentials_limit_and_contract(tmp_path):
         for query in ("page=1&cursor=garbage", "q=" + "word+" * 13, "sort=source_order"):
             assert (await client.get(f"{API}/works?{query}")).status_code == 422
         spec = (await client.get("/api/openapi.json")).json()
-        assert len(spec["paths"]) == 53
+        assert {
+            f"{API}/accounts/{{account_id}}/following",
+            f"{API}/creators",
+            f"{API}/creators/resolve",
+            f"{API}/creators/batch",
+            f"{API}/creators/{{creator_id}}",
+            f"{API}/creators/{{creator_id}}/bind",
+            f"{API}/creators/{{creator_id}}/merge",
+            f"{API}/creators/{{creator_id}}/sync",
+        } <= spec["paths"].keys()
         dashboard = spec["paths"][f"{API}/system/dashboard"]["get"]
         assert {item["name"] for item in dashboard["parameters"]} == {
-            "account_id", "days", "tz_offset_minutes",
+            "account_id", "days", "tz_offset_minutes", "include_creator_scopes", "scope",
         }
         assert dashboard["responses"]["200"]["content"]["application/json"]["schema"] == {
             "$ref": "#/components/schemas/DashboardResponse",
@@ -441,7 +450,7 @@ async def test_account_archival_and_account_scoped_views(tmp_path):
         assert deleted.status_code == 409
         assert deleted.json()["error"]["details"]["references"] == {
             "work_relations": 2, "collections": 0, "sync_cursors": 0, "sync_jobs": 0,
-            "download_tasks": 1, "notification_channels": 0,
+            "download_tasks": 1, "notification_channels": 0, "creators": 0, "import_batches": 0,
         }
         restored = (await client.post(first_path + "/unarchive")).json()
         assert not restored["is_archived"] and not restored["sync_enabled"]

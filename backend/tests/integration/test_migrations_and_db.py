@@ -33,7 +33,7 @@ def test_migration_handles_url_delimiters_and_ignores_fts_shadow_tables(tmp_path
     upgrade_database(db_path)
     assert db_path.is_file()
     with closing(sqlite3.connect(db_path)) as connection:
-        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0003",)
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0004",)
 
     config = Config(Path(__file__).resolve().parents[2] / "alembic.ini")
     config.attributes["sqlalchemy_url"] = URL.create("sqlite", database=str(db_path))
@@ -69,7 +69,7 @@ async def test_migration_version_pragmas_and_schema(archive):
     db, _, _ = archive
     upgrade_database(db.db_path)
     async with db.read_session() as session:
-        assert await session.scalar(text("SELECT version_num FROM alembic_version")) == "0003"
+        assert await session.scalar(text("SELECT version_num FROM alembic_version")) == "0004"
         assert (await session.execute(text("PRAGMA foreign_key_check"))).all() == []
         for pragma, expected in (
             ("journal_mode", "wal"),
@@ -93,6 +93,8 @@ async def test_migration_version_pragmas_and_schema(archive):
             "import_staging_files",
             "collections",
             "collection_items",
+            "creators",
+            "creator_works",
             "media_assets",
             "work_snapshots",
             "sync_cursors",
@@ -226,3 +228,82 @@ async def test_startup_recovery_via_lifespan(archive):
             assert (recovered_task.status, recovered_task.attempt_count) == ("queued", 2)
             assert (await session.get(MediaAsset, asset_id)).status == "pending"
             assert (await session.get(Work, work.id)).archive_status == "pending"
+
+
+def test_revision_0004_preserves_children_and_autoincrement_on_round_trip(tmp_path):
+    db_path = tmp_path / "creators.db"
+    config = Config(Path(__file__).resolve().parents[2] / "alembic.ini")
+    config.attributes["sqlalchemy_url"] = URL.create("sqlite", database=str(db_path))
+    command.upgrade(config, "0003")
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.executescript("""
+            PRAGMA foreign_keys = ON;
+            INSERT INTO accounts(id, label, created_at, updated_at) VALUES (1, 'Fixture', 't', 't');
+            INSERT INTO works(
+                id, aweme_id, storage_rel_dir, first_seen_at, last_seen_at, created_at, updated_at
+            ) VALUES (1, '123', 'works/unknown/123', 't', 't', 't', 't');
+            INSERT INTO sync_jobs(id, account_id, scope, mode, trigger, status, created_at)
+            VALUES (1, 1, 'like', 'deep', 'manual', 'succeeded', 't'),
+                   (100, 1, 'like', 'deep', 'manual', 'succeeded', 't');
+            DELETE FROM sync_jobs WHERE id = 100;
+            INSERT INTO work_relations(
+                account_id, work_id, source_type, first_seen_at, last_seen_at, last_seen_job_id
+            ) VALUES (1, 1, 'like', 't', 't', 1);
+            INSERT INTO collections(
+                id, account_id, remote_id, name, first_seen_at, last_seen_at, updated_at, last_seen_job_id
+            ) VALUES (1, 1, '2', 'List', 't', 't', 't', 1);
+            INSERT INTO collection_items(
+                collection_id, work_id, first_seen_at, last_seen_at, last_seen_job_id
+            ) VALUES (1, 1, 't', 't', 1);
+            INSERT INTO media_assets(id, work_id, role, created_at, updated_at)
+            VALUES (1, 1, 'video_primary', 't', 't');
+            INSERT INTO download_tasks(work_id, asset_id, job_id, created_at, updated_at)
+            VALUES (1, 1, 1, 't', 't');
+            INSERT INTO system_events(job_id, level, category, code, message, created_at)
+            VALUES (1, 'info', 'sync', 'FIXTURE', 'Fixture', 't');
+            INSERT INTO import_batches(id, mode, created_at, updated_at)
+            VALUES (1, 'upload', 't', 't'), (100, 'upload', 't', 't');
+            DELETE FROM import_batches WHERE id = 100;
+            INSERT INTO import_staging_files(batch_id, blob_name, rel_path, file_size_bytes, created_at)
+            VALUES (1, 'file', 'file.mp4', 1024, 't');
+            INSERT INTO import_items(id, batch_id, group_key, detected_format, match_status, created_at, updated_at)
+            VALUES (1, 1, 'file', 'pure_media', 'new', 't', 't'),
+                   (100, 1, 'other', 'pure_media', 'new', 't', 't');
+            DELETE FROM import_items WHERE id = 100;
+            INSERT INTO change_log(seq, entity_type, entity_id, op, changed_at)
+            VALUES (1, 'work', 1, 'upsert', 't'), (100, 'work', 1, 'upsert', 't');
+            DELETE FROM change_log WHERE seq = 100;
+        """)
+
+    for version in ("0004", "0003"):
+        if version == "0004":
+            command.upgrade(config, "head")
+            command.check(config)
+        else:
+            command.downgrade(config, "-1")
+
+        with closing(sqlite3.connect(db_path)) as db, db:
+            assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (version,)
+            assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+            for table, column in (
+                ("work_relations", "last_seen_job_id"),
+                ("collections", "last_seen_job_id"),
+                ("collection_items", "last_seen_job_id"),
+                ("download_tasks", "job_id"),
+                ("system_events", "job_id"),
+                ("import_staging_files", "batch_id"),
+                ("import_items", "batch_id"),
+            ):
+                assert db.execute(f"SELECT {column} FROM {table}").fetchall() == [(1,)]
+            sequences = dict(db.execute("SELECT name, seq FROM sqlite_sequence"))
+            for table in ("change_log", "import_batches", "import_items", "sync_jobs"):
+                assert sequences[table] == 100
+            if version == "0004":
+                assert db.execute("SELECT target_mode FROM import_batches").fetchall() == [("library",)]
+                assert db.execute("SELECT creator_action FROM import_items").fetchall() == [(None,)]
+                db.execute("UPDATE accounts SET sync_scopes_json = ?", ('["like","creators"]',))
+        if version == "0004":
+            with pytest.raises(RuntimeError, match="while creator data exists"):
+                command.downgrade(config, "0003")
+            with closing(sqlite3.connect(db_path)) as db, db:
+                db.execute("UPDATE accounts SET sync_scopes_json = ?", ('["like"]',))

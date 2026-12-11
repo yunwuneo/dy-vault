@@ -1,8 +1,8 @@
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from app.api.v1.schemas import AssetRole, InputModel, RecordId, WorkType
+from app.api.v1.schemas import AssetRole, CreatorState, InputModel, RecordId, WorkType
 
 type ImportMode = Literal["upload", "directory"]
 type ImportStatus = Literal[
@@ -35,6 +35,14 @@ type ImportCommitStatus = Literal[
 
 type ImportSubpath = Annotated[str, Field(max_length=1024)]
 type ImportSearch = Annotated[str, Field(max_length=256)]
+type ImportTargetMode = Literal["library", "creator"]
+type ImportCreatorStrategy = Literal["auto_dir", "single_creator"]
+type ImportCreatorAction = Literal["match_existing", "create_local", "unassigned"]
+type ImportCreatorSource = Literal[
+    "sidecar_sec_uid", "sidecar_nickname", "dir_sec_uid", "dir_name", "unassigned"
+]
+type ImportCreatorName = Annotated[str, Field(min_length=1, max_length=256)]
+type ImportCreatorGroupKey = Annotated[str, Field(min_length=1, max_length=8192)]
 
 
 class ImportConfigView(BaseModel):
@@ -60,9 +68,19 @@ class ImportDirectoriesView(BaseModel):
     subpath: str
     parent_subpath: str | None
     entries: list[ImportDirectoryEntry]
+    direct_file_count: int
 
 
-class ImportUploadInput(InputModel):
+class ImportCreatorOptions(InputModel):
+    target_mode: ImportTargetMode = "library"
+    target_account_id: RecordId | None = None
+    creator_strategy: ImportCreatorStrategy | None = None
+    default_creator_id: RecordId | None = None
+    default_creator_name: ImportCreatorName | None = None
+    strip_upload_root: bool | None = None
+
+
+class ImportUploadInput(ImportCreatorOptions):
     note: Annotated[str, Field(max_length=1024)] | None = None
 
 
@@ -76,6 +94,15 @@ class ImportUploadFilesView(BaseModel):
     accepted_count: int
     uploaded_files: int
     uploaded_bytes: int
+
+
+class ImportCommittedCreatorView(BaseModel):
+    id: int
+    nickname: str
+    is_local: bool
+    kind: Literal["online", "local"]
+    state: CreatorState
+    works_attached: int
 
 
 class ImportBatchView(BaseModel):
@@ -116,6 +143,36 @@ class ImportBatchView(BaseModel):
     finished_at: str | None
     created_at: str
     updated_at: str
+    target_mode: ImportTargetMode = "library"
+    target_account_id: int | None = None
+    target_account_label: str | None = None
+    creator_strategy: ImportCreatorStrategy | None = None
+    default_creator_id: int | None = None
+    default_creator_name: str | None = None
+    strip_upload_root: bool | None = None
+    items_unassigned_creator: int = 0
+    creator_groups_count: int = 0
+    committed_creators: list[ImportCommittedCreatorView] = Field(default_factory=list)
+
+
+class ImportCreatorGroupView(BaseModel):
+    creator_group_key: str
+    creator_action: ImportCreatorAction
+    target_creator_id: int | None = None
+    target_creator_name: str | None = None
+    target_creator_nickname: str | None = None
+    target_creator_state: CreatorState | None = None
+    target_creator_is_local: bool | None = None
+    items_total: int
+    items_new: int
+    items_merge: int
+    items_duplicate: int
+    items_conflict: int
+    items_error: int
+    items_selected: int
+    items_selected_importable: int
+    items_attachable_duplicate: int
+    detected_sec_uids: list[str] = Field(default_factory=list)
 
 
 class ImportAssetKey(BaseModel):
@@ -141,6 +198,7 @@ class ImportDiffView(BaseModel):
     will_write_raw_initial: bool = False
     will_write_raw_latest: bool = False
     will_write_import_source: bool = False
+    will_attach_creator: bool = False
 
 
 class ImportItemView(BaseModel):
@@ -175,6 +233,15 @@ class ImportItemView(BaseModel):
     error_message: str | None
     created_at: str
     updated_at: str
+    detected_creator_source: ImportCreatorSource | None = None
+    detected_creator_sec_uid: str | None = None
+    detected_creator_name: str | None = None
+    creator_group_key: str | None = None
+    creator_action: ImportCreatorAction | None = None
+    target_creator_id: int | None = None
+    target_creator_name: str | None = None
+    target_creator_nickname: str | None = None
+    has_creator_override: bool = False
 
 
 class ImportItemOverrides(InputModel):
@@ -191,10 +258,54 @@ class ImportItemOverrides(InputModel):
     work_type: WorkType | None = None
 
 
+class ImportCreatorOverride(InputModel):
+    creator_id: RecordId | None = None
+    create_name: ImportCreatorName | None = None
+    unassigned: Literal[True] | None = None
+    reset: Literal[True] | None = None
+
+    @model_validator(mode="after")
+    def validate_choice(self):
+        if len(self.model_dump(exclude_none=True)) != 1:
+            raise ValueError("Choose exactly one creator action")
+        return self
+
+
+class ImportCreatorConfigPatch(InputModel):
+    creator_strategy: ImportCreatorStrategy | None = None
+    default_creator_id: RecordId | None = None
+    default_creator_name: ImportCreatorName | None = None
+    strip_upload_root: bool | None = None
+    clear_item_overrides: bool = False
+
+
+class ImportCreatorRemap(InputModel):
+    source_group_key: ImportCreatorGroupKey | None = None
+    item_ids: Annotated[list[RecordId], Field(min_length=1, max_length=500)] | None = None
+    target_creator_id: RecordId | None = None
+    create_name: ImportCreatorName | None = None
+    unassigned: Literal[True] | None = None
+    reset: Literal[True] | None = None
+    auto_select: bool = False
+
+    @model_validator(mode="after")
+    def validate_choices(self):
+        if (self.source_group_key is None) == (self.item_ids is None):
+            raise ValueError("Choose one selector for the source items")
+        ImportCreatorOverride(
+            creator_id=self.target_creator_id,
+            create_name=self.create_name,
+            unassigned=self.unassigned,
+            reset=self.reset,
+        )
+        return self
+
+
 class ImportItemPatch(InputModel):
     selected: bool | None = None
     overrides: ImportItemOverrides | None = None
     reset_overrides: bool = False
+    creator_override: ImportCreatorOverride | None = None
 
 
 class ImportBulkSelect(InputModel):
@@ -203,6 +314,7 @@ class ImportBulkSelect(InputModel):
     detected_format: ImportFormat | None = None
     q: ImportSearch | None = None
     item_ids: Annotated[list[RecordId], Field(max_length=500)] | None = None
+    creator_group_key: ImportCreatorGroupKey | None = None
 
 
 class ImportBulkSelectView(BaseModel):
@@ -212,3 +324,4 @@ class ImportBulkSelectView(BaseModel):
 
 class ImportCommitInput(InputModel):
     attach_relation_on_duplicate: bool = False
+    attach_creator_on_duplicate: bool | None = None

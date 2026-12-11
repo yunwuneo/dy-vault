@@ -2,6 +2,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 
 from alembic import context
+from app.db.migrations import crosses_sqlite_rebuild
 from app.db.models import Base
 
 config = context.config
@@ -20,8 +21,6 @@ def _reflect_inline_foreign_key_actions(engine):
 
     def get_foreign_keys(connection, table_name, schema=None, **kwargs):
         reflected = original(connection, table_name, schema=schema, **kwargs)
-        if table_name != "download_tasks":
-            return reflected
         rows = connection.exec_driver_sql(
             'SELECT "from", "table", "to", on_delete, on_update '
             'FROM pragma_foreign_key_list(?, ?)',
@@ -50,18 +49,26 @@ def run_migrations_online() -> None:
     url = make_url(database_url).set(drivername="sqlite")
     engine = create_engine(url, hide_parameters=True)
     _reflect_inline_foreign_key_actions(engine)
-    # A future batch revision that recreates a referenced table must be run with this
-    # attribute set. SQLite cannot toggle foreign_keys inside an active transaction.
-    rebuild = config.attributes.get("sqlite_batch_rebuild", False)
     try:
         with engine.connect() as connection:
             connection.exec_driver_sql("PRAGMA busy_timeout=5000")
-            connection.exec_driver_sql(
-                "PRAGMA foreign_keys=OFF" if rebuild else "PRAGMA foreign_keys=ON"
-            )
-            connection.commit()
-            try:
+            context.configure(connection=connection)
+            migration = context.get_context()
+            while True:
+                heads = migration.get_current_heads()
+                rebuild = crosses_sqlite_rebuild(config, migration, heads)
+                connection.commit()
+                connection.exec_driver_sql(
+                    "PRAGMA foreign_keys=OFF" if rebuild else "PRAGMA foreign_keys=ON"
+                )
+                if connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() != int(not rebuild):
+                    raise RuntimeError("Could not configure SQLite foreign key enforcement")
+                connection.commit()
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
+                if migration.get_current_heads() == heads:
+                    break
+                connection.rollback()
+            try:
                 context.configure(
                     connection=connection,
                     target_metadata=Base.metadata,
@@ -77,7 +84,10 @@ def run_migrations_online() -> None:
             finally:
                 connection.rollback()
                 if rebuild:
+                    connection.commit()
                     connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+                    if connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() != 1:
+                        raise RuntimeError("Could not restore SQLite foreign key enforcement")
                     if connection.exec_driver_sql("PRAGMA foreign_key_check").first():
                         raise RuntimeError("SQLite foreign key check failed after migration")
     finally:

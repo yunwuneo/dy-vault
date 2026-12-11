@@ -102,6 +102,7 @@ class CollectedWork:
     upstream_reason: str | None = None
     media_candidates: list[MediaCandidate] = field(default_factory=list)
     is_ignored: bool = False
+    is_top: bool = False
 
     def as_upsert_kwargs(self, include_video_audio_track: bool = False) -> dict[str, Any]:
         """Build keyword arguments for the M1 WorksRepository.upsert_work method."""
@@ -114,6 +115,7 @@ class CollectedWork:
             "upstream_reason",
             "media_candidates",
             "is_ignored",
+            "is_top",
         }
         return {
             "aweme_id": self.aweme_id,
@@ -143,6 +145,23 @@ class CollectedCollection:
     description: str | None
     reported_item_count: int | None
     raw_meta: dict[str, Any] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class CollectedCreatorProfile:
+    sec_uid: str
+    uid: str | None = None
+    unique_id: str | None = None
+    short_id: str | None = None
+    nickname: str = ""
+    signature: str | None = None
+    avatar_urls: list[str] = field(default_factory=list, repr=False)
+    aweme_count: int | None = None
+    follower_count: int | None = None
+    following_count: int | None = None
+    is_private: bool = False
+    is_banned: bool = False
+    raw_meta: dict[str, Any] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True)
@@ -181,3 +200,18 @@ class CollectorAdapter(Protocol):
     async def fetch_work_detail(
         self, credentials: AccountCredentials, aweme_id: str
     ) -> CollectedWork: ...
+
+
+    async def fetch_user_profile(
+        self, credentials: AccountCredentials, sec_uid: str
+    ) -> CollectedCreatorProfile: ...
+
+    async def fetch_user_posts_page(
+        self, credentials: AccountCredentials, sec_uid: str,
+        cursor: str | None = None, count: int = 18,
+    ) -> PageResult[CollectedWork]: ...
+
+    async def fetch_user_following_page(
+        self, credentials: AccountCredentials, cursor: str | None = None,
+        count: int = 20, *, source_type: int = 4,
+    ) -> PageResult[CollectedCreatorProfile]: ...

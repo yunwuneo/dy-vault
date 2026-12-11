@@ -5,7 +5,7 @@ import { api } from '../../api/client'
 import type { RawVariant, WorkSummary } from '../../api/types'
 import { useAction } from '../../hooks/useAction'
 import { useResource } from '../../hooks/useResource'
-import { invalidate, invalidateSoon, onStream } from '../../stores/updates'
+import { updates, invalidate, invalidateSoon, onStream } from '../../stores/updates'
 import { pickRetryAccount, withAccountParam } from '../../utils/accounts'
 import { AccountSelect } from '../AccountSelect'
 import { editing, positiveId } from '../../utils/safety'
@@ -26,6 +26,11 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
   const { activeAccounts, selectedAccount, selectedAccountId, updateJob, notify } = useVault()
   const heading = useId()
   const data = useResource(String(workId), (signal) => api.work(workId, signal), `work:${workId}`)
+  const reload = data.reload
+  useEffect(() => {
+    updates.addEventListener('work-creators', reload)
+    return () => updates.removeEventListener('work-creators', reload)
+  }, [reload])
   const work = data.data
   useEffect(() => onStream('account.status_changed', ({ account_id }) => {
     if (work?.accounts.some(({ id }) => id === account_id) || work?.media_assets.some(({ retry_state }) =>

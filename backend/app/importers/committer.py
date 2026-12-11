@@ -229,7 +229,10 @@ async def prepare_work(
     check_space,
     canceled: Callable[[], bool],
     progress: Callable[[int], None],
+    creator_target: dict | None = None,
 ) -> PreparedWork:
+    if creator_target is not None:
+        source_payload = {**source_payload, "creator_target": redact_mapping(creator_target)}
     published = parse_utc(fields["published_at"]) if fields.get("published_at") else None
     path = (
         existing.storage_rel_dir if existing else layout.compute_work_rel_dir(aweme_id, published)

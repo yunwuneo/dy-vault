@@ -16,6 +16,7 @@ from app.api.v1.schemas import (
     AuthorView,
     Availability,
     Counts,
+    CreatorMembershipView,
     InputModel,
     JobView,
     MembershipView,
@@ -37,12 +38,15 @@ from app.db.models import (
     Account,
     Collection,
     CollectionItem,
+    Creator,
+    CreatorWork,
     DownloadTask,
     MediaAsset,
     Work,
     WorkRelation,
     WorkSnapshot,
 )
+from app.repositories.creators_repo import creator_links_visible
 from app.repositories.jobs_repo import account_fields
 from app.repositories.work_meta import statistics
 from app.repositories.work_query import list_works as query_works
@@ -61,7 +65,8 @@ router = APIRouter(tags=["works"], dependencies=Protected)
 class WorksQuery(InputModel):
     q: Annotated[str, Field(max_length=256)] | None = None
     account_id: RecordId | None = None
-    source: Source | Literal["all"] = "all"
+    source: Source | Literal["all", "creator"] = "all"
+    creator_id: RecordId | None = None
     collection_id: RecordId | None = None
     include_removed_relations: bool = True
     availability: Availability | Literal["all", "unavailable"] = "all"
@@ -102,7 +107,7 @@ class AuthorAggregate(AuthorView):
 
 _ACCOUNT_SOURCES = {
     source: index
-    for index, source in enumerate(("like", "bookmark", "collection", "manual_url", "local_import"))
+    for index, source in enumerate(("like", "bookmark", "collection", "manual_url", "local_import", "creator"))
 }
 
 
@@ -126,7 +131,9 @@ async def _summaries(request: Request, session, works: list[Work]) -> list[WorkS
             CollectionItem.work_id, Collection.account_id, literal("collection"),
             and_(CollectionItem.state == "present", Collection.state == "present"),
         ).join(Collection, Collection.id == CollectionItem.collection_id)
-        .where(CollectionItem.work_id.in_(ids))
+        .where(CollectionItem.work_id.in_(ids)),
+        select(CreatorWork.work_id, Creator.account_id, literal("creator"), creator_links_visible())
+        .join(Creator, Creator.id == CreatorWork.creator_id).where(CreatorWork.work_id.in_(ids)),
     ).subquery()
     account_rows = await session.execute(
         select(ownership.c.work_id, Account, ownership.c.source, ownership.c.present)
@@ -210,6 +217,13 @@ async def work_detail(request: Request, work_id: IdPath) -> WorkDetail:
                 .order_by(CollectionItem.id)
             )
         ).all()
+        creator_rows = (await session.execute(
+            select(CreatorWork, Creator, Account)
+            .join(Creator, Creator.id == CreatorWork.creator_id)
+            .join(Account, Account.id == Creator.account_id)
+            .where(CreatorWork.work_id == work_id)
+            .order_by(CreatorWork.id)
+        )).all()
         assets = list(
             await session.scalars(
                 select(MediaAsset)
@@ -266,6 +280,21 @@ async def work_detail(request: Request, work_id: IdPath) -> WorkDetail:
         )
         for item, collection, account in items
     ]
+    creator_memberships = [
+        CreatorMembershipView(
+            **{field: getattr(link, field) for field in (
+                "id", "state", "sort_position", "first_seen_at", "last_seen_at", "removed_at",
+                "has_remote_source", "has_local_source", "is_pinned",
+            )},
+            creator_id=creator.id, account_id=creator.account_id,
+            sec_uid=creator.sec_uid, nickname=creator.nickname, creator_state=creator.state,
+            is_local=creator.sec_uid is None,
+            origin="hybrid" if link.has_local_source and link.has_remote_source else
+                   "local_import" if link.has_local_source else "remote_sync",
+            **account_fields(account),
+        )
+        for link, creator, account in creator_rows
+    ]
     media = []
     directory = PurePosixPath(work.storage_rel_dir)
     for asset in assets:
@@ -307,6 +336,7 @@ async def work_detail(request: Request, work_id: IdPath) -> WorkDetail:
             for relation, account in relations
         ],
         collections=memberships,
+        creators=creator_memberships,
         media_assets=media,
         snapshots=history,
     )

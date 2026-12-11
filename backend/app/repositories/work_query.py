@@ -18,11 +18,14 @@ from app.db.models import (
     Account,
     Collection,
     CollectionItem,
+    Creator,
+    CreatorWork,
     Work,
     WorkRelation,
     format_utc,
     parse_utc,
 )
+from app.repositories.creators_repo import creator_links_visible
 
 _SORTS = {
     "first_seen_desc": Work.first_seen_at,
@@ -84,14 +87,22 @@ def _correlated_sources(
     source: str,
     collection_id: int | None,
     include_removed: bool,
-) -> tuple[Select, Select]:
+    creator_id: int | None = None,
+) -> tuple[Select, Select, Select]:
     relations = select(WorkRelation.sort_position).where(WorkRelation.work_id == Work.id)
     memberships = (
         select(CollectionItem.sort_position)
         .join(Collection, Collection.id == CollectionItem.collection_id)
         .where(CollectionItem.work_id == Work.id)
     )
+    creator_links = (
+        select(CreatorWork.sort_position).join(Creator, Creator.id == CreatorWork.creator_id)
+        .where(CreatorWork.work_id == Work.id)
+    )
+    if creator_id is not None:
+        creator_links = creator_links.where(CreatorWork.creator_id == creator_id)
     if account_id is not None:
+        creator_links = creator_links.where(Creator.account_id == account_id)
         relations = relations.where(WorkRelation.account_id == account_id)
         memberships = memberships.where(Collection.account_id == account_id)
     if source == "local_import" and account_id is None:
@@ -101,21 +112,20 @@ def _correlated_sources(
     if collection_id is not None:
         memberships = memberships.where(CollectionItem.collection_id == collection_id)
     if not include_removed:
+        creator_links = creator_links.where(creator_links_visible())
         relations = relations.where(WorkRelation.state == "present")
         memberships = memberships.where(
             CollectionItem.state == "present", Collection.state == "present"
         )
-    return relations, memberships
+    return relations, memberships, creator_links
 
 
 def work_belongs_to_account(account_id: int, *, include_removed: bool = True):
-    relations, memberships = _correlated_sources(account_id, "all", None, include_removed)
-    return or_(relations.exists(), memberships.exists())
+    return or_(*(query.exists() for query in _correlated_sources(account_id, "all", None, include_removed)))
 
 
 def work_has_present_source():
-    relations, memberships = _correlated_sources(None, "all", None, False)
-    return or_(relations.exists(), memberships.exists())
+    return or_(*(query.exists() for query in _correlated_sources(None, "all", None, False)))
 
 
 async def list_works(
@@ -125,6 +135,7 @@ async def list_works(
     account_id: int | None = None,
     source: str = "all",
     collection_id: int | None = None,
+    creator_id: int | None = None,
     include_removed_relations: bool = True,
     availability: str = "all",
     archive_status: str = "all",
@@ -150,7 +161,7 @@ async def list_works(
     ):
         raise ValueError("Invalid page or page_size")
     for value, allowed in (
-        (source, SOURCE_TYPES),
+        (source, (*SOURCE_TYPES, "creator")),
         (availability, (*AVAILABILITIES, "unavailable")),
         (archive_status, ARCHIVE_STATUSES),
         (work_type, WORK_TYPES),
@@ -162,9 +173,10 @@ async def list_works(
     if source == "local_import" and account_id is not None:
         raise ValueError("Local imports have no source account")
     if sort == "source_order":
-        if source == "local_import" or (collection_id is None) == (source == "all"):
-            raise ValueError("source_order requires exactly one remote source or collection_id")
-        if collection_id is None and account_id is None:
+        dimensions = sum((collection_id is not None, creator_id is not None, source not in {"all", "creator"}))
+        if source == "local_import" or dimensions != 1 or (source == "creator" and creator_id is None):
+            raise ValueError("source_order requires exactly one remote source, collection, or creator")
+        if collection_id is None and creator_id is None and account_id is None:
             ids = list(await session.scalars(select(Account.id).limit(2)))
             if len(ids) > 1:
                 raise ValueError("source_order requires an account ID for this source")
@@ -178,22 +190,22 @@ async def list_works(
     search_filter = build_search_filter(q)
     if search_filter is not None:
         filters.append(search_filter)
-    relations, memberships = _correlated_sources(
-        account_id,
-        source,
-        collection_id,
-        include_removed_relations,
+    relations, memberships, creator_links = _correlated_sources(
+        account_id, source, collection_id, include_removed_relations, creator_id,
     )
-    if source != "all":
+    if source not in {"all", "creator"}:
         filters.append(relations.exists())
     if collection_id is not None:
         filters.append(memberships.exists())
+    if creator_id is not None or source == "creator":
+        filters.append(creator_links.exists())
     if (
         source == "all"
         and collection_id is None
+        and creator_id is None
         and (account_id is not None or not include_removed_relations)
     ):
-        filters.append(or_(relations.exists(), memberships.exists()))
+        filters.append(or_(relations.exists(), memberships.exists(), creator_links.exists()))
 
     if availability == "unavailable":
         filters.append(Work.availability != "active")
@@ -219,11 +231,12 @@ async def list_works(
         filters.append(Work.published_at <= format_utc(latest))
 
     if sort == "source_order":
-        order_query, position = (
-            (memberships, CollectionItem.sort_position)
-            if collection_id is not None
-            else (relations, WorkRelation.sort_position)
-        )
+        if creator_id is not None:
+            order_query, position = creator_links, CreatorWork.sort_position
+        elif collection_id is not None:
+            order_query, position = memberships, CollectionItem.sort_position
+        else:
+            order_query, position = relations, WorkRelation.sort_position
         sort_key = order_query.order_by(position.asc().nulls_last()).limit(1).scalar_subquery()
     elif sort in _SORTS:
         sort_key = _SORTS[sort]

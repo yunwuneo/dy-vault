@@ -13,6 +13,10 @@ export function useAccountScope() {
       void navigate(withAccountParam('/', id))
       return
     }
+    if (pathname.startsWith('/creators/')) {
+      void navigate(withAccountParam('/creators', id))
+      return
+    }
     if (pathname.startsWith('/collections/') || pathname === '/settings' || pathname.startsWith('/works/')) {
       void navigate(withAccountParam(pathname.startsWith('/collections/') ? '/collections' : '/', id))
       return
@@ -20,6 +24,7 @@ export function useAccountScope() {
     const params = new URLSearchParams(search)
     params.delete('page')
     params.delete('work')
+    if (pathname === '/') params.delete('creator_id')
     params.delete('job_id')
     params.delete('job_page')
     params.delete('download_page')

@@ -6,7 +6,7 @@ import type { AccountView } from '../../api/types'
 import { useAction } from '../../hooks/useAction'
 import { useCountdown } from '../../hooks/useCountdown'
 import { isAccountAlert, withAccountParam } from '../../utils/accounts'
-import { accountLabels, scopeLabels, statusTone } from '../../utils/labels'
+import { accountLabels, syncCursorLabel, statusTone } from '../../utils/labels'
 import { formatNumber } from '../../utils/format'
 import { AccountBadge } from '../AccountBadge'
 import { useVault } from '../Layout/VaultProvider'
@@ -114,7 +114,7 @@ export function AccountCard({ account, expanded, toggle, highlighted, importCook
           })}</ul>
           {account.sync_cursors.length > 0 && <ul className="stack tight" aria-label="同步游标">{account.sync_cursors.map((cursor) =>
             <li key={cursor.scope_key} className="cursor-row">
-              <span className="break-text">{scopeLabels[cursor.scope_key as keyof typeof scopeLabels] ?? cursor.scope_key}</span>
+              <span className="break-text">{syncCursorLabel(cursor.scope_key)}</span>
               <small className="cursor-status">{cursor.backfill_completed ? '已完成' : '回填中'}</small>
               <small>增量 <Time value={cursor.last_incremental_at} mode="short" /> · 深扫 <Time value={cursor.last_deep_sync_at} mode="short" /></small>
               {cursor.backfill_cursor && <small className="break-text">游标 <code>{cursor.backfill_cursor}</code></small>}

@@ -11,7 +11,15 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import ImportItem, MediaAsset, Work, utc_now
+from app.db.models import CreatorWork, ImportBatch, ImportItem, MediaAsset, Work, utc_now
+from app.importers.creator_matcher import (
+    DIRECTORY_MISMATCH,
+    MATCH_WARNINGS,
+    PRIMARY_ROLES,
+    CreatorIndex,
+    detect_creator,
+    match_creator,
+)
 from app.importers.models import Group, SourceError
 from app.importers.parsers import allowed_share, clean_text, numeric_id, published
 from app.importers.sources import SourceReader
@@ -20,7 +28,6 @@ from app.storage.layout import is_local_work_id
 
 IMPORTABLE = ("new", "merge_missing")
 UNSELECTABLE = ("conflict", "error")
-PRIMARY_ROLES = {"video_primary", "image_slide", "audio_bgm"}
 _DIFF_FIELD_NAMES = {
     "hashtags_json": "hashtags",
     "hashtags_text": "hashtags",
@@ -68,7 +75,14 @@ def local_identity(
 
 
 def make_item(
-    batch_id: int, reader: SourceReader, group: Group, deadline: float, canceled: Callable[[], bool]
+    batch_id: int,
+    reader: SourceReader,
+    group: Group,
+    deadline: float,
+    canceled: Callable[[], bool],
+    *,
+    batch: ImportBatch | None = None,
+    strip_root: str | None = None,
 ) -> ImportItem:
     meta = group.metadata
     identity = meta.aweme_id
@@ -118,7 +132,7 @@ def make_item(
         "base_error": error,
         "metadata_only": metadata_only,
     }
-    return ImportItem(
+    item = ImportItem(
         batch_id=batch_id,
         group_key=group.key,
         detected_aweme_id=identity,
@@ -146,6 +160,34 @@ def make_item(
         created_at=now,
         updated_at=now,
     )
+    if batch is not None and batch.target_mode == "creator":
+        refresh_detected_creator(item, batch, strip_root, files=files, fields=fields)
+    return item
+
+
+def refresh_detected_creator(
+    item: ImportItem,
+    batch: ImportBatch,
+    strip_root: str | None,
+    *,
+    files: list[dict] | None = None,
+    fields: dict | None = None,
+) -> None:
+    detected = detect_creator(
+        files if files is not None else json.loads(item.files_json),
+        fields if fields is not None else json.loads(item.parsed_metadata_json)["fields"],
+        source_subpath=batch.source_subpath,
+        strip_root=strip_root,
+    )
+    item.detected_creator_source = detected.source
+    item.detected_creator_sec_uid = detected.sec_uid
+    item.detected_creator_name = detected.name
+    item.detected_creator_key = detected.key
+    warnings = set(json.loads(item.warnings_json))
+    warnings.discard(DIRECTORY_MISMATCH)
+    if detected.warning:
+        warnings.add(detected.warning)
+    item.warnings_json = _json(sorted(warnings))
 
 
 def effective_metadata(item: ImportItem) -> tuple[dict, dict, str, str | None]:
@@ -253,6 +295,11 @@ async def replan(
     *,
     check_batch: bool = False,
     default_selected: bool = False,
+    batch: ImportBatch | None = None,
+    creator_index: CreatorIndex | None = None,
+    display_names: dict[str, str] | None = None,
+    seen: dict[str, str | None] | None = None,
+    duplicate_reason: str | None = None,
 ) -> None:
     data, fields, work_type, identity = effective_metadata(item)
     files = json.loads(item.files_json)
@@ -268,7 +315,22 @@ async def replan(
     error = data["base_error"]
     status, reason = "new", None
     item.matched_work_id = None
-    item.diff_json = "{}"
+    diff = {}
+    creator_target = None
+    if batch is not None and batch.target_mode == "creator":
+        assert creator_index is not None and display_names is not None
+        warnings.difference_update(MATCH_WARNINGS)
+        creator_target = match_creator(
+            creator_index,
+            strategy=batch.creator_strategy,
+            override=json.loads(item.creator_override_json or "{}"),
+            default_creator_id=batch.default_creator_id,
+            default_creator_name=batch.default_creator_name,
+            detected_sec_uid=item.detected_creator_sec_uid,
+            detected_name=item.detected_creator_name,
+            display_names=display_names,
+        )
+        warnings.update(creator_target.warnings)
     if error or identity is None:
         status, reason = "error", error or "NO_PRIMARY_MEDIA"
     elif "CONFLICTING_AWEME_IDS" in warnings and "aweme_id" not in json.loads(
@@ -317,7 +379,8 @@ async def replan(
             warnings.add("ASSET_DOWNLOADING")
         missing_fields = WorksRepository.import_metadata(existing, fields)
         if existing and (
-            existing.work_type == "unknown" and work_type != "unknown"
+            existing.work_type == "unknown"
+            and work_type != "unknown"
             or (existing.work_type, work_type) == ("image_album", "live_album")
         ):
             missing_fields["work_type"] = work_type
@@ -354,25 +417,58 @@ async def replan(
             compatible = {existing.work_type, work_type} <= {"image_album", "live_album"}
             if not compatible and not content_match:
                 status, reason = "conflict", "WORK_TYPE_MISMATCH"
+        if status in IMPORTABLE and seen is not None and identity in seen:
+            if identity == item.detected_aweme_id == seen[identity]:
+                status, reason = "duplicate_skip", "DUPLICATE_IN_BATCH"
+            else:
+                status, reason = "conflict", "DUPLICATE_AWEME_ID_IN_BATCH"
+        if duplicate_reason is not None and status not in UNSELECTABLE:
+            status, reason = "duplicate_skip", duplicate_reason
+        if reason == "DUPLICATE_IN_BATCH":
+            warnings.add(reason)
         will_write = status in IMPORTABLE
-        item.diff_json = _json(
-            {
-                "existing_work_id": existing.id if existing else None,
-                "existing_aweme_id": existing.aweme_id if existing else None,
-                "missing_assets": [
-                    {"role": role, "sort_order": order} for role, order in sorted(missing_assets)
-                ],
-                "existing_assets": [
-                    {"role": role, "sort_order": order} for role, order in sorted(ready)
-                ],
-                "missing_fields": sorted(
-                    {_DIFF_FIELD_NAMES.get(key, key) for key in missing_fields}
-                ),
-                "will_write_raw_initial": will_initial and will_write,
-                "will_write_raw_latest": will_latest and will_write,
-                "will_write_import_source": will_source and will_write,
-            }
+        diff = {
+            "existing_work_id": existing.id if existing else None,
+            "existing_aweme_id": existing.aweme_id if existing else None,
+            "missing_assets": [
+                {"role": role, "sort_order": order} for role, order in sorted(missing_assets)
+            ],
+            "existing_assets": [
+                {"role": role, "sort_order": order} for role, order in sorted(ready)
+            ],
+            "missing_fields": sorted({_DIFF_FIELD_NAMES.get(key, key) for key in missing_fields}),
+            "will_write_raw_initial": will_initial and will_write,
+            "will_write_raw_latest": will_latest and will_write,
+            "will_write_import_source": will_source and will_write,
+        }
+    if creator_target is not None:
+        if creator_target.action == "unassigned" and status not in UNSELECTABLE:
+            status, reason = "conflict", creator_target.reason
+            for field in diff:
+                if field.startswith("will_write_"):
+                    diff[field] = False
+            warnings.discard("DUPLICATE_IN_BATCH")
+        diff["will_attach_creator"] = status == "duplicate_skip" and (
+            creator_target.creator_id is None
+            or item.matched_work_id is None
+            or not await session.scalar(
+                select(CreatorWork.has_local_source).where(
+                    CreatorWork.creator_id == creator_target.creator_id,
+                    CreatorWork.work_id == item.matched_work_id,
+                )
+            )
         )
+        item.creator_action, item.creator_group_key = (
+            creator_target.action,
+            creator_target.group_key,
+        )
+        item.target_creator_id, item.target_creator_name = (
+            creator_target.creator_id,
+            creator_target.name,
+        )
+    if seen is not None and identity and status in IMPORTABLE:
+        seen[identity] = item.detected_aweme_id
+    item.diff_json = _json(diff)
     item.match_status, item.match_reason = status, reason
     item.warnings_json = _json(sorted(warnings))
     item.error_code = reason if status == "error" else None

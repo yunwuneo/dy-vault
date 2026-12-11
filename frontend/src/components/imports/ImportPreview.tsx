@@ -1,8 +1,8 @@
 import { RefreshCw, Search, Trash2 } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { ApiError } from '../../api/client'
-import { bulkSelectImportItems, cancelImportBatch, commitImportBatch, listImportItems, patchImportItem, startDirectoryScan } from '../../api/endpoints'
-import type { ImportBatchView, ImportBulkSelectInput, ImportFormat, ImportItemPatch, ImportMatchFilter } from '../../api/types'
+import { bulkSelectImportItems, cancelImportBatch, commitImportBatch, listImportItems, patchImportItem, remapImportCreatorGroup, startDirectoryScan, updateImportCreatorConfig } from '../../api/endpoints'
+import type { ImportBatchView, ImportBulkSelectInput, ImportFormat, ImportItemPatch, ImportItemQuery, ImportMatchFilter } from '../../api/types'
 import { useAction } from '../../hooks/useAction'
 import { useDebounce } from '../../hooks/useDebounce'
 import { useResource } from '../../hooks/useResource'
@@ -14,6 +14,7 @@ import { useVault } from '../Layout/VaultProvider'
 import { Bytes, EmptyState, ErrorNotice, Pagination, Time } from '../ui'
 import { BatchIdentity, ImportConfirmation, ImportMessages, ImportSafetyNote } from './ImportBatchPanels'
 import { ImportCandidate, selectableCandidate } from './ImportCandidate'
+import { ImportCreatorGroups, ImportCreatorReviewConfig, useImportCreatorGroups } from './ImportCreatorGroups'
 import type { CandidateDraft } from './ImportCandidate'
 
 type MatchTab = Extract<ImportMatchFilter, 'importable' | 'new' | 'merge_missing' | 'duplicate_skip' | 'issue'>
@@ -37,16 +38,20 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
   const [page, setPage] = useState(1)
   const [drafts, setDrafts] = useState<Record<number, CandidateDraft>>({})
   const [patchErrors, setPatchErrors] = useState<Record<number, unknown>>({})
-  const [attachDuplicate, setAttachDuplicate] = useState(false)
+  const creatorMode = batch.target_mode === 'creator'
+  const [grouped, setGrouped] = useState(creatorMode)
+  const [attachDuplicate, setAttachDuplicate] = useState(creatorMode)
   const [confirm, setConfirm] = useState<'discard' | 'commit' | 'rescan'>()
   const action = useAction()
   const query = useDebounce(search.trim(), 280)
   const topic = `import:${batch.id}`
-  const list = useResource(JSON.stringify([batch.id, match, format, query, editedOnly, page, pageSize]), (signal) =>
-    listImportItems(batch.id, {
-      match_status: match || undefined, detected_format: format || undefined, q: query || undefined,
-      edited_only: editedOnly || undefined, page, page_size: pageSize,
-    }, signal), topic)
+  const filters = { match_status: match || undefined, detected_format: format || undefined, q: query || undefined, edited_only: editedOnly || undefined }
+  const list = useResource(grouped ? null : JSON.stringify([batch.id, filters, page, pageSize]), (signal) =>
+    listImportItems(batch.id, { ...filters, page, page_size: pageSize }, signal), topic)
+  const groups = useImportCreatorGroups(creatorMode ? batch.id : undefined)
+  const selectedGroups = groups.data?.filter((group) => group.creator_action !== 'unassigned'
+    && (attachDuplicate ? group.items_selected : group.items_selected_importable) > 0)
+  const selectedNewGroups = selectedGroups?.filter((group) => group.creator_action === 'create_local').length
   const selected = useResource(String(batch.id), async (signal) => {
     const count = (match_status: MatchTab) => listImportItems(batch.id, { match_status, selected: true, page_size: 1 }, signal)
     const [created, merged, duplicate] = await Promise.all([count('new'), count('merge_missing'), count('duplicate_skip')])
@@ -95,14 +100,15 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
   }
 
   function patchCandidate(id: number, patch: ImportItemPatch) {
-    const editing = Boolean(patch.overrides || patch.reset_overrides)
+    const metadataEdit = Boolean(patch.overrides || patch.reset_overrides)
+    const editing = metadataEdit || Boolean(patch.creator_override)
     void action.run(async () => {
       if (editing) setPatchErrors((current) => ({ ...current, [id]: undefined }))
       try {
         await withFeedback(editing ? '保存修正失败' : '更新候选选择失败', async () => {
           const updated = await patchImportItem(batch.id, id, patch)
           list.mutate((current) => ({ ...current, items: current.items.map((row) => row.id === id ? updated : row) }))
-          if (editing) setDraft(id)
+          if (metadataEdit) setDraft(id)
           refresh()
         })
       } catch (error) {
@@ -112,22 +118,31 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
     })
   }
 
-  function bulk(input: ImportBulkSelectInput) {
+  function bulk(input: ImportBulkSelectInput, selectionQuery?: ImportItemQuery) {
     void action.run(() => withFeedback('更新候选选择失败', async () => {
-      const result = await bulkSelectImportItems(batch.id, input)
-      list.mutate((current) => ({
-        ...current,
-        items: current.items.map((item) => {
-          if (input.item_ids && !input.item_ids.includes(item.id)) return item
-          if (input.action === 'deselect_all') return { ...item, selected: false }
-          if (input.action === 'select_all' && selectableCandidate(item)) return { ...item, selected: true }
-          if (input.action === 'select_importable' && (item.match_status === 'new' || item.match_status === 'merge_missing')) {
-            return { ...item, selected: true }
-          }
-          return item
-        }),
-      }))
-      onBatch(result.batch)
+      try {
+        if (!selectionQuery?.edited_only) {
+          const result = await bulkSelectImportItems(batch.id, { ...input,
+            match_status: selectionQuery?.match_status, detected_format: selectionQuery?.detected_format, q: selectionQuery?.q })
+          onBatch(result.batch)
+          return
+        }
+        const ids: number[] = []
+        let page = 1
+        let total: number
+        do {
+          const result = await listImportItems(batch.id, { ...selectionQuery, creator_group_key: input.creator_group_key, page, page_size: 100 })
+          total = result.total
+          ids.push(...result.items.map(({ id }) => id))
+          page += 1
+        } while ((page - 1) * 100 < total)
+        for (let offset = 0; offset < ids.length; offset += 500) {
+          const result = await bulkSelectImportItems(batch.id, { action: input.action, item_ids: ids.slice(offset, offset + 500) })
+          onBatch(result.batch)
+        }
+      } finally {
+        refresh()
+      }
     }))
   }
 
@@ -138,11 +153,19 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
   }
 
   const commit = () => withFeedback('开始导入失败', async () => {
-    onBatch(await commitImportBatch(batch.id, Boolean(stats?.duplicate && attachDuplicate)))
+    onBatch(await commitImportBatch(batch.id, creatorMode ? { attach_creator_on_duplicate: attachDuplicate }
+      : { attach_relation_on_duplicate: Boolean(stats?.duplicate && attachDuplicate) }))
   })
   const rescan = () => withFeedback('重新扫描失败', async () => {
-    onBatch(await startDirectoryScan({ subpath: batch.source_subpath ?? '', recursive: batch.recursive, note: batch.note }))
+    onBatch(await startDirectoryScan({ subpath: batch.source_subpath ?? '', recursive: batch.recursive, note: batch.note,
+      ...(creatorMode && { target_mode: batch.target_mode, target_account_id: batch.target_account_id, creator_strategy: batch.creator_strategy,
+        default_creator_id: batch.default_creator_id, default_creator_name: batch.default_creator_name }),
+    }))
   })
+
+  const renderCandidate = (item: NonNullable<typeof list.data>['items'][number]) => <ImportCandidate key={item.id} item={item}
+    draft={drafts[item.id]} disabled={action.pending} patchError={patchErrors[item.id]} creatorAccountId={batch.target_account_id ?? undefined}
+    onDraft={(draft) => setDraft(item.id, draft)} onPatch={(patch) => patchCandidate(item.id, patch)} />
 
   return <section className="stack import-preview" aria-label="预检审阅">
     <div className="panel stack">
@@ -164,6 +187,17 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
       <ImportMessages warnings={batch.warnings} errorCode={batch.error_code} errorMessage={batch.error_message} />
     </div>
     <div className="panel stack import-review-controls">
+      {creatorMode && <>
+        <ImportCreatorReviewConfig key={JSON.stringify([batch.creator_strategy, batch.default_creator_id, batch.default_creator_name, batch.strip_upload_root])}
+          batch={batch} disabled={action.pending} onSave={(patch) => void action.run(() => withFeedback('重新分类失败', async () => {
+            onBatch(await updateImportCreatorConfig(batch.id, patch))
+            refresh()
+          }))} />
+        <div className="segmented fit" role="group" aria-label="候选作品显示方式">
+          <button type="button" className={grouped ? 'selected' : ''} aria-pressed={grouped} onClick={() => setGrouped(true)}>按博主分组</button>
+          <button type="button" className={!grouped ? 'selected' : ''} aria-pressed={!grouped} onClick={() => setGrouped(false)}>平铺列表</button>
+        </div>
+      </>}
       <div className="segmented import-match-tabs" role="group" aria-label="匹配状态">
         {tabs.map(({ value, label, count }) => <button key={value} type="button" className={match === value ? 'selected' : ''}
           aria-pressed={match === value} onClick={() => { setMatch(value); setPage(1) }}>
@@ -180,10 +214,10 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
         <label className="checkbox"><input type="checkbox" checked={editedOnly} onChange={(event) => { setEditedOnly(event.target.checked); setPage(1) }} />仅看已修正</label>
       </div>
       <div className="spread wrap import-selection-controls">
-        <label className="checkbox"><input ref={indeterminate} type="checkbox" checked={allChecked} disabled={disableSelection || !pageItems.length}
+        {!grouped && <label className="checkbox"><input ref={indeterminate} type="checkbox" checked={allChecked} disabled={disableSelection || !pageItems.length}
           onChange={(event) => bulk({ action: event.target.checked ? 'select_all' : 'deselect_all', item_ids: pageItems.map(({ id }) => id) })} />
           本页全选 <span className="muted tabular-nums">({formatNumber(pageSelected)}/{formatNumber(pageItems.length)})</span>
-        </label>
+        </label>}
         <div className="row wrap">
           <button type="button" className="button small" disabled={action.pending || batch.items_new + batch.items_merge === 0}
             onClick={() => bulk({ action: 'select_importable' })}>全选可导入</button>
@@ -191,11 +225,16 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
         </div>
       </div>
     </div>
-    <ErrorNotice error={action.error ?? list.error ?? selected.error} retry={list.error || selected.error ? refresh : undefined} />
+    <ErrorNotice error={action.error ?? list.error ?? selected.error ?? groups.error} retry={list.error || selected.error || groups.error ? refresh : undefined} />
+    {grouped && groups.loading && <p className="muted" role="status">正在读取博主分组…</p>}
+    {grouped && groups.data && <ImportCreatorGroups batch={batch} groups={groups.data} disabled={action.pending} query={filters} candidate={renderCandidate} bulk={bulk}
+      remap={(data) => void action.run(() => withFeedback('更改博主归属失败', async () => {
+        onBatch(await remapImportCreatorGroup(batch.id, data))
+        refresh()
+      }))} />}
     {list.loading && <p className="muted" role="status">正在读取候选作品…</p>}
     {list.data && (items.length ? <ul className="import-candidates">
-      {items.map((item) => <ImportCandidate key={item.id} item={item} draft={drafts[item.id]} disabled={action.pending} patchError={patchErrors[item.id]}
-        onDraft={(draft) => setDraft(item.id, draft)} onPatch={(patch) => patchCandidate(item.id, patch)} />)}
+      {items.map(renderCandidate)}
     </ul> : <EmptyState title={page > last ? '当前页已无候选作品' : hasFilter ? '没有符合筛选条件的候选作品' : '未识别到候选作品'}
       action={page > last ? <button type="button" className="button" onClick={() => setPage(last)}>返回上一页</button> : undefined}>
       {page <= last && (hasFilter ? '可调整状态、来源格式或搜索词。' : '请检查来源是否包含支持的媒体或元数据。')}
@@ -205,14 +244,19 @@ export function ImportPreview({ batch, onBatch }: { batch: ImportBatchView; onBa
     <div className="import-sticky-bar glass-elevated">
       <div className="stack tight">
         <strong className="tabular-nums">已选 {formatNumber(batch.items_selected)} 个 · 新建 {formatNumber(stats?.created)} · 合并 {formatNumber(stats?.merged)}
-          {!!stats?.duplicate && ` · 重复 ${formatNumber(stats.duplicate)}`} · <Bytes value={batch.bytes_total} /></strong>
+          {!!stats?.duplicate && ` · 重复 ${formatNumber(stats.duplicate)}`} · <Bytes value={batch.bytes_total} />
+          {creatorMode && <> · 归入 {formatNumber(selectedGroups?.length)} 位博主（新建 {formatNumber(selectedNewGroups)}）</>}</strong>
+        {creatorMode && batch.items_unassigned_creator > 0 && <small className="text-warn">
+          {formatNumber(batch.items_unassigned_creator)} 个未分类作品不会导入，可在「未分类」组指定博主
+        </small>}
         <ImportSafetyNote />
       </div>
       <div className="row wrap">
-        {!!stats?.duplicate && <label className="checkbox">
-          <input type="checkbox" checked={attachDuplicate} onChange={(event) => setAttachDuplicate(event.target.checked)} />为重复作品补记本地导入来源
+        {(creatorMode || Boolean(stats?.duplicate)) && <label className="checkbox">
+          <input type="checkbox" checked={attachDuplicate} onChange={(event) => setAttachDuplicate(event.target.checked)} />{creatorMode ? '为重复作品补挂博主归属' : '为重复作品补记本地导入来源'}
         </label>}
         <button type="button" className="button primary" disabled={action.pending || !batch.items_selected} onClick={begin}>开始导入 ({formatNumber(batch.items_selected)})</button>
+        {!batch.items_selected && <small className="text-warn">请先勾选要导入的作品。</small>}
       </div>
     </div>
     {confirm === 'discard' && <ImportConfirmation title="丢弃导入批次" label="丢弃批次"

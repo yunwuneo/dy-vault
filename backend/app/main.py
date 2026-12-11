@@ -32,6 +32,7 @@ from app.security.crypto import CredentialCipher, load_or_create_master_key
 from app.security.redaction import install_log_redaction
 from app.security.url_guard import OutboundUrlPolicy
 from app.services.account_service import AccountService
+from app.services.creator_service import CreatorService
 from app.services.downloader import MediaDownloader
 from app.services.event_bus import EventBus
 from app.services.ingest_service import IngestService
@@ -147,15 +148,22 @@ async def _lifespan(app: FastAPI):
             coordinator = state.coordinator = SyncCoordinator(
                 jobs, works, accounts, downloader, runtime_settings, event_bus, notifier,
             )
-            cleanup.push_async_callback(coordinator.close)
             scheduler = state.scheduler = SyncScheduler(
                 coordinator, sessions, settings.scheduler_interval_seconds
             )
-            cleanup.push_async_callback(scheduler.close)
             cleanup.callback(event_bus.shutdown)
             importer = state.importer = ImportService(works, settings, runtime_settings, event_bus, notifier)
+            creators = state.creators = CreatorService(
+                works, accounts, coordinator, importer, resolver_client=state.resolver_client,
+            )
+            creators.start()
+            coordinator.creator_meta_refresh = creators.refresh_metadata
+            importer.creator_meta_refresh = creators.refresh_metadata
+            cleanup.push_async_callback(creators.close)
             cleanup.push_async_callback(importer.close)
             await importer.start()
+            cleanup.push_async_callback(coordinator.close)
+            cleanup.push_async_callback(scheduler.close)
             state.ingest = IngestService(works, accounts, coordinator, client=state.resolver_client)
             state.media = MediaStreaming(works)
             state.login_limiter = LoginLimiter()

@@ -95,6 +95,7 @@ async def ack(request: Request, event_id: IdPath) -> EventView:
 
 @router.get(
     "/stream",
+    description="Committed updates include creator.updated and creator.merged events.",
     response_class=StreamingResponse,
     responses={
         200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}},

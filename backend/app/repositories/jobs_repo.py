@@ -240,9 +240,9 @@ class JobsRepository:
     ) -> SyncJob:
         if scope == "manual_url":
             validate_aweme_id(target_ref)
-        elif scope == "single_collection":
+        elif scope in {"single_collection", "single_creator"}:
             if not isinstance(target_ref, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", target_ref):
-                raise ValueError("target_ref must identify a collection")
+                raise ValueError("target_ref must identify the selected collection or creator")
         elif target_ref is not None:
             raise ValueError("This sync scope does not accept target_ref")
         return await self._create(
@@ -286,7 +286,8 @@ class JobsRepository:
         self, account_id: int, scope_key: str, **fields: Any
     ) -> SyncCursor:
         if scope_key not in {"like", "bookmark", "collections"} and not (
-            scope_key.startswith("collection:") and scope_key.removeprefix("collection:")
+            (scope_key.startswith("collection:") and scope_key.removeprefix("collection:"))
+            or re.fullmatch(r"creator:[1-9][0-9]{0,18}", scope_key)
         ):
             raise ValueError("Invalid cursor scope")
         async with self.db.write_transaction() as session:

@@ -30,16 +30,24 @@ export const jobLabels: Record<JobStatus, string> = {
 }
 export const scopeLabels: Record<JobScope, string> = {
   all: '全部已启用维度', like: '点赞', bookmark: '默认收藏', collections: '全部收藏夹',
-  single_collection: '单个收藏夹', manual_url: '单链归档', retry_downloads: '失败重试',
+  single_collection: '单个收藏夹', creators: '全部博主', single_creator: '单个博主', manual_url: '单链归档', retry_downloads: '失败重试',
+}
+
+export function syncCursorLabel(key: string) {
+  if (key.startsWith('creator:')) return `博主 #${key.slice('creator:'.length)}`
+  if (key.startsWith('collection:')) return '收藏夹'
+  return Object.hasOwn(scopeLabels, key) ? scopeLabels[key as JobScope] : '同步来源'
 }
 
 const jobStages: Record<string, string> = {
   starting: '正在准备', downloading: '正在下载媒体', canceling: '正在取消',
   like: '正在同步点赞', bookmark: '正在同步默认收藏', collections: '正在同步收藏夹',
+  creators: '正在同步博主', single_creator: '正在同步博主',
   single_collection: '正在同步收藏夹', retry_failed: '正在准备重试', auto_retry: '正在准备自动重试',
 }
 
 export function formatJobStage(stage: string | null | undefined): string {
+  if (stage?.startsWith('creator:')) return '正在同步博主'
   if (stage?.startsWith('collection:')) return '正在同步收藏夹'
   if (stage?.startsWith('retry_work:')) return '正在准备重试作品'
   const label = stage && Object.hasOwn(jobStages, stage) ? jobStages[stage] : undefined
@@ -70,7 +78,7 @@ export function formatJobSummary(job: Pick<JobView, 'status' | 'pages_fetched' |
   }
   return details.length ? details.join(' · ') : '已完成，未发现新变更'
 }
-export const sourceLabels: Record<Source, string> = { like: '点赞', bookmark: '默认收藏', manual_url: '手动入库', local_import: '本地导入' }
+export const sourceLabels: Record<Source, string> = { like: '点赞', bookmark: '默认收藏', manual_url: '手动入库', local_import: '本地导入', creator: '博主作品' }
 export const modeLabels = { incremental: '增量', deep: '深扫', single: '单次' }
 export const triggerLabels = { scheduled: '定时', manual: '手动', startup_recovery: '启动恢复' }
 export const downloadLabels: Record<DownloadStatus, string> = {
@@ -97,6 +105,30 @@ export function formatCodecLabel(codec?: string | null, isH265 = false, compact 
 export const codecLabels = { h264: 'H.264', hevc: 'HEVC (H.265)', other: '其他视频编码' }
 
 const errorLabels: Record<string, string> = {
+  CREATOR_UNASSIGNED: '请为此作品指定博主。',
+  AMBIGUOUS_CREATOR_NICKNAME: '识别出多个同名博主，请指定归属。',
+  CREATOR_DIR_SIDECAR_MISMATCH: '目录名称与元数据中的作者不同。',
+  CREATOR_REDIRECTED_AFTER_MERGE: '原博主已合并，作品将归入合并目标。',
+  TARGET_CREATOR_UNAVAILABLE: '所选博主已不可用，请重新指定。',
+  TARGET_CREATOR_UNSUBSCRIBED: '所选博主已移出订阅，仍可归档本地作品。',
+  STRIPPED_UPLOAD_ROOT_DIR: '已忽略上传目录的最外层。',
+  CREATOR_UNSUPPORTED: '当前采集器不支持同步博主作品。',
+  CREATOR_UNAVAILABLE: '博主主页当前不可访问，已归档作品会保留。',
+  INCOMPLETE_POST_PAGE: '抖音返回的博主作品页不完整，请稍后重试。',
+  ANOMALOUS_EMPTY_SYNC: '抖音返回空的博主作品列表，本次未更新回填状态。',
+  ANOMALOUS_TRUNCATED_DEEP_SYNC: '抖音返回的作品数异常偏少，本次未标记作品失效。',
+  IMPORT_DUPLICATE_WORK_UNAVAILABLE: '重复作品已不可用，无法将其关联到博主。',
+  INVALID_CREATOR_URL: '未识别到有效的抖音主页，请粘贴完整主页链接、分享口令或 sec_uid。',
+  FOLLOWING_LIST_PRIVATE: '该账号的关注列表不可见。可以改用粘贴主页链接。',
+  ACCOUNT_IDENTITY_MISSING: '尚未识别该账号的抖音身份，请检查登录态或补充 sec_uid。',
+  INVALID_CURSOR: '关注列表分页已过期，请重新加载关注列表。',
+  CREATOR_NOT_FOUND: '抖音主页不可访问或已移除。',
+  CREATOR_ALREADY_MERGED: '此博主已合并。',
+  CREATOR_NOT_ACTIVE: '请先重新订阅该博主。',
+  CREATOR_LOCAL_ONLY: '请先绑定抖音主页。',
+  CREATOR_ALREADY_BOUND: '该博主已绑定抖音主页。',
+  CONFLICT_CREATOR_DUPLICATE: '此账号下已有相同的博主。',
+  IMPORT_BATCH_ACTIVE: '该账号有博主导入批次进行中，请等待导入结束。',
   INVALID_URL: '未识别到有效的抖音作品链接。请粘贴完整分享口令或作品链接。',
   SSRF_BLOCKED: '链接或跳转目标超出了服务端允许的抖音公网域名范围。',
   ACCOUNT_UNCONFIGURED: '请先导入抖音账号 Cookie。',

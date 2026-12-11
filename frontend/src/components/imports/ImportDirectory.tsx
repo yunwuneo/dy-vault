@@ -1,27 +1,39 @@
 import { ChevronRight, FolderOpen, FolderSearch } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { listImportDirectories, startDirectoryScan } from '../../api/endpoints'
-import type { ImportBatchView, ImportConfig } from '../../api/types'
+import type { ImportBatchView, ImportConfig, ImportCreatorOptions } from '../../api/types'
 import { useAction } from '../../hooks/useAction'
+import { useDebounce } from '../../hooks/useDebounce'
 import { useResource } from '../../hooks/useResource'
 import { formatNumber } from '../../utils/format'
 import { Disclosure } from '../Disclosure'
 import { CopyButton, EmptyState, ErrorNotice } from '../ui'
+import { importTargetIssue } from './ImportTargetConfig'
+import { ImportDirectoryCreatorForecast } from './ImportCreatorForecast'
 
 const readOnlyMount = `services:
   dy-vault:
     volumes:
       - ./import:/import:ro`
 
-export function ImportDirectory({ config, reloadConfig, useUpload, onBatch }: {
-  config: ImportConfig; reloadConfig: () => void; useUpload: () => void; onBatch: (batch: ImportBatchView) => void
+export function ImportDirectory({ config, target, reloadConfig, useUpload, onBatch, onSingle }: {
+  config: ImportConfig; target: ImportCreatorOptions; reloadConfig: () => void; useUpload: () => void; onBatch: (batch: ImportBatchView) => void
+  onSingle: () => void
 }) {
   const [subpath, setSubpath] = useState('')
   const [browsing, setBrowsing] = useState('')
   const [recursive, setRecursive] = useState(true)
   const [note, setNote] = useState('')
   const browse = useResource(config.directory_scan_enabled ? browsing : null, (signal) => listImportDirectories(browsing, signal))
+  const forecastPath = useDebounce(subpath.trim(), 250)
+  const creatorMode = target.target_mode === 'creator'
+  const autoClassify = creatorMode && target.creator_strategy === 'auto_dir'
+  const forecast = useResource(config.directory_scan_enabled && autoClassify && forecastPath !== browsing ? forecastPath : null,
+    (signal) => listImportDirectories(forecastPath, signal))
+  const listing = forecastPath === browsing ? browse.data : forecast.data
   const scan = useAction()
+  const issueId = useId()
+  const targetIssue = importTargetIssue(target)
   function enter(path: string) {
     setSubpath(path)
     if (browsing === path) browse.reload()
@@ -50,7 +62,8 @@ export function ImportDirectory({ config, reloadConfig, useUpload, onBatch }: {
     <p className="subtle">只读扫描 {root}，确认后复制到归档库。</p>
     <form className="stack" onSubmit={(event) => {
       event.preventDefault()
-      void scan.run(async () => onBatch(await startDirectoryScan({ subpath: subpath.trim(), recursive, note: note.trim() || null })))
+      if (targetIssue) return
+      void scan.run(async () => onBatch(await startDirectoryScan({ ...target, subpath: subpath.trim(), recursive, note: note.trim() || null })))
     }}>
       <label className="field">相对子路径
         <span className="row import-path-input"><code>{root}/</code>
@@ -79,13 +92,18 @@ export function ImportDirectory({ config, reloadConfig, useUpload, onBatch }: {
           </li>)}
         </ul> : <p className="muted import-browser-message">此目录没有可浏览的子目录。</p>)}
       </div>
+      {autoClassify && forecastPath === subpath.trim() && listing &&
+        <ImportDirectoryCreatorForecast listing={listing} onSingle={onSingle} disabled={scan.pending} />}
       <label className="checkbox fit"><input type="checkbox" checked={recursive} onChange={(event) => setRecursive(event.target.checked)} />递归扫描子目录</label>
       <label className="field">批次备注（可选）
         <input type="text" maxLength={1024} value={note} onChange={(event) => setNote(event.target.value)} />
       </label>
       <ErrorNotice error={scan.error} />
-      <div className="actions"><button className="button primary" type="submit" disabled={scan.pending}>
-        <FolderSearch size={16} />{scan.pending ? '正在启动扫描…' : '开始扫描并识别'}</button></div>
+      <div className="actions">
+        {targetIssue && <small id={issueId} className="text-warn">{targetIssue}</small>}
+        <button className="button primary" type="submit" disabled={scan.pending || Boolean(targetIssue)} aria-describedby={targetIssue ? issueId : undefined}>
+          <FolderSearch size={16} />{scan.pending ? '正在启动扫描…' : creatorMode ? '开始扫描并识别博主' : '开始扫描并识别'}</button>
+      </div>
     </form>
   </section>
 }

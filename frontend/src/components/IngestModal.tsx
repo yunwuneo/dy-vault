@@ -83,14 +83,14 @@ function IngestResult({ result, accountId, onClose, again }: { result: IngestVie
   </div>
 }
 
-export function IngestModal({ onClose }: { onClose: () => void }) {
+export function IngestModal({ onClose, initialText = '' }: { onClose: () => void; initialText?: string }) {
   const { activeAccounts, selectedAccountId, selectedAccount, accounts, listJobForAccount, updateJob, showAccountContext } = useVault()
   const [chosenId, setChosenId] = useState<number>()
   const preferredId = chosenId ?? selectedAccountId
   const account = activeAccounts.find(({ id }) => id === chosenId) ?? pickActiveAccount(activeAccounts, selectedAccountId)
   const listJob = account && listJobForAccount(account.id)
   const [submittedAccountId, setSubmittedAccountId] = useState<number>()
-  const [value, setValue] = useState('')
+  const [value, setValue] = useState(initialText)
   const [result, setResult] = useState<IngestView>()
   const [clipboardHint, setClipboardHint] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)

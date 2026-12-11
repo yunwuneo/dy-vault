@@ -1,6 +1,12 @@
 from fastapi import APIRouter, Depends, Request, Response
 
-from app.api.v1.common import Authenticated, IdPath, PageNumber, PageSize, Protected
+from app.api.v1.common import (
+    IdPath,
+    PageNumber,
+    PageSize,
+    Protected,
+    require_same_origin_mutation,
+)
 from app.api.v1.import_schemas import (
     ImportBatchView,
     ImportBulkSelect,
@@ -8,6 +14,12 @@ from app.api.v1.import_schemas import (
     ImportCommitInput,
     ImportCommitStatus,
     ImportConfigView,
+    ImportCreatorAction,
+    ImportCreatorConfigPatch,
+    ImportCreatorGroupKey,
+    ImportCreatorGroupView,
+    ImportCreatorOptions,
+    ImportCreatorRemap,
     ImportDirectoriesView,
     ImportFormat,
     ImportItemPatch,
@@ -22,17 +34,11 @@ from app.api.v1.import_schemas import (
     ImportUploadInput,
 )
 from app.api.v1.schemas import Page
-from app.security.auth import verify_csrf_same_origin
 
 router = APIRouter(prefix="/imports", tags=["imports"], dependencies=Protected)
 
 
-async def require_import_csrf(request: Request, auth: Authenticated) -> None:
-    if auth.via != "bearer":
-        verify_csrf_same_origin(request, request.app.state.settings)
-
-
-_MUTATION = [Depends(require_import_csrf)]
+_MUTATION = [Depends(require_same_origin_mutation)]
 
 
 @router.get("/config", response_model=ImportConfigView)
@@ -48,12 +54,14 @@ async def directories(request: Request, subpath: ImportSubpath = ""):
 @router.post("/scans", status_code=202, response_model=ImportBatchView, dependencies=_MUTATION)
 async def create_scan(request: Request, data: ImportScanInput | None = None):
     data = data or ImportScanInput()
-    return await request.app.state.importer.start_scan(data.subpath, data.recursive, data.note)
+    return await request.app.state.importer.start_scan(**data.model_dump())
 
 
 @router.post("/uploads", status_code=201, response_model=ImportBatchView, dependencies=_MUTATION)
 async def create_upload(request: Request, data: ImportUploadInput | None = None):
-    return await request.app.state.importer.create_upload(data.note if data else None)
+    return await request.app.state.importer.create_upload(
+        **(data or ImportUploadInput()).model_dump()
+    )
 
 
 @router.post(
@@ -93,8 +101,9 @@ async def upload_files(request: Request, batch_id: IdPath):
     response_model=ImportBatchView,
     dependencies=_MUTATION,
 )
-async def scan_upload(request: Request, batch_id: IdPath):
-    return await request.app.state.importer.scan_upload(batch_id)
+async def scan_upload(request: Request, batch_id: IdPath, data: ImportCreatorOptions | None = None):
+    options = data.model_dump(exclude_unset=True) if data else {}
+    return await request.app.state.importer.scan_upload(batch_id, **options)
 
 
 @router.get("/batches", response_model=Page[ImportBatchView])
@@ -118,6 +127,33 @@ async def get_batch(request: Request, batch_id: IdPath):
     return await request.app.state.importer.get_batch(batch_id)
 
 
+@router.get("/batches/{batch_id}/creator-groups", response_model=Page[ImportCreatorGroupView])
+async def list_creator_groups(
+    request: Request, batch_id: IdPath, page: PageNumber = 1, page_size: PageSize = 25
+):
+    return await request.app.state.importer.list_creator_groups(batch_id, page, page_size)
+
+
+@router.patch(
+    "/batches/{batch_id}/creator-config", response_model=ImportBatchView, dependencies=_MUTATION
+)
+async def update_creator_config(request: Request, batch_id: IdPath, data: ImportCreatorConfigPatch):
+    return await request.app.state.importer.update_creator_config(
+        batch_id, data.model_dump(exclude_unset=True)
+    )
+
+
+@router.post(
+    "/batches/{batch_id}/creator-groups/remap",
+    response_model=ImportBatchView,
+    dependencies=_MUTATION,
+)
+async def remap_creator_group(request: Request, batch_id: IdPath, data: ImportCreatorRemap):
+    return await request.app.state.importer.remap_creator_group(
+        batch_id, **data.model_dump(exclude_none=True)
+    )
+
+
 @router.get("/batches/{batch_id}/items", response_model=Page[ImportItemView])
 async def list_items(
     request: Request,
@@ -127,6 +163,8 @@ async def list_items(
     detected_format: ImportFormat | None = None,
     selected: bool | None = None,
     edited_only: bool | None = None,
+    creator_group_key: ImportCreatorGroupKey | None = None,
+    creator_action: ImportCreatorAction | None = None,
     q: ImportSearch | None = None,
     page: PageNumber = 1,
     page_size: PageSize = 25,
@@ -138,6 +176,8 @@ async def list_items(
         detected_format=detected_format,
         selected=selected,
         edited_only=edited_only,
+        creator_group_key=creator_group_key,
+        creator_action=creator_action,
         q=q,
         page=page,
         page_size=page_size,
@@ -170,7 +210,7 @@ async def bulk_select(request: Request, batch_id: IdPath, data: ImportBulkSelect
 )
 async def commit(request: Request, batch_id: IdPath, data: ImportCommitInput | None = None):
     return await request.app.state.importer.commit(
-        batch_id, data.attach_relation_on_duplicate if data else False
+        batch_id, **(data or ImportCommitInput()).model_dump()
     )
 
 

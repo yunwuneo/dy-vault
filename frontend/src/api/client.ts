@@ -1,5 +1,7 @@
 import type {
   AccountCreate, AccountPatch, AccountView, ApiKeyView, AuthorAggregate, AuthMode, AuthView, CollectionView, CredentialsInput,
+  CreatorBatchInput, CreatorBatchResult, CreatorBindInput, CreatorBindResult, CreatorCreateInput, CreatorCreateResult,
+  CreatorMergeResult, CreatorPatch, CreatorQuery, CreatorSyncMode, CreatorView, FollowingView, ResolveCreatorInput, ResolveCreatorView,
   DashboardResponse, DownloadQuery, DownloadView, EventQuery, EventView, Health, IngestView, IssuedKey, JobInput, JobQuery, JobView,
   Json, Page, PageParams, RawVariant, RuntimeSettings, Stats, WorkDetail, WorksPage, WorksQuery,
 } from './types'
@@ -49,8 +51,8 @@ function responseError(endpoint: string, status: number, envelope: ErrorEnvelope
 export async function request<T>(endpoint: string, signal?: AbortSignal, method = 'GET', body?: object | string, raw = false): Promise<T> {
   const response = await fetch(base + endpoint, {
     method, signal, credentials: 'same-origin', cache: 'no-store',
+    headers: { 'X-DyVault-Capabilities': 'creators', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     ...(body === undefined ? {} : {
-      headers: { 'Content-Type': 'application/json' },
       body: typeof body === 'string' ? body : JSON.stringify(body),
     }),
   })
@@ -75,6 +77,7 @@ export function uploadFormData<T>(endpoint: string, formData: FormData, { signal
     const xhr = new XMLHttpRequest()
     const abort = () => xhr.abort()
     xhr.open('POST', base + endpoint)
+    xhr.setRequestHeader('X-DyVault-Capabilities', 'creators')
     xhr.withCredentials = false
     xhr.responseType = 'json'
     xhr.upload.onprogress = onProgress ?? null
@@ -122,6 +125,18 @@ export const api = {
   raw: (id: number, variant: RawVariant, signal?: AbortSignal) => request<string>(path(`/works/${id}/raw`, { variant }), signal, 'GET', undefined, true),
   authors: (params: PageParams & { q?: string; account_id?: number; include_removed_relations?: boolean }, signal?: AbortSignal) => request<Page<AuthorAggregate>>(path('/authors', params), signal),
   collections: (account_id?: number, signal?: AbortSignal) => request<CollectionView[]>(path('/collections', { account_id }), signal),
+  creators: (params: CreatorQuery, signal?: AbortSignal) => request<Page<CreatorView>>(path('/creators', params), signal),
+  creator: (id: number, signal?: AbortSignal) => request<CreatorView>(`/creators/${id}`, signal),
+  resolveCreator: (data: ResolveCreatorInput, signal?: AbortSignal) => request<ResolveCreatorView>('/creators/resolve', signal, 'POST', data),
+  createCreator: (data: CreatorCreateInput) => request<CreatorCreateResult>('/creators', undefined, 'POST', data),
+  batchCreateCreators: (data: CreatorBatchInput) => request<CreatorBatchResult>('/creators/batch', undefined, 'POST', data),
+  patchCreator: (id: number, data: CreatorPatch) => request<CreatorView>(`/creators/${id}`, undefined, 'PATCH', data),
+  unsubscribeCreator: (id: number) => request<CreatorView>(`/creators/${id}`, undefined, 'DELETE'),
+  syncCreator: (id: number, mode: CreatorSyncMode = 'incremental') => request<JobView>(`/creators/${id}/sync`, undefined, 'POST', { mode }),
+  bindCreator: (id: number, data: CreatorBindInput) => request<CreatorBindResult>(`/creators/${id}/bind`, undefined, 'POST', data),
+  mergeCreator: (id: number, target_creator_id: number) => request<CreatorMergeResult>(`/creators/${id}/merge`, undefined, 'POST', { target_creator_id }),
+  accountFollowing: (id: number, params: { cursor?: string; count?: number; source_type?: 1 | 3 | 4 } = {}, signal?: AbortSignal) =>
+    request<FollowingView>(path(`/accounts/${id}/following`, params), signal),
   collection: (id: number, signal?: AbortSignal) => request<CollectionView>(`/collections/${id}`, signal),
   ingest: (account_id: number, input_text: string) => request<IngestView>('/works/ingest', undefined, 'POST', { account_id, input_text }),
   retryWork: (id: number, account_id?: number) => request<JobView>(`/works/${id}/retry`, undefined, 'POST', { account_id }),

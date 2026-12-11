@@ -8,12 +8,15 @@ from app.db.models import (
     Account,
     Collection,
     CollectionItem,
+    Creator,
+    CreatorWork,
     DownloadTask,
     SyncJob,
     Work,
     WorkRelation,
     utc_now,
 )
+from app.repositories.creators_repo import creator_links_visible
 from app.repositories.works_repo import WorksRepository, record_change
 from app.services.account_service import AccountService
 from app.services.sync_coordinator import ACTIVE_JOB_STATUSES, SyncCoordinator
@@ -166,6 +169,10 @@ class IngestService:
                         WorkRelation.last_seen_job_id == SyncJob.id,
                     )
                     .exists(),
+                    select(CreatorWork.id).join(Creator).where(
+                        Creator.account_id == account_id, CreatorWork.work_id == work_id,
+                        CreatorWork.last_seen_job_id == SyncJob.id,
+                    ).exists(),
                     select(CollectionItem.id)
                     .where(
                         CollectionItem.work_id == work_id,
@@ -198,7 +205,11 @@ class IngestService:
                         CollectionItem.work_id == work_id,
                     )
                 )
+                creator_link = select(CreatorWork.id).join(Creator).where(
+                    Creator.account_id == Account.id, CreatorWork.work_id == work_id,
+                )
                 present = or_(
+                    creator_link.where(creator_links_visible()).exists(),
                     linked.where(WorkRelation.state == "present").exists(),
                     member.where(
                         CollectionItem.state == "present", Collection.state == "present"
@@ -209,7 +220,7 @@ class IngestService:
                     .where(
                         Account.auth_status == "active",
                         Account.archived_at.is_(None),
-                        or_(linked.exists(), member.exists()),
+                        or_(linked.exists(), member.exists(), creator_link.exists()),
                     )
                     .order_by(
                         or_(Account.cooldown_until.is_(None), Account.cooldown_until <= utc_now()).desc(),

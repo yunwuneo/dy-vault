@@ -46,7 +46,12 @@ ASSET_ROLES = (
     "author_avatar",
 )
 ASSET_STATUSES = ("pending", "downloading", "ready", "failed", "unavailable")
-LIST_SCOPES = ("all", "like", "bookmark", "collections", "single_collection")
+CREATOR_ORIGINS = ("manual_url", "following", "local_import")
+CREATOR_STATES = ("active", "unsubscribed", "merged")
+CREATOR_UPSTREAM_STATUSES = ("unknown", "normal", "private", "banned", "not_found")
+LIST_SCOPES = (
+    "all", "like", "bookmark", "collections", "single_collection", "creators", "single_creator",
+)
 ACTIVE_JOBS_SQL = "status IN ('queued', 'running')"
 ACTIVE_AUTO_RETRY_SQL = f"{ACTIVE_JOBS_SQL} AND scope = 'retry_downloads' AND trigger = 'scheduled'"
 RETRY_DUE_SQL = "status IN ('failed', 'url_expired') AND next_retry_at IS NOT NULL"
@@ -283,6 +288,107 @@ class CollectionItem(RowId, SourceObservation, Base):
 
     collection_id: Mapped[int] = mapped_column(ForeignKey("collections.id", ondelete="RESTRICT"))
     work_id: Mapped[int] = mapped_column(ForeignKey("works.id", ondelete="RESTRICT"))
+    sort_position: Mapped[int | None]
+
+
+class Creator(RowId, Base):
+    __tablename__ = "creators"
+    __table_args__ = (
+        choices("origin", CREATOR_ORIGINS),
+        choices("state", CREATOR_STATES),
+        choices("upstream_status", CREATOR_UPSTREAM_STATUSES),
+        CheckConstraint(
+            "length(trim(nickname)) > 0 AND length(trim(normalized_nickname)) > 0",
+            name="ck_creators_nickname_nonempty",
+        ),
+        CheckConstraint("sync_enabled IN (0, 1)", name="ck_creators_sync_enabled"),
+        CheckConstraint("is_private IN (0, 1)", name="ck_creators_is_private"),
+        CheckConstraint("sec_uid IS NOT NULL OR sync_enabled = 0",
+                        name="ck_creators_local_sync_disabled"),
+        CheckConstraint(
+            "(state = 'unsubscribed' AND unsubscribed_at IS NOT NULL AND sync_enabled = 0) OR "
+            "(state != 'unsubscribed' AND unsubscribed_at IS NULL)",
+            name="ck_creators_unsubscribed",
+        ),
+        CheckConstraint(
+            "(state = 'merged' AND merged_into_creator_id IS NOT NULL AND merged_at IS NOT NULL "
+            "AND sec_uid IS NULL AND sync_enabled = 0) OR "
+            "(state != 'merged' AND merged_into_creator_id IS NULL AND merged_at IS NULL)",
+            name="ck_creators_merged",
+        ),
+        CheckConstraint("merged_into_creator_id IS NULL OR merged_into_creator_id != id",
+                        name="ck_creators_no_self_merge"),
+        CheckConstraint(
+            "(reported_aweme_count IS NULL OR reported_aweme_count >= 0) AND "
+            "(follower_count IS NULL OR follower_count >= 0)",
+            name="ck_creators_counts_nonneg",
+        ),
+        Index("uq_creators_account_sec_uid", "account_id", "platform", "sec_uid", unique=True,
+              sqlite_where=text("sec_uid IS NOT NULL")),
+        Index("uq_creators_account_local_nickname", "account_id", "platform", "normalized_nickname",
+              unique=True, sqlite_where=text("sec_uid IS NULL AND state != 'merged'")),
+        Index("idx_creators_account_state", "account_id", "state", "sync_enabled", "id"),
+        Index("idx_creators_account_norm_nick", "account_id", "normalized_nickname"),
+        Index("idx_creators_merged_into", "merged_into_creator_id",
+              sqlite_where=text("merged_into_creator_id IS NOT NULL")),
+        {"sqlite_autoincrement": True},
+    )
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    platform: Mapped[str] = mapped_column(server_default="douyin")
+    sec_uid: Mapped[str | None]
+    uid: Mapped[str | None]
+    unique_id: Mapped[str | None]
+    nickname: Mapped[str]
+    normalized_nickname: Mapped[str]
+    signature: Mapped[str | None]
+    origin: Mapped[str]
+    state: Mapped[str] = mapped_column(server_default="active")
+    upstream_status: Mapped[str] = mapped_column(server_default="unknown")
+    sync_enabled: Mapped[int] = mapped_column(server_default="0")
+    is_private: Mapped[int] = mapped_column(server_default="0")
+    reported_aweme_count: Mapped[int | None]
+    follower_count: Mapped[int | None]
+    raw_meta_json: Mapped[str | None]
+    note: Mapped[str | None]
+    profile_synced_at: Mapped[str | None]
+    unsubscribed_at: Mapped[str | None]
+    merged_into_creator_id: Mapped[int | None] = mapped_column(
+        ForeignKey("creators.id", ondelete="RESTRICT")
+    )
+    merged_at: Mapped[str | None]
+    created_at: Mapped[str] = mapped_column(default=utc_now)
+    updated_at: Mapped[str] = mapped_column(default=utc_now)
+
+
+class CreatorWork(RowId, SourceObservation, Base):
+    __tablename__ = "creator_works"
+    __table_args__ = (
+        UniqueConstraint("creator_id", "work_id"),
+        choices("state", RELATION_STATES),
+        CheckConstraint("has_remote_source IN (0, 1)", name="ck_creator_works_remote"),
+        CheckConstraint("has_local_source IN (0, 1)", name="ck_creator_works_local"),
+        CheckConstraint("has_remote_source = 1 OR has_local_source = 1",
+                        name="ck_creator_works_origin"),
+        CheckConstraint("is_pinned IN (0, 1)", name="ck_creator_works_pinned"),
+        CheckConstraint(
+            "has_remote_source = 1 OR (state = 'present' AND removed_at IS NULL "
+            "AND last_seen_job_id IS NULL AND is_pinned = 0 AND sort_position IS NULL)",
+            name="ck_creator_works_local_immutable_state",
+        ),
+        Index("idx_creator_works_list", "creator_id", "state", column("sort_position").asc(),
+              column("first_seen_at").desc(), column("work_id").desc()),
+        Index("idx_creator_works_work", "work_id", "creator_id", "has_remote_source", "state"),
+        Index("idx_creator_works_remote_present", "creator_id", "work_id",
+              sqlite_where=text("has_remote_source = 1 AND state = 'present'")),
+        {"sqlite_autoincrement": True},
+    )
+
+    creator_id: Mapped[int] = mapped_column(ForeignKey("creators.id", ondelete="RESTRICT"))
+    work_id: Mapped[int] = mapped_column(ForeignKey("works.id", ondelete="RESTRICT"))
+    has_remote_source: Mapped[int] = mapped_column(server_default="0")
+    has_local_source: Mapped[int] = mapped_column(server_default="0")
+    is_pinned: Mapped[int] = mapped_column(server_default="0")
     sort_position: Mapped[int | None]
 
 
@@ -578,7 +684,9 @@ class ChangeLog(Base):
     __tablename__ = "change_log"
     __table_args__ = (
         Index("idx_change_log_entity", "entity_type", "entity_id"),
-        choices("entity_type", ("work", "work_relation", "collection", "collection_item")),
+        choices("entity_type", (
+            "work", "work_relation", "collection", "collection_item", "creator", "creator_work",
+        )),
         choices("op", ("upsert", "state_changed", "deleted")),
         {"sqlite_autoincrement": True},
     )
@@ -603,6 +711,14 @@ IMPORT_MATCH_STATUSES = ("new", "merge_missing", "duplicate_skip", "conflict", "
 IMPORT_COMMIT_STATUSES = ("pending", "running", "imported", "merged", "skipped", "failed", "canceled")
 
 
+IMPORT_TARGET_MODES = ("library", "creator")
+IMPORT_CREATOR_STRATEGIES = ("auto_dir", "single_creator")
+IMPORT_CREATOR_SOURCES = (
+    "sidecar_sec_uid", "sidecar_nickname", "dir_sec_uid", "dir_name", "unassigned",
+)
+IMPORT_CREATOR_ACTIONS = ("match_existing", "create_local", "unassigned")
+
+
 class ImportBatch(RowId, Base):
     __tablename__ = "import_batches"
     __table_args__ = (
@@ -621,9 +737,45 @@ class ImportBatch(RowId, Base):
               sqlite_where=text("status = 'scanning'")),
         Index("uq_import_batches_active_commit", text("(1)"), unique=True,
               sqlite_where=text(ACTIVE_JOBS_SQL)),
+        CheckConstraint(f"target_mode IN {IMPORT_TARGET_MODES!r}",
+                        name="ck_import_batches_target_mode"),
+        CheckConstraint(
+            "(target_mode = 'library' AND target_account_id IS NULL AND creator_strategy IS NULL "
+            "AND default_creator_id IS NULL AND default_creator_name IS NULL "
+            "AND strip_upload_root IS NULL) OR (target_mode = 'creator' "
+            "AND target_account_id IS NOT NULL AND creator_strategy IS NOT NULL "
+            f"AND creator_strategy IN {IMPORT_CREATOR_STRATEGIES!r})",
+            name="ck_import_batches_creator_strategy",
+        ),
+        CheckConstraint(
+            "coalesce(creator_strategy = 'single_creator', 0) OR "
+            "(default_creator_id IS NULL AND default_creator_name IS NULL)",
+            name="ck_import_batches_default_creator",
+        ),
+        CheckConstraint("NOT (default_creator_id IS NOT NULL AND default_creator_name IS NOT NULL)",
+                        name="ck_import_batches_default_creator_xor"),
+        CheckConstraint("default_creator_name IS NULL OR length(trim(default_creator_name)) > 0",
+                        name="ck_import_batches_default_creator_name"),
+        CheckConstraint(
+            "strip_upload_root IS NULL OR "
+            "(mode = 'upload' AND creator_strategy = 'auto_dir' AND strip_upload_root IN (0, 1))",
+            name="ck_import_batches_strip_upload_root",
+        ),
+        Index("idx_import_batches_target_account", "target_account_id", column("id").desc(),
+              sqlite_where=text("target_account_id IS NOT NULL")),
         {"sqlite_autoincrement": True},
     )
 
+    target_mode: Mapped[str] = mapped_column(server_default="library")
+    target_account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("accounts.id", ondelete="RESTRICT")
+    )
+    creator_strategy: Mapped[str | None]
+    default_creator_id: Mapped[int | None] = mapped_column(
+        ForeignKey("creators.id", ondelete="RESTRICT")
+    )
+    default_creator_name: Mapped[str | None]
+    strip_upload_root: Mapped[int | None]
     mode: Mapped[str]
     status: Mapped[str] = mapped_column(server_default="uploading")
     source_subpath: Mapped[str | None]
@@ -699,10 +851,45 @@ class ImportItem(RowId, Base):
         Index("idx_import_items_batch_commit", "batch_id", "selected", "commit_status", "id"),
         Index("idx_import_items_batch_aweme", "batch_id", "effective_aweme_id",
               sqlite_where=text("effective_aweme_id IS NOT NULL")),
+        CheckConstraint(
+            f"detected_creator_source IS NULL OR detected_creator_source IN {IMPORT_CREATOR_SOURCES!r}",
+            name="ck_import_items_creator_source",
+        ),
+        CheckConstraint(f"creator_action IS NULL OR creator_action IN {IMPORT_CREATOR_ACTIONS!r}",
+                        name="ck_import_items_creator_action"),
+        CheckConstraint(
+            "CASE creator_action "
+            "WHEN 'match_existing' THEN target_creator_id IS NOT NULL "
+            "AND target_creator_name IS NULL AND creator_group_key IS NOT NULL "
+            "WHEN 'create_local' THEN target_creator_id IS NULL AND target_creator_name IS NOT NULL "
+            "AND length(trim(target_creator_name)) > 0 AND creator_group_key IS NOT NULL "
+            "WHEN 'unassigned' THEN target_creator_id IS NULL AND target_creator_name IS NULL "
+            "AND creator_group_key IS NOT NULL AND creator_group_key = 'unassigned' "
+            "ELSE creator_action IS NULL AND target_creator_id IS NULL "
+            "AND target_creator_name IS NULL AND creator_group_key IS NULL END",
+            name="ck_import_items_creator_target",
+        ),
+        CheckConstraint("selected = 0 OR creator_action IS NULL OR creator_action != 'unassigned'",
+                        name="ck_import_items_creator_selectable"),
+        Index("idx_import_items_batch_creator_group", "batch_id", "creator_group_key", "id",
+              sqlite_where=text("creator_group_key IS NOT NULL")),
+        Index("idx_import_items_target_creator", "target_creator_id",
+              sqlite_where=text("target_creator_id IS NOT NULL")),
         {"sqlite_autoincrement": True},
     )
 
     batch_id: Mapped[int] = mapped_column(ForeignKey("import_batches.id", ondelete="CASCADE"))
+    detected_creator_source: Mapped[str | None]
+    detected_creator_sec_uid: Mapped[str | None]
+    detected_creator_name: Mapped[str | None]
+    detected_creator_key: Mapped[str | None]
+    creator_group_key: Mapped[str | None]
+    creator_action: Mapped[str | None]
+    target_creator_id: Mapped[int | None] = mapped_column(
+        ForeignKey("creators.id", ondelete="RESTRICT")
+    )
+    target_creator_name: Mapped[str | None]
+    creator_override_json: Mapped[str | None]
     group_key: Mapped[str]
     detected_aweme_id: Mapped[str | None]
     effective_aweme_id: Mapped[str | None]

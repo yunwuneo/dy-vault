@@ -34,8 +34,10 @@ type AssetRole = Literal[
 ]
 type AssetStatus = Literal["pending", "downloading", "ready", "failed", "unavailable"]
 type JobScope = Literal[
-    "all", "like", "bookmark", "collections", "single_collection", "manual_url", "retry_downloads"
+    "all", "like", "bookmark", "collections", "single_collection", "manual_url", "retry_downloads",
+    "creators", "single_creator",
 ]
+type CreatorState = Literal["active", "unsubscribed", "merged"]
 type JobStatus = Literal[
     "queued",
     "running",
@@ -50,7 +52,7 @@ type DownloadStatus = Literal[*DOWNLOAD_STATUSES]
 type EventLevel = Literal[*EVENT_LEVELS]
 type EventCategory = Literal[*EVENT_CATEGORIES]
 type RecordId = Annotated[int, Field(ge=1, lt=2**63)]
-type SourceBucket = Literal["like", "bookmark", "collection", "manual_url", "local_import"]
+type SourceBucket = Literal["like", "bookmark", "collection", "manual_url", "local_import", "creator"]
 type CodecBucket = Literal["h264", "hevc", "other", "unknown"]
 type AttentionRetryState = Literal["exhausted", "non_retryable", "paused_account"]
 
@@ -66,6 +68,8 @@ class InputModel(BaseModel):
 class DashboardQuery(InputModel):
     account_id: RecordId | None = None
     days: Annotated[int, Field(ge=7, le=90)] = 30
+    include_creator_scopes: bool = False
+    scope: JobScope | None = None
     tz_offset_minutes: Annotated[int, Field(ge=-720, le=840)] = 0
 
     @field_validator("account_id", "days", "tz_offset_minutes", mode="before")
@@ -86,6 +90,7 @@ class DashboardSummary(BaseModel):
     unavailable_works: int
     unavailable_retained_works: int
     total_collections: int
+    total_creators: int = 0
     last_sync_at: str | None
     unacknowledged_events: int
 
@@ -167,6 +172,7 @@ class DashboardJobItem(RowModel):
     account_archived_at: str | None = None
     scope: JobScope
     target_ref: str | None
+    target_creator_nickname: str | None = None
     mode: Literal["incremental", "deep", "single"]
     trigger: Literal["scheduled", "manual", "startup_recovery"]
     status: JobStatus
@@ -227,6 +233,8 @@ class AccountView(RowModel):
     is_archived: bool = False
     works_count: int = 0
     collections_count: int = 0
+    creators_count: int = 0
+    sync_creators_enabled: bool = False
     can_delete: bool = False
     id: int
     platform: str
@@ -242,7 +250,7 @@ class AccountView(RowModel):
     last_health_check_at: str | None
     cooldown_until: str | None
     sync_enabled: bool
-    sync_scopes: list[Literal["like", "bookmark", "collections"]] = Field(default_factory=list)
+    sync_scopes: list[Literal["like", "bookmark", "collections", "creators"]] = Field(default_factory=list)
     poll_interval_minutes: int
     deep_sync_interval_days: int
     sync_cursors: list[CursorSummary] = Field(default_factory=list)
@@ -258,6 +266,7 @@ class JobView(RowModel):
     account_id: int
     scope: JobScope
     target_ref: str | None
+    target_creator_nickname: str | None = None
     mode: Literal["incremental", "deep", "single"]
     trigger: Literal["scheduled", "manual", "startup_recovery"]
     status: JobStatus
@@ -404,6 +413,22 @@ class MembershipView(RelatedWork):
     collection_state: RelationState
 
 
+class CreatorMembershipView(RelatedWork):
+    account_id: int
+    account_label: str | None = None
+    account_nickname: str | None = None
+    account_archived_at: str | None = None
+    creator_id: int
+    sec_uid: str | None
+    nickname: str
+    creator_state: CreatorState
+    origin: Literal["remote_sync", "local_import", "hybrid"]
+    is_local: bool
+    has_remote_source: bool
+    has_local_source: bool
+    is_pinned: bool
+
+
 class AssetView(RowModel):
     error_code: str | None = None
     attempt_count: int | None = None
@@ -475,6 +500,7 @@ class WorkDetail(WorkSummary):
     music_author: str | None
     ip_label: str | None
     relations: list[WorkRelationView]
+    creators: list[CreatorMembershipView] = Field(default_factory=list)
     collections: list[MembershipView]
     media_assets: list[AssetView]
     snapshots: list[SnapshotView]

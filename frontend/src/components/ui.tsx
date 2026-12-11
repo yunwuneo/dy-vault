@@ -5,7 +5,7 @@ import { ApiError } from '../api/client'
 import { errorText } from '../utils/labels'
 import type { Tone } from '../utils/labels'
 import { formatBytes, formatNumber, formatTime, isoDate, shortHash } from '../utils/format'
-import { mediaUrl } from '../utils/safety'
+import { creatorAvatarUrl, mediaUrl } from '../utils/safety'
 import { useWorkProgress } from '../stores/downloadProgressStore'
 import { Disclosure } from './Disclosure'
 
@@ -109,7 +109,7 @@ function ImageWithFallback({ src, fallback, className = '', alt = '', lazy = tru
 }) {
   const [failed, setFailed] = useState(false)
   return src && !failed
-    ? <img src={src} alt={alt} className={className} loading={lazy ? 'lazy' : 'eager'} decoding="async" onError={() => setFailed(true)} />
+    ? <img src={src} alt={alt} className={className} loading={lazy ? 'lazy' : 'eager'} referrerPolicy="no-referrer" decoding="async" onError={() => setFailed(true)} />
     : fallback
 }
 
@@ -120,9 +120,12 @@ export function MediaImage({ url, fallback = null, className, alt, lazy }: {
   return <ImageWithFallback key={src} {...{ src, fallback, className, alt, lazy }} />
 }
 
-export function Avatar({ url, name, large = false }: { url?: string | null; name: string; large?: boolean }) {
-  return <span aria-hidden="true" className={`avatar ${large ? 'avatar-large' : ''}`}>
-    <MediaImage url={url} fallback={Array.from(name.trim())[0] ?? '·'} />
+export function Avatar({ url, name, large = false, size, preview = false }: {
+  url?: string | null; name: string; large?: boolean; size?: number; preview?: boolean
+}) {
+  const src = mediaUrl(url) ?? (preview ? creatorAvatarUrl(url) : undefined)
+  return <span aria-hidden="true" className={`avatar ${large ? 'avatar-large' : ''} ${size ? `avatar-${size}` : ''}`}>
+    <ImageWithFallback key={src} src={src} alt="" fallback={Array.from(name.trim())[0] ?? '·'} />
   </span>
 }
 
@@ -199,7 +202,13 @@ export function WorkProgress({ id, compact = false }: { id: number; compact?: bo
   </div>
 }
 
-export function SkeletonGrid({ collections = false }: { collections?: boolean }) {
+export function SkeletonGrid({ collections = false, variant }: { collections?: boolean; variant?: 'creators' }) {
+  if (variant === 'creators') return <div className="creator-grid" aria-label="正在加载博主" aria-busy="true">
+    {Array.from({ length: 8 }, (_, index) => <div className="skeleton-card" key={index}>
+      <div className="skeleton creator-strip" /><div className="skeleton creator-skeleton-avatar" />
+      <div className="skeleton skeleton-line" /><div className="skeleton skeleton-line short" /><div className="skeleton skeleton-line" />
+    </div>)}
+  </div>
   return <div className={collections ? 'collection-grid' : 'work-grid'} aria-label="正在加载" aria-busy="true">
     {Array.from({ length: collections ? 8 : 12 }, (_, index) => <div className="skeleton-card" key={index}>
       <div className={`skeleton ${collections ? 'square' : 'portrait'}`} />

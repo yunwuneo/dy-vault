@@ -21,7 +21,7 @@ export function JobsPage() {
     <div className="page-heading"><h1>同步与任务</h1><AccountScopeSelect /></div>
     {(selectedAccountId === undefined || selectedAccount) && <Fragment key={selectedAccountId ?? 'all'}>
       <div className="jobs-grid">
-        <TriggerSync />
+        <TriggerSync key={`${params.get('account_id')}:${params.get('trigger_scope')}:${params.get('creator_id')}`} params={params} />
         <DownloadQueue params={params} change={change} />
       </div>
       <JobsHistory params={params} change={change} />

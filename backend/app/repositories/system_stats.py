@@ -22,6 +22,8 @@ from app.db.models import (
     Account,
     Collection,
     CollectionItem,
+    Creator,
+    CreatorWork,
     DownloadTask,
     MediaAsset,
     SyncJob,
@@ -30,6 +32,7 @@ from app.db.models import (
     WorkRelation,
     format_utc,
 )
+from app.repositories.creators_repo import CREATOR_SCOPES, creator_job_join
 from app.repositories.jobs_repo import account_fields
 from app.security.redaction import redact_text
 from app.services.download_retry import (
@@ -105,7 +108,8 @@ def scoped_works(account_id: int | None) -> FromClause:
         .join(Collection, Collection.id == CollectionItem.collection_id)
         .where(Collection.account_id == account_id)
     )
-    owned = relations.union(memberships).cte("owned_works")
+    creator_links = select(CreatorWork.work_id).join(Creator).where(Creator.account_id == account_id)
+    owned = relations.union(memberships, creator_links).cte("owned_works")
     return works.join(owned, owned.c.work_id == Work.id)
 
 
@@ -161,6 +165,7 @@ async def read_activity_totals(
     session: AsyncSession, account_id: int | None,
 ) -> dict[str, int | str | None]:
     collections = select(func.count(Collection.id))
+    creators = select(func.count(Creator.id)).where(Creator.state == "active")
     last_sync = select(func.max(SyncJob.finished_at)).where(
         SyncJob.status.in_(("succeeded", "partial_succeeded")),
         SyncJob.mode.in_(("deep", "incremental")),
@@ -170,10 +175,12 @@ async def read_activity_totals(
     )
     if account_id is not None:
         collections = collections.where(Collection.account_id == account_id)
+        creators = creators.where(Creator.account_id == account_id)
         last_sync = last_sync.where(SyncJob.account_id == account_id)
         events = events.where(SystemEvent.account_id == account_id)
     statement = select(
         collections.scalar_subquery().label("total_collections"),
+        creators.scalar_subquery().label("total_creators"),
         last_sync.scalar_subquery().label("last_sync_at"),
         events.scalar_subquery().label("unacknowledged_events"),
     )
@@ -181,18 +188,21 @@ async def read_activity_totals(
 
 
 async def read_sources(session: AsyncSession, account_id: int | None) -> dict[str, int]:
-    counts = dict.fromkeys(("like", "bookmark", "collection", "manual_url", "local_import"), 0)
+    counts = dict.fromkeys(("like", "bookmark", "collection", "manual_url", "local_import", "creator"), 0)
     relations = select(
         WorkRelation.source_type, func.count(WorkRelation.work_id.distinct()),
     ).group_by(WorkRelation.source_type)
     memberships = select(func.count(CollectionItem.work_id.distinct()))
+    creator_links = select(func.count(CreatorWork.work_id.distinct()))
     if account_id is not None:
         relations = relations.where(
             WorkRelation.account_id.is_not(None), WorkRelation.account_id == account_id,
         )
         memberships = memberships.join(Collection).where(Collection.account_id == account_id)
+        creator_links = creator_links.join(Creator).where(Creator.account_id == account_id)
     counts.update((await session.execute(relations)).all())
     counts["collection"] = await session.scalar(memberships)
+    counts["creator"] = await session.scalar(creator_links)
     return counts
 
 
@@ -358,9 +368,15 @@ async def read_trend(
 
 
 async def read_recent_jobs(
-    session: AsyncSession, account_id: int | None,
-) -> Sequence[tuple[SyncJob, Account]]:
-    statement = select(SyncJob, Account).join(Account).order_by(SyncJob.id.desc())
+    session: AsyncSession, account_id: int | None, *, include_creator_scopes: bool = False,
+    scope: str | None = None,
+) -> Sequence[tuple[SyncJob, Account, str | None]]:
+    statement = (select(SyncJob, Account, Creator.nickname).select_from(SyncJob).join(Account)
+                 .outerjoin(Creator, creator_job_join()).order_by(SyncJob.id.desc()))
+    if not include_creator_scopes and scope not in CREATOR_SCOPES:
+        statement = statement.where(SyncJob.scope.not_in(CREATOR_SCOPES))
+    if scope is not None:
+        statement = statement.where(SyncJob.scope == scope)
     if account_id is not None:
         statement = statement.where(SyncJob.account_id == account_id)
     return (await session.execute(statement.limit(DASHBOARD_RECENT_JOBS_LIMIT))).tuples().all()

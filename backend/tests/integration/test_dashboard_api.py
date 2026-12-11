@@ -122,13 +122,13 @@ async def test_empty_dashboard_has_all_buckets_and_default_trend(vault, monkeypa
     assert payload["summary"] == {
         "total_works": 0, "archived_works": 0, "pending_or_failed_works": 0,
         "metadata_only_works": 0, "unavailable_works": 0, "unavailable_retained_works": 0,
-        "total_collections": 0, "last_sync_at": None, "unacknowledged_events": 0,
+        "total_collections": 0, "total_creators": 0, "last_sync_at": None, "unacknowledged_events": 0,
     }
     assert payload["distributions"] == {
         "by_archive_status": dict.fromkeys(ARCHIVE_STATUSES, 0),
         "by_work_type": dict.fromkeys(WORK_TYPES, 0),
         "by_availability": dict.fromkeys(AVAILABILITIES, 0),
-        "by_source": dict.fromkeys(("like", "bookmark", "collection", "manual_url", "local_import"), 0),
+        "by_source": dict.fromkeys(("like", "bookmark", "collection", "manual_url", "local_import", "creator"), 0),
         "by_codec": dict.fromkeys(("h264", "hevc", "other", "unknown"), 0),
     }
     assert payload["storage"]["by_work_type"] == dict.fromkeys(WORK_TYPES, 0)
@@ -220,7 +220,7 @@ async def test_account_scope_deduplicates_work_and_source_membership(vault):
         assert payload["storage"]["total_size_bytes"] == size
         assert payload["trend"]["points"][-1]["discovered"] == total
         assert payload["distributions"]["by_source"] == dict(zip(
-            ("like", "bookmark", "collection", "manual_url", "local_import"), (*sources, 0),
+            ("like", "bookmark", "collection", "manual_url", "local_import", "creator"), (*sources, 0, 0),
             strict=True,
         ))
 
@@ -265,7 +265,7 @@ async def test_unavailable_retention_storage_and_codec_buckets(vault):
     assert payload["summary"] == {
         "total_works": 8, "archived_works": 3, "pending_or_failed_works": 4,
         "metadata_only_works": 1, "unavailable_works": 4, "unavailable_retained_works": 2,
-        "total_collections": 0, "last_sync_at": None, "unacknowledged_events": 0,
+        "total_collections": 0, "total_creators": 0, "last_sync_at": None, "unacknowledged_events": 0,
     }
     assert payload["distributions"]["by_codec"] == {"h264": 1, "hevc": 1, "other": 1, "unknown": 1}
     assert payload["distributions"]["by_work_type"] == {
@@ -557,7 +557,7 @@ def stats_fields(dashboard):
         "pending_retry_downloads": dashboard["downloads"]["pending_retry"],
         **{key: dashboard["summary"][key] for key in (
             "total_works", "archived_works", "pending_or_failed_works", "unavailable_works",
-            "total_collections", "last_sync_at", "unacknowledged_events",
+            "total_collections", "total_creators", "last_sync_at", "unacknowledged_events",
         )},
         **{key: dashboard["distributions"][key] for key in ("by_work_type", "by_archive_status")},
         **{key: dashboard["storage"][key] for key in (

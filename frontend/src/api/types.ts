@@ -1,19 +1,19 @@
 export type AuthMode = 'local' | 'password'
 export type AccountStatus = 'active' | 'unconfigured' | 'session_expired' | 'verification_required' | 'paused_manual' | 'error'
-export type Source = 'like' | 'bookmark' | 'manual_url' | 'local_import'
+export type Source = 'like' | 'bookmark' | 'manual_url' | 'local_import' | 'creator'
 export type WorkType = 'video' | 'image_album' | 'live_album' | 'unknown'
 export type Availability = 'active' | 'missing_from_source' | 'deleted_upstream' | 'private_upstream' | 'story_25_filtered' | 'restricted_upstream' | 'unknown'
 export type ArchiveStatus = 'archived' | 'pending' | 'downloading' | 'partial' | 'metadata_only' | 'failed'
 export type RelationState = 'present' | 'removed_from_source'
 export type AssetRole = 'video_primary' | 'image_slide' | 'live_photo_video' | 'audio_bgm' | 'cover_origin' | 'cover_thumb' | 'author_avatar'
 export type AssetStatus = 'pending' | 'downloading' | 'ready' | 'failed' | 'unavailable'
-export type JobScope = 'all' | 'like' | 'bookmark' | 'collections' | 'single_collection' | 'manual_url' | 'retry_downloads'
+export type JobScope = 'all' | 'like' | 'bookmark' | 'collections' | 'single_collection' | 'creators' | 'single_creator' | 'manual_url' | 'retry_downloads'
 export type JobStatus = 'queued' | 'running' | 'paused_auth' | 'paused_verification' | 'succeeded' | 'partial_succeeded' | 'failed' | 'canceled'
 export type RetryState = 'none' | 'scheduled' | 'paused_account' | 'exhausted' | 'non_retryable'
 export type DownloadStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'url_expired' | 'canceled'
 export type EventLevel = 'info' | 'warning' | 'error'
 export type EventCategory = 'auth' | 'verification' | 'sync' | 'download' | 'availability' | 'system' | 'import'
-export type SyncScope = 'like' | 'bookmark' | 'collections'
+export type SyncScope = 'like' | 'bookmark' | 'collections' | 'creators'
 export type Sort = 'first_seen_desc' | 'published_desc' | 'published_asc' | 'disappeared_desc' | 'size_desc' | 'source_order'
 export type RawVariant = 'initial' | 'latest' | 'tombstone' | 'import_source'
 export type CookieFormat = 'auto' | 'header' | 'cookie_editor_json' | 'storage_state_json' | 'netscape_txt'
@@ -40,6 +40,7 @@ export interface Stats {
   by_work_type: Record<WorkType, number>
   by_archive_status: Record<string, number>
   total_collections: number
+  total_creators: number
   total_size_bytes: number
   data_free_bytes: number
   library_free_bytes: number
@@ -70,7 +71,7 @@ export interface DashboardResponse {
   generated_at: string
   account_id: number | null
   summary: Pick<Stats, 'total_works' | 'archived_works' | 'pending_or_failed_works' | 'unavailable_works' |
-    'total_collections' | 'last_sync_at' | 'unacknowledged_events'> & {
+    'total_collections' | 'total_creators' | 'last_sync_at' | 'unacknowledged_events'> & {
     metadata_only_works: number
     unavailable_retained_works: number
   }
@@ -129,6 +130,8 @@ export interface AccountView {
   is_archived: boolean
   works_count: number
   collections_count: number
+  creators_count: number
+  sync_creators_enabled: boolean
   can_delete: boolean
   id: number
   platform: string
@@ -190,6 +193,7 @@ export interface JobView {
   account_id: number
   scope: JobScope
   target_ref: string | null
+  target_creator_nickname: string | null
   mode: 'incremental' | 'deep' | 'single'
   trigger: 'scheduled' | 'manual' | 'startup_recovery'
   status: JobStatus
@@ -208,7 +212,8 @@ export interface JobView {
   created_at: string
 }
 export type JobInput = { account_id: number } & (
-  | { scope: Exclude<JobScope, 'single_collection' | 'manual_url' | 'retry_downloads'>; mode?: 'incremental' | 'deep' | null; collection_id?: null }
+  | { scope: Exclude<JobScope, 'single_collection' | 'single_creator' | 'manual_url' | 'retry_downloads'>; mode?: 'incremental' | 'deep' | null; collection_id?: null }
+  | { scope: 'single_creator'; mode?: CreatorSyncMode | null; creator_id: number }
   | { scope: 'single_collection'; mode?: 'incremental' | 'deep' | null; collection_id: number }
   | { scope: 'retry_downloads'; mode?: 'single' | null; collection_id?: null }
 )
@@ -341,6 +346,21 @@ export interface MembershipView extends RelatedWork {
   name: string
   collection_state: RelationState
 }
+export interface CreatorMembershipView extends RelatedWork {
+  account_id: number
+  account_label: string | null
+  account_nickname: string | null
+  account_archived_at: string | null
+  creator_id: number
+  sec_uid: string | null
+  nickname: string
+  creator_state: CreatorState
+  origin: 'remote_sync' | 'local_import' | 'hybrid'
+  is_local: boolean
+  has_remote_source: boolean
+  has_local_source: boolean
+  is_pinned: boolean
+}
 export interface AssetView {
   error_code: string | null
   attempt_count: number | null
@@ -399,6 +419,7 @@ export interface WorkDetail extends WorkSummary {
   music_author: string | null
   ip_label: string | null
   relations: WorkRelationView[]
+  creators: CreatorMembershipView[]
   collections: MembershipView[]
   media_assets: AssetView[]
   snapshots: SnapshotView[]
@@ -408,6 +429,7 @@ export interface WorkFilters {
   q?: string
   account_id?: number
   source?: Source | 'all'
+  creator_id?: number
   collection_id?: number
   include_removed_relations?: boolean
   availability?: Availability | 'all' | 'unavailable'
@@ -463,6 +485,8 @@ export interface StreamEvents {
   'download.progress': DownloadProgress
   'work.archived': { id: number; work_id: number; aweme_id: string; archive_status: ArchiveStatus }
   'account.status_changed': Pick<AccountView, 'id' | 'auth_status' | 'auth_status_reason' | 'archived_at'> & { account_id: number }
+  'creator.updated': { id: number; creator_id: number; account_id: number; state: CreatorState }
+  'creator.merged': { id: number; creator_id: number; account_id: number; merged_from_creator_id: number; merged_into_creator_id: number }
   'account.deleted': { id: number; account_id: number }
   'event.created': EventView
   'import.updated': ImportBatchView
@@ -502,9 +526,63 @@ export interface ImportDirectoryListing {
   subpath: string
   parent_subpath: string | null
   entries: ImportDirectoryEntry[]
+  direct_file_count: number
 }
 
-export interface ImportBatchView {
+export type ImportTargetMode = 'library' | 'creator'
+export type ImportCreatorStrategy = 'auto_dir' | 'single_creator'
+export type ImportCreatorAction = 'match_existing' | 'create_local' | 'unassigned'
+export type ImportCreatorSource = 'sidecar_sec_uid' | 'sidecar_nickname' | 'dir_sec_uid' | 'dir_name' | 'unassigned'
+
+export interface ImportCreatorOptions {
+  target_mode?: ImportTargetMode
+  target_account_id?: number | null
+  creator_strategy?: ImportCreatorStrategy | null
+  default_creator_id?: number | null
+  default_creator_name?: string | null
+  strip_upload_root?: boolean | null
+}
+export interface ImportUploadInput extends ImportCreatorOptions { note?: string | null }
+export interface ImportScanInput extends ImportUploadInput { subpath?: string; recursive?: boolean }
+export interface ImportCommitInput { attach_relation_on_duplicate?: boolean; attach_creator_on_duplicate?: boolean }
+export type ImportCreatorConfigPatch = Omit<ImportCreatorOptions, 'target_mode' | 'target_account_id'> & { clear_item_overrides?: boolean }
+export type ImportCreatorOverride = { creator_id: number } | { create_name: string } | { unassigned: true } | { reset: true }
+export type ImportCreatorRemap = ({ source_group_key: string } | { item_ids: number[] }) &
+  ({ target_creator_id: number } | Exclude<ImportCreatorOverride, { creator_id: number }>) & { auto_select?: boolean }
+
+export interface ImportCommittedCreator {
+  id: number
+  nickname: string
+  is_local: boolean
+  kind: CreatorKind
+  state: CreatorState
+  works_attached: number
+}
+export interface ImportCreatorGroup {
+  creator_group_key: string
+  creator_action: ImportCreatorAction
+  target_creator_id: number | null
+  target_creator_name: string | null
+  target_creator_nickname: string | null
+  target_creator_state: CreatorState | null
+  target_creator_is_local: boolean | null
+  items_total: number
+  items_new: number
+  items_merge: number
+  items_duplicate: number
+  items_conflict: number
+  items_error: number
+  items_selected: number
+  items_selected_importable: number
+  items_attachable_duplicate: number
+  detected_sec_uids: string[]
+}
+
+export interface ImportBatchView extends Required<ImportCreatorOptions> {
+  target_account_label: string | null
+  items_unassigned_creator: number
+  creator_groups_count: number
+  committed_creators: ImportCommittedCreator[]
   id: number
   mode: ImportMode
   status: ImportBatchStatus
@@ -564,9 +642,19 @@ export interface ImportItemDiffView {
   will_write_raw_initial: boolean
   will_write_raw_latest: boolean
   will_write_import_source: boolean
+  will_attach_creator: boolean
 }
 
 export interface ImportItemView {
+  detected_creator_source: ImportCreatorSource | null
+  detected_creator_sec_uid: string | null
+  detected_creator_name: string | null
+  creator_group_key: string | null
+  creator_action: ImportCreatorAction | null
+  target_creator_id: number | null
+  target_creator_name: string | null
+  target_creator_nickname: string | null
+  has_creator_override: boolean
   id: number
   batch_id: number
   group_key: string
@@ -625,6 +713,7 @@ export interface ImportBatchQuery extends PageParams {
 }
 
 export interface ImportItemQuery extends PageParams {
+  creator_group_key?: string
   match_status?: ImportMatchFilter
   commit_status?: ImportCommitStatus
   detected_format?: ImportFormat
@@ -634,6 +723,7 @@ export interface ImportItemQuery extends PageParams {
 }
 
 export interface ImportItemPatch {
+  creator_override?: ImportCreatorOverride
   selected?: boolean
   reset_overrides?: boolean
   overrides?: Partial<{
@@ -649,7 +739,136 @@ export interface ImportItemPatch {
   }>
 }
 
-export interface ImportBulkSelectInput extends Pick<ImportItemQuery, 'match_status' | 'detected_format' | 'q'> {
+export interface ImportBulkSelectInput extends Pick<ImportItemQuery, 'match_status' | 'detected_format' | 'q' | 'creator_group_key'> {
   action: 'select_all' | 'deselect_all' | 'select_new' | 'select_importable'
   item_ids?: number[]
+}
+
+export type CreatorKind = 'online' | 'local'
+export type CreatorState = 'active' | 'unsubscribed' | 'merged'
+export type CreatorUpstreamStatus = 'unknown' | 'normal' | 'private' | 'banned' | 'not_found'
+export type CreatorSyncMode = 'incremental' | 'deep'
+export type CreatorSort = 'works_desc' | 'created_desc' | 'name_asc' | 'last_sync_desc'
+export interface CreatorQuery extends PageParams {
+  account_id?: number
+  q?: string
+  kind?: CreatorKind | 'all' | 'remote'
+  sync_enabled?: boolean
+  include_unsubscribed?: boolean
+  sort?: CreatorSort
+}
+export interface CreatorView {
+  id: number
+  account_id: number
+  account_label: string
+  account_nickname: string | null
+  account_archived_at: string | null
+  platform: string
+  kind: CreatorKind
+  sec_uid: string | null
+  uid: string | null
+  unique_id: string | null
+  nickname: string
+  signature: string | null
+  origin: 'manual_url' | 'following' | 'local_import'
+  state: CreatorState
+  upstream_status: CreatorUpstreamStatus
+  sync_enabled: boolean
+  is_private: boolean
+  reported_aweme_count: number | null
+  follower_count: number | null
+  note: string | null
+  avatar_url: string | null
+  cover_thumb_urls: string[]
+  total_works: number
+  archived_works: number
+  remote_works: number
+  local_works: number
+  unavailable_works: number
+  profile_synced_at: string | null
+  last_incremental_at: string | null
+  last_deep_sync_at: string | null
+  backfill_completed: boolean
+  last_import_at: string | null
+  unsubscribed_at: string | null
+  merged_into_creator_id: number | null
+  merged_at: string | null
+  created_at: string
+  updated_at: string
+}
+export interface CreatorProfile {
+  sec_uid: string
+  uid: string | null
+  unique_id: string | null
+  nickname: string
+  signature: string | null
+  avatar_preview_url: string | null
+  aweme_count: number | null
+  follower_count: number | null
+  is_private: boolean
+  is_banned: boolean
+}
+export interface ResolveCreatorInput { account_id: number; input_text: string; bind_creator_id?: number }
+export interface ResolveCreatorView extends CreatorProfile {
+  existing_creator: CreatorView | null
+  local_match_creator: CreatorView | null
+  source_works_count: number | null
+  overlap_works_count: number | null
+}
+export interface FollowingItem extends CreatorProfile {
+  already_subscribed: boolean
+  creator_id: number | null
+  creator_state: CreatorState | null
+  local_match_creator_id: number | null
+}
+export interface FollowingView {
+  account_id: number
+  items: FollowingItem[]
+  next_cursor: string | null
+  has_more: boolean
+  total: number | null
+}
+type PendingCreatorSync = { job_id: number | null; sync_enqueue_error: string | null }
+export type CreatorCreateInput = {
+  account_id: number
+  sync_enabled?: boolean
+  sync_now?: boolean
+  note?: string | null
+} & ({ input_text: string } | { local_nickname: string })
+export type CreatorCreateResult = PendingCreatorSync & {
+  status: 'created' | 'reactivated' | 'already_exists'
+  creator: CreatorView
+}
+export type CreatorBatchInput = {
+  account_id: number
+  origin?: 'following'
+  sync_enabled?: boolean
+  sync_now?: boolean
+  items: Array<Pick<CreatorProfile, 'sec_uid' | 'nickname' | 'uid' | 'unique_id' | 'signature' | 'follower_count' | 'is_private'>
+    & { reported_aweme_count: number | null }>
+}
+export type CreatorBatchResult = PendingCreatorSync & {
+  created_count: number
+  reactivated_count: number
+  already_exists_count: number
+  items: CreatorView[]
+}
+export type CreatorPatch = Partial<Pick<CreatorView, 'nickname' | 'note' | 'sync_enabled'>> & { reactivate?: boolean }
+export interface CreatorBindInput {
+  input_text: string
+  merge_if_exists?: boolean
+  keep_local_nickname?: boolean
+  sync_enabled?: boolean
+  sync_now?: boolean
+}
+export interface CreatorMergeResult {
+  creator: CreatorView
+  merged_from_creator_id: number
+  moved_works: number
+  deduplicated_works: number
+  reactivated_target: boolean
+}
+export type CreatorBindResult = Omit<CreatorMergeResult, 'reactivated_target' | 'merged_from_creator_id'> & PendingCreatorSync & {
+  action: 'bound' | 'merged'
+  merged_from_creator_id: number | null
 }

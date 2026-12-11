@@ -4,7 +4,7 @@ import { formatNumber } from '../../utils/format'
 import { sourceLabels, workLabels } from '../../utils/labels'
 
 const sourceNames: Record<SourceBucket, string> = { ...sourceLabels, collection: '收藏夹' }
-const sourceTypes: SourceBucket[] = ['like', 'bookmark', 'collection', 'manual_url', 'local_import']
+const sourceTypes: SourceBucket[] = ['like', 'bookmark', 'collection', 'creator', 'manual_url', 'local_import']
 const workTypes = Object.keys(workLabels) as WorkType[]
 
 export function DistributionCard({ sources, workTypes: counts, accountId, scoped }: {

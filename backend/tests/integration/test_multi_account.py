@@ -3,14 +3,14 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select, text
-from test_m3_api import API, client_for
+from test_m3_api import API, ORIGIN, client_for
 from test_m3_sync import album, finish, page, trigger
 from test_m3_sync import media_files as media_files
 from test_m3_sync import vault as vault
 
 from app.collectors.base import SessionHealth
 from app.config import Settings
-from app.db.models import Account, Work, WorkRelation, utc_now
+from app.db.models import Account, ImportBatch, Work, WorkRelation, utc_now
 from app.main import create_app
 
 
@@ -67,7 +67,10 @@ async def test_archive_clears_credentials_and_blocks_mutations(vault):
 
 @pytest.mark.parametrize(
     "reference",
-    ["work_relations", "collections", "sync_cursors", "sync_jobs", "download_tasks", "notification_channels"],
+    [
+        "work_relations", "collections", "sync_cursors", "sync_jobs", "download_tasks",
+        "notification_channels", "creators", "import_batches",
+    ],
 )
 async def test_account_delete_checks_each_reference_independently(tmp_path, reference):
     app = create_app(Settings(
@@ -95,13 +98,27 @@ async def test_account_delete_checks_each_reference_independently(tmp_path, refe
                     "config": {"url": "https://alerts.example.com/"},
                 })
                 assert created.status_code == 201, created.text
+            case "creators":
+                response = await client.post(f"{API}/creators", headers=ORIGIN, json={
+                    "account_id": account, "local_nickname": "Fixture",
+                })
+                assert response.status_code == 201, response.text
+            case "import_batches":
+                async with app.state.db_manager.write_transaction() as session:
+                    session.add(ImportBatch(
+                        mode="upload", status="queued", target_mode="creator",
+                        target_account_id=account, creator_strategy="auto_dir",
+                    ))
+                denied = await client.post(f"{API}/accounts/{account}/archive")
+                assert denied.json()["error"]["code"] == "IMPORT_BATCH_ACTIVE"
         refused = await client.delete(f"{API}/accounts/{account}")
         assert refused.status_code == 409, refused.text
         error = refused.json()["error"]
         assert error["code"] == "ACCOUNT_HAS_DATA"
         assert error["details"]["references"] == {
             name: int(name == reference) for name in (
-                "work_relations", "collections", "sync_cursors", "sync_jobs", "download_tasks", "notification_channels",
+                "work_relations", "collections", "sync_cursors", "sync_jobs", "download_tasks",
+                "notification_channels", "creators", "import_batches",
             )
         }
 

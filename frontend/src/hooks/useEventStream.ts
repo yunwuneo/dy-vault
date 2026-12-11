@@ -46,7 +46,7 @@ function dispatch(event: StreamEvent) {
       invalidateSoon('jobs')
       invalidateSoon(`job:${event.data.id}`)
       if (event.data.status !== 'queued' && event.data.status !== 'running') {
-        for (const topic of ['stats', 'accounts', 'collections', 'library', 'downloads']) invalidateSoon(topic)
+        for (const topic of ['stats', 'accounts', 'collections', 'creators', 'library', 'downloads']) invalidateSoon(topic)
       }
       break
     case 'import.updated':
@@ -73,9 +73,15 @@ function dispatch(event: StreamEvent) {
       invalidate('accounts')
       invalidateSoon('downloads')
       break
+    case 'creator.updated':
+      emit(event.name, event.data)
+      break
+    case 'creator.merged':
+      emit(event.name, event.data)
+      break
     case 'account.deleted':
       emit(event.name, event.data)
-      invalidate('accounts', 'stats', 'collections', 'library', 'jobs', 'downloads', 'events', 'notifications')
+      invalidate('accounts', 'stats', 'collections', 'creators', 'library', 'jobs', 'downloads', 'events', 'notifications')
       break
     case 'event.created':
       emit(event.name, event.data)

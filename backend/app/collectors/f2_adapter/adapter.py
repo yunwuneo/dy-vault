@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
+import json
 import re
 import threading
 from collections import OrderedDict
@@ -16,13 +19,24 @@ from app.collectors.base import (
     MEDIA_REFERER,
     AccountCredentials,
     CollectedCollection,
+    CollectedCreatorProfile,
     CollectedWork,
     PageResult,
     SessionHealth,
 )
 from app.collectors.classifier import classify_response
-from app.collectors.errors import CollectorError, RateLimitedError, VerificationRequiredError
-from app.collectors.normalizer import normalize_aweme_item, normalize_collection_item
+from app.collectors.errors import (
+    CollectorError,
+    CreatorUnavailableError,
+    RateLimitedError,
+    VerificationRequiredError,
+)
+from app.collectors.identifiers import validate_sec_uid
+from app.collectors.normalizer import (
+    normalize_aweme_item,
+    normalize_collection_item,
+    normalize_creator_profile,
+)
 from app.collectors.pacer import CompositeRequestPacer, RequestPacer
 from app.security import url_guard
 from app.security.redaction import install_log_redaction
@@ -89,13 +103,7 @@ def _cursor_number(value: Any) -> int | None:
     return None
 
 
-def _page[T](
-    payload: dict[str, Any],
-    items_field: str,
-    cursor_field: str,
-    current: int,
-    normalize: Callable[[dict[str, Any]], T],
-) -> PageResult[T]:
+def _page_items(payload: dict[str, Any], items_field: str) -> tuple[bool, list[dict[str, Any]]]:
     more = payload.get("has_more")
     if type(more) not in (bool, int, str) or more not in (False, True, "0", "1"):
         raise CollectorError("Douyin returned an invalid has_more flag", code="INVALID_PAGE")
@@ -105,6 +113,17 @@ def _page[T](
         items = []
     if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
         raise CollectorError("Douyin returned an invalid page item list", code="INVALID_PAGE")
+    return has_more, items
+
+
+def _page[T](
+    payload: dict[str, Any],
+    items_field: str,
+    cursor_field: str,
+    current: int,
+    normalize: Callable[[dict[str, Any]], T],
+) -> PageResult[T]:
+    has_more, items = _page_items(payload, items_field)
     cursor = _cursor_number(payload.get(cursor_field))
     if has_more:
         if cursor is None:
@@ -150,6 +169,51 @@ def _identity_text(value: Any) -> str | None:
     if type(value) is int and value > 0:
         return str(value)
     return value if isinstance(value, str) and value.strip() else None
+
+
+def _sec_uid(value: str, *, code: str = "INVALID_SEC_UID") -> str:
+    try:
+        return validate_sec_uid(value)
+    except ValueError:
+        raise CollectorError("A valid Douyin profile identifier is required", code=code) from None
+
+
+def _following_cursor(cursor: str | None, source_type: int) -> dict[str, int]:
+    if cursor is None:
+        return {"offset": 0, "min_time": 0, "max_time": 0}
+    try:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", cursor):
+            raise ValueError
+        data = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        if (not isinstance(data, dict) or set(data) != {"v", "st", "o", "min", "max"}
+                or any(type(value) is not int or _cursor_number(value) is None for value in data.values())
+                or data["v"] != 1 or data["st"] != source_type):
+            raise ValueError
+        return {"offset": data["o"], "min_time": data["min"], "max_time": data["max"]}
+    except (ValueError, binascii.Error):
+        raise CollectorError("Invalid following cursor", code="INVALID_CURSOR") from None
+
+
+def _next_following_cursor(
+    payload: dict[str, Any], current: dict[str, int], source_type: int,
+) -> str:
+    response_field, request_field = {
+        4: ("offset", "offset"), 1: ("min_time", "max_time"), 3: ("max_time", "min_time"),
+    }[source_type]
+    value, previous = _cursor_number(payload.get(response_field)), current[request_field]
+    if value is None or not (0 < value < previous if source_type == 1 and previous else value > previous):
+        raise CollectorError("Douyin did not advance the following cursor", code="CURSOR_LOOP_DETECTED")
+    outgoing = {"v": 1, "st": source_type, "o": 0, "min": 0, "max": 0}
+    outgoing[{"offset": "o", "min_time": "min", "max_time": "max"}[request_field]] = value
+    wire = json.dumps(outgoing, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(wire).decode().rstrip("=")
+
+
+def _normalize_profile(user: dict[str, Any]) -> CollectedCreatorProfile:
+    try:
+        return normalize_creator_profile(user)
+    except ValueError:
+        raise CollectorError("Douyin returned an invalid profile identifier", code="INVALID_PROFILE") from None
 
 
 async def _read_response_text(response: httpx.Response) -> str:
@@ -401,6 +465,75 @@ class F2DouyinAdapter:
             cursor,
             count,
             collects_id=collection_remote_id,
+        )
+
+    async def fetch_user_profile(
+        self, credentials: AccountCredentials, sec_uid: str,
+    ) -> CollectedCreatorProfile:
+        sec_uid = _sec_uid(sec_uid)
+        try:
+            payload, _ = await self._request(
+                credentials, "USER_DETAIL", "UserProfile", sec_user_id=sec_uid
+            )
+        except CollectorError as error:
+            if error.code == "UPSTREAM_STATUS_ERROR" and error.upstream_status_code == 5:
+                raise CreatorUnavailableError("not_found", code="CREATOR_UNSUPPORTED") from None
+            raise
+        user = payload.get("user")
+        if not isinstance(user, dict) or not (user.get("sec_uid") or user.get("uid")):
+            if _cursor_number(payload.get("status_code")) == 0:
+                raise CreatorUnavailableError("not_found")
+            raise CollectorError("Douyin did not confirm the creator identity", code="INVALID_PROFILE")
+        if user.get("sec_uid") and user["sec_uid"] != sec_uid:
+            raise CollectorError("Douyin returned a different creator", code="UNEXPECTED_SEC_UID")
+        return _normalize_profile({**user, "sec_uid": sec_uid})
+
+    async def fetch_user_posts_page(
+        self, credentials: AccountCredentials, sec_uid: str,
+        cursor: str | None = None, count: int = 18,
+    ) -> PageResult[CollectedWork]:
+        sec_uid = _sec_uid(sec_uid)
+        params = _cursor_params(cursor, count, "max_cursor")
+        if count > 35:
+            raise CollectorError("Page size cannot exceed 35", code="INVALID_COUNT")
+        payload, ua = await self._request(
+            credentials, "USER_POST", "UserPost", sec_user_id=sec_uid, **params,
+        )
+        if params["max_cursor"] > 0 and "has_more" not in payload and "aweme_list" not in payload:
+            raise CollectorError("Douyin returned an incomplete creator page", code="INCOMPLETE_POST_PAGE")
+        return _page(payload, "aweme_list", "max_cursor", params["max_cursor"],
+                     lambda item: _normalize_work(item, ua))
+
+    async def fetch_user_following_page(
+        self, credentials: AccountCredentials, cursor: str | None = None,
+        count: int = 20, *, source_type: int = 4,
+    ) -> PageResult[CollectedCreatorProfile]:
+        if type(source_type) is not int or source_type not in {1, 3, 4}:
+            raise CollectorError("Unsupported following sort", code="INVALID_SOURCE_TYPE")
+        if type(count) is not int or not 1 <= count <= 50:
+            raise CollectorError("Page size must be between 1 and 50", code="INVALID_COUNT")
+        sec_uid = _sec_uid(credentials.sec_uid or "", code="MISSING_SEC_UID")
+        uid = credentials.uid or ""
+        if uid and not _CURSOR.fullmatch(uid):
+            raise CollectorError("Invalid Douyin account UID", code="MISSING_SEC_UID")
+        current = _following_cursor(cursor, source_type)
+        try:
+            payload, _ = await self._request(
+                credentials, "USER_FOLLOWING", "UserFollowing", user_id=uid, sec_user_id=sec_uid,
+                count=count, source_type=source_type, **current,
+            )
+        except CollectorError as error:
+            if error.upstream_status_code == 2096:
+                raise CollectorError(
+                    "The following list is private", code="FOLLOWING_LIST_PRIVATE",
+                    upstream_status_code=2096,
+                ) from None
+            raise
+        has_more, users = _page_items(payload, "followings")
+        next_cursor = _next_following_cursor(payload, current, source_type) if has_more else None
+        return PageResult(
+            [_normalize_profile(user) for user in users], next_cursor, has_more,
+            {"total": _cursor_number(payload.get("total"))},
         )
 
     async def fetch_work_detail(

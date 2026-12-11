@@ -5,6 +5,7 @@ import { formatNumber } from '../../utils/format'
 import { assetLabels, errorText, importFormatLabels, importIdSourceLabels, importMatchLabels, statusTone, workLabels } from '../../utils/labels'
 import { Disclosure } from '../Disclosure'
 import { Bytes, ErrorNotice, Pill, Time } from '../ui'
+import { CreatorMapPopover } from './ImportCreatorGroups'
 import { ImportMessages, ImportWorkIcon } from './ImportBatchPanels'
 
 export interface CandidateDraft {
@@ -26,7 +27,8 @@ const fieldLabels: Record<string, string> = {
   primary_bitrate: '视频码率', primary_fps: '视频帧率',
 }
 
-export const selectableCandidate = ({ match_status }: ImportItemView) => match_status !== 'conflict' && match_status !== 'error'
+export const selectableCandidate = ({ match_status, creator_action }: ImportItemView) =>
+  creator_action !== 'unassigned' && match_status !== 'conflict' && match_status !== 'error'
 
 function localDate(value: string | null) {
   if (!value) return ''
@@ -162,19 +164,21 @@ function CandidateFiles({ item }: { item: ImportItemView }) {
   </div>
 }
 
-export function ImportCandidate({ item, draft, onDraft, onPatch, disabled, patchError }: {
+export function ImportCandidate({ item, draft, onDraft, onPatch, disabled, patchError, creatorAccountId }: {
   item: ImportItemView; draft?: CandidateDraft; onDraft: (draft?: CandidateDraft) => void;
-  onPatch: (patch: ImportItemPatch) => void; disabled: boolean; patchError: unknown
+  onPatch: (patch: ImportItemPatch) => void; disabled: boolean; patchError: unknown; creatorAccountId?: number
 }) {
   const [expanded, setExpanded] = useState(false)
   const canSelect = selectableCandidate(item)
+  const unassigned = item.creator_action === 'unassigned'
   const detailsId = useId()
   const rawTitle = item.display_title || item.group_key
   const title = rawTitle === item.effective_aweme_id || /^\d{19}$/.test(rawTitle) ? '无标题作品' : rawTitle
   const toggleSelected = (selected: boolean) => onPatch({ selected })
   return <li className="import-candidate">
-    <div className="import-candidate-row">
-      <input type="checkbox" checked={item.selected} disabled={!canSelect || disabled} onChange={(event) => toggleSelected(event.target.checked)}
+    <div className="import-candidate-row" title={unassigned ? '先指定博主' : undefined}>
+      <input type="checkbox" checked={item.selected} disabled={!canSelect || disabled} title={unassigned ? '先指定博主' : undefined}
+        onChange={(event) => toggleSelected(event.target.checked)}
         aria-label={`选择 ${title}`} />
       <button type="button" className="import-candidate-toggle" aria-expanded={expanded} aria-controls={detailsId}
         onClick={() => setExpanded(!expanded)}>
@@ -186,14 +190,23 @@ export function ImportCandidate({ item, draft, onDraft, onPatch, disabled, patch
             {' · '}{importFormatLabels[item.detected_format]} · {formatNumber(item.files.length)} 个文件 · <Bytes value={item.total_source_bytes} />
             {(item.is_local_id || !item.effective_aweme_id) && ' · 本地编号'}
             {item.metadata_only && ' · 仅元数据'}{item.overrides && ' · 已修正'}
+            {item.creator_action && !unassigned && ` · → ${item.target_creator_nickname ?? item.target_creator_name}`}
+            {item.diff.will_attach_creator && ' · 可补挂归属'}
           </small>
         </span>
-        <Pill tone={item.match_status === 'merge_missing' ? 'progress' : statusTone(item.match_status)}>{importMatchLabels[item.match_status]}</Pill>
+        {unassigned ? <Pill tone="warn">待指定博主</Pill>
+          : <Pill tone={item.match_status === 'merge_missing' ? 'progress' : statusTone(item.match_status)}>{importMatchLabels[item.match_status]}</Pill>}
         {draft && <small className="text-warn nowrap">未保存</small>}
         <ChevronDown size={16} className="import-candidate-chevron" aria-hidden="true" />
       </button>
     </div>
     {expanded && <div id={detailsId} className="import-candidate-details">
+      {creatorAccountId && <div className="row wrap"><span>归属博主 · {item.target_creator_nickname ?? item.target_creator_name ?? '未分类'}
+        {item.has_creator_override && ' · 已手动指定'}</span>
+        <CreatorMapPopover title="调整博主归属" accountId={creatorAccountId} suggestedName={item.target_creator_name}
+          disabled={disabled} canUnassign onSave={(creator_override) => onPatch({ creator_override })} />
+        <ErrorNotice error={patchError} />
+      </div>}
       <CandidateEditor {...{ item, draft, onDraft, onPatch, disabled, patchError }} />
       <CandidateFiles item={item} />
     </div>}

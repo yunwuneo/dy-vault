@@ -38,6 +38,7 @@ _META_FIELDS = frozenset(
 _AUTHOR_FIELDS = {"sec_uid", "uid", "unique_id", "nickname", "signature"}
 _ACCOUNT_FIELDS = {"platform", "sec_uid", "label"}
 _COLLECTION_FIELDS = {"remote_id", "name", "collection_state"}
+_CREATOR_FIELDS = {"sec_uid", "nickname", "creator_state", "has_remote_source", "has_local_source"}
 _RELATION_FIELDS = {
     "account",
     "state",
@@ -231,6 +232,8 @@ def _validate_meta(work_dir: Path, payload: Mapping[str, Any]) -> LibraryLayout:
             _require_fields(relation["account"], _ACCOUNT_FIELDS)
         if "collection" in relation:
             _require_fields(relation["collection"], _COLLECTION_FIELDS)
+        elif "creator" in relation:
+            _require_fields(relation["creator"], _CREATOR_FIELDS)
         elif "source_type" not in relation:
             raise ValueError("Missing relation source in meta.json")
     for asset in payload["assets"]:

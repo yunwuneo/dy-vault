@@ -5,10 +5,11 @@ import type { AuthorAggregate, WorkFilters as Filters } from '../../api/types'
 import { useDebounce } from '../../hooks/useDebounce'
 import { useResource } from '../../hooks/useResource'
 import { archiveLabels, availabilityLabels, codecLabels, sortLabels, sourceLabels, workLabels } from '../../utils/labels'
+import { CreatorPicker } from '../creators/CreatorPicker'
 import { Dialog, ErrorNotice } from '../ui'
 
 export type FilterChange = (changes: Record<string, string | undefined>) => void
-const sourceOptions = { all: '全部', like: '点赞', bookmark: '收藏', manual_url: '手动', local_import: '导入' }
+const sourceOptions = { all: '全部', like: '点赞', bookmark: '收藏', creator: '博主', manual_url: '手动', local_import: '导入' }
 const availabilityOptions = { unavailable: '全部失效', ...Object.fromEntries(Object.entries(availabilityLabels).filter(([key]) => key !== 'active')) }
 export const unavailable = (value: Filters['availability']) => Boolean(value && value !== 'all' && value !== 'active')
 
@@ -34,6 +35,7 @@ function AuthorPicker({ value, change, accountId }: { value?: string; accountId?
   const [selected, setSelected] = useState<AuthorAggregate>()
   const debounced = useDebounce(search, 220)
   const authors = useResource(open ? JSON.stringify([debounced, accountId]) : null, (signal) => api.authors({ q: debounced, account_id: accountId }, signal))
+  const options = authors.data?.items.filter((item) => item.sec_uid)
   const lookup = useResource(value && selected?.sec_uid !== value ? JSON.stringify([value, accountId]) : null,
     (signal) => api.authors({ q: value, account_id: accountId }, signal))
   const author = (selected?.sec_uid === value ? selected : undefined) ?? lookup.data?.items.find((item) => item.sec_uid === value)
@@ -55,9 +57,8 @@ function AuthorPicker({ value, change, accountId }: { value?: string; accountId?
         <button type="button" className="button flat" onClick={() => { change(); close() }}>全部作者</button>
         {authors.loading && <p className="muted">正在搜索…</p>}
         <ErrorNotice error={authors.error} retry={authors.reload} />
-        {authors.data?.items.length === 0 && <p className="muted">没有匹配的作者。</p>}
-        {authors.data?.items.map((item) => <button type="button" className="author-option button flat" key={item.sec_uid ?? item.uid}
-          disabled={!item.sec_uid} title={item.sec_uid ? undefined : '该作者暂无可用于筛选的 sec_uid'}
+        {options?.length === 0 && <p className="muted">没有匹配的作者。</p>}
+        {options?.map((item) => <button type="button" className="author-option button flat" key={item.sec_uid ?? item.uid}
           onClick={() => { setSelected(item); change(item.sec_uid ?? undefined); close() }}>
           <span className="truncate">{item.nickname || '未知作者'}{item.unique_id && <small className="muted"> @{item.unique_id}</small>}</span>
           <small>{item.archived_works} 已归档</small>{item.sec_uid === value && <Check size={14} />}
@@ -67,18 +68,22 @@ function AuthorPicker({ value, change, accountId }: { value?: string; accountId?
   </div>
 }
 
-export function WorkFilterBar({ filters, change, clear, dateFrom, dateTo, needsOrderAccount, accountSelect }: {
-  filters: Filters; change: FilterChange; clear: () => void; dateFrom?: string; dateTo?: string; needsOrderAccount: boolean; accountSelect?: ReactNode
+export function WorkFilterBar({ filters, change, clear, dateFrom, dateTo, needsOrderAccount, accountSelect, creatorDetail }:  {
+  filters: Filters; change: FilterChange; clear: () => void; dateFrom?: string; dateTo?: string; needsOrderAccount: boolean; accountSelect?: ReactNode; creatorDetail?: boolean
 }) {
   const [more, setMore] = useState(false)
   const lost = unavailable(filters.availability)
-  const sourceOrderAllowed = !needsOrderAccount && filters.source !== 'local_import' && Boolean(filters.collection_id) !== Boolean(filters.source && filters.source !== 'all')
+  const sourceOrderAllowed = !needsOrderAccount && filters.source !== 'local_import' && Number(Boolean(filters.collection_id || filters.creator_id))
+    + Number(Boolean(filters.source && !['all', 'creator'].includes(filters.source))) === 1
+  const chosenCreator = useResource(filters.creator_id && !creatorDetail ? String(filters.creator_id) : null,
+    (signal) => api.creator(filters.creator_id!, signal), 'creators')
   const source = filters.source ?? 'all'
   const secondary = [
     ['q', filters.q && `搜索 · ${filters.q}`],
     ['work_type', filters.work_type && filters.work_type !== 'all' && workLabels[filters.work_type]],
     ['codec', filters.codec && filters.codec !== 'all' && codecLabels[filters.codec]],
     ['archive_status', filters.archive_status && filters.archive_status !== 'all' && archiveLabels[filters.archive_status]],
+    ['creator_id', !creatorDetail && filters.creator_id && `博主 · ${chosenCreator.data?.nickname ?? '已选'}`],
     ['author_sec_uid', filters.author_sec_uid && '已选作者'],
     ['published_from', dateFrom && `发布起日 ${dateFrom}`],
     ['published_to', dateTo && `发布止日 ${dateTo}`],
@@ -89,11 +94,12 @@ export function WorkFilterBar({ filters, change, clear, dateFrom, dateTo, needsO
   return <div className="filter-area">
     <div className="work-filter">
       {accountSelect}
-      <div className="segmented source-tabs" role="group" aria-label="作品来源">
-        {(Object.entries(sourceOptions) as [keyof typeof sourceOptions, string][]).map(([key, label]) => <button type="button" key={key} className={source === key && (!lost || key !== 'all') ? 'selected' : ''}
-          aria-label={key === 'all' ? '全部来源' : sourceLabels[key]} aria-pressed={source === key && (!lost || key !== 'all')}
+      <div className="segmented source-tabs" role="group" aria-label={creatorDetail ? '作品可用性' : '作品来源'}>
+        {(creatorDetail ? [['all', '全部']] as const : Object.entries(sourceOptions) as [keyof typeof sourceOptions, string][]).map(([key, label]) => <button type="button" key={key} className={source === key && (!lost || key !== 'all') ? 'selected' : ''}
+          aria-label={key === 'all' ? creatorDetail ? '全部作品' : '全部来源' : sourceLabels[key]} aria-pressed={source === key && (!lost || key !== 'all')}
           onClick={() => {
-            const validOrder = key !== 'local_import' && Boolean(filters.collection_id) !== (key !== 'all')
+            const validOrder = key !== 'local_import' && !needsOrderAccount && Number(Boolean(filters.collection_id || filters.creator_id))
+              + Number(!['all', 'creator'].includes(key)) === 1
             change({ source: key === 'all' ? undefined : key,
               ...(key === 'all' ? { availability: undefined } : {}),
               ...(!validOrder && filters.sort === 'source_order' ? { sort: key === 'local_import' || !filters.collection_id ? undefined : 'first_seen_desc' } : {}) })
@@ -105,7 +111,7 @@ export function WorkFilterBar({ filters, change, clear, dateFrom, dateTo, needsO
       <div className="row work-filter-right">
         <FilterSelect name="归档状态" value={filters.archive_status} empty="状态" options={archiveLabels} change={(value) => change({ archive_status: value })} />
         <FilterSelect name="作品排序" value={filters.sort} options={sortLabels} disable={sourceOrderAllowed ? undefined : 'source_order'}
-          disabledReason={source === 'local_import' ? '本地导入无源列表顺序' : needsOrderAccount ? '源列表顺序（请先选择单个账号）' : undefined} change={(value) => change({ sort: value })} />
+          disabledReason={source === 'local_import' ? '本地导入无源列表顺序' : source === 'creator' && !filters.creator_id ? '博主来源无统一列表顺序' : needsOrderAccount ? '源列表顺序（请先选择单个账号）' : undefined} change={(value) => change({ sort: value })} />
         <button type="button" className={`button small glass-pill ${secondaryCount ? 'selected' : ''}`} aria-haspopup="dialog"
           aria-expanded={more} onClick={() => setMore(true)}><SlidersHorizontal size={15} />筛选{secondaryCount ? ` ${secondaryCount}` : ''}</button>
       </div>
@@ -128,8 +134,11 @@ export function WorkFilterBar({ filters, change, clear, dateFrom, dateTo, needsO
           <label className="field">视频编码<FilterSelect name="视频编码" value={filters.codec} empty="全部编码"
             options={codecLabels} change={(value) => change({ codec: value })} /></label>
         </div>
-        <AuthorPicker key={filters.account_id ?? 'all'} accountId={filters.account_id}
-          value={filters.author_sec_uid} change={(value) => change({ author_sec_uid: value })} />
+        {!creatorDetail && <AuthorPicker key={filters.account_id ?? 'all'} accountId={filters.account_id}
+          value={filters.author_sec_uid} change={(value) => change({ author_sec_uid: value, creator_id: undefined })} />}
+        {!creatorDetail && !filters.collection_id && <div className="stack tight"><strong>博主</strong>
+          <CreatorPicker key={filters.account_id ?? 'all'} accountId={filters.account_id} value={filters.creator_id}
+            onChange={(value) => change({ creator_id: value ? String(value) : undefined, author_sec_uid: undefined })} /></div>}
         <div className="field-grid">
           <label className="field">发布起日<input type="date" value={dateFrom ?? ''} max={dateTo}
             onChange={(event) => change({ published_from: event.target.value || undefined })} /></label>

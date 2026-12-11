@@ -9,11 +9,13 @@ import { useTaskProgress } from '../../stores/downloadProgressStore'
 import { invalidate, onStream } from '../../stores/updates'
 import { formatDuration, formatRate } from '../../utils/format'
 import { accountLabels, activeJob, assetLabels, eventCategoryLabels, errorText, formatJobStage, formatJobSummary, jobLabels, levelLabels,
-  modeLabels, scopeLabels, statusTone, triggerLabels } from '../../utils/labels'
+  modeLabels, scopeLabels, statusTone, syncCursorLabel, triggerLabels } from '../../utils/labels'
 import { enumParam, positiveId } from '../../utils/safety'
 import { accountLabel, accountSettingsLink, pickActiveAccount, withAccountParam } from '../../utils/accounts'
 import { AccountBadge } from '../AccountBadge'
 import { AccountSelect } from '../AccountSelect'
+import { CreatorPicker } from '../creators/CreatorPicker'
+import { creatorAccountIssue, creatorHref, creatorUnavailable } from '../creators/creatorStatus'
 import { Disclosure } from '../Disclosure'
 import { DownloadRetryMeta } from '../DownloadRetryMeta'
 import { refreshAfterJob, useVault } from '../Layout/VaultProvider'
@@ -35,7 +37,10 @@ function AccountAttribution({ item }: { item: Attributed }) {
   return <Link className="account-attribution" to={{ pathname, search: params.toString(), hash }}>{accountLabel(identity)}{identity.archived_at && '（已归档）'}</Link>
 }
 
-const syncScopes = ['all', 'like', 'bookmark', 'collections', 'single_collection'] as const
+const syncScopeGroups = [
+  ['常规', ['all', 'like', 'bookmark']], ['收藏夹', ['collections', 'single_collection']], ['博主', ['creators', 'single_creator']],
+] as const
+type TriggerScope = typeof syncScopeGroups[number][1][number]
 
 function Filter({ label, value, options, onChange }: {
   label: string; value?: string; options: Record<string, string>; onChange: (value?: string) => void
@@ -46,22 +51,30 @@ function Filter({ label, value, options, onChange }: {
   </select>
 }
 
-export function TriggerSync() {
+export function TriggerSync({ params }: { params: URLSearchParams }) {
   const { nonArchivedAccounts, activeAccounts, selectedAccount, selectedAccountId, showAccountContext,
     collections, listJobForAccount, updateJob, notify } = useVault()
+  const initialCreatorId = params.get('trigger_scope') === 'single_creator' ? positiveId(params.get('creator_id')) : undefined
+  const [creatorId, setCreatorId] = useState(initialCreatorId)
+  const creator = useResource(creatorId ? String(creatorId) : null, (signal) => api.creator(creatorId!, signal), 'creators')
   const [targetAccountId, setTargetAccountId] = useState<number>()
   const account = selectedAccountId === undefined
-    ? nonArchivedAccounts.find(({ id }) => id === targetAccountId) ?? pickActiveAccount(activeAccounts) ?? nonArchivedAccounts[0]
+    ? nonArchivedAccounts.find(({ id }) => id === (targetAccountId ?? creator.data?.account_id)) ?? pickActiveAccount(activeAccounts) ?? nonArchivedAccounts[0]
     : selectedAccount
   const listJob = account && listJobForAccount(account.id)
   const idleAccounts = activeAccounts.filter(({ id }) => !listJobForAccount(id))
   const action = useAction()
-  const [scope, setScope] = useState<typeof syncScopes[number]>('all')
+  const [scope, setScope] = useState<TriggerScope>(params.get('trigger_scope') === 'single_creator' ? 'single_creator' : 'all')
+  const [confirmDeep, setConfirmDeep] = useState(false)
+  const creatorScope = scope === 'creators' || scope === 'single_creator'
   const [target, setTarget] = useState('')
   const [mode, setMode] = useState<'incremental' | 'deep'>('incremental')
   const targetId = positiveId(target)
   const available = collections.data?.some((item) => item.id === targetId && item.account_id === account?.id && item.state === 'present')
-  const disabled = account?.is_archived || account?.auth_status !== 'active' || Boolean(listJob) || action.pending || (scope === 'single_collection' && !available)
+  const creatorAvailable = creator.data?.account_id === account?.id && creator.data?.kind === 'online'
+    && creator.data.state === 'active' && !creatorUnavailable(creator.data)
+  const disabled = Boolean(creatorAccountIssue(account)) || Boolean(listJob) || action.pending
+    || (scope === 'single_collection' && !available) || (scope === 'single_creator' && !creatorAvailable)
   return <section className="panel stack" aria-labelledby="trigger-title">
     <div className="panel-heading"><h2 id="trigger-title">手动触发同步</h2>
       {selectedAccountId === undefined && nonArchivedAccounts.length >= 2 &&
@@ -89,10 +102,13 @@ export function TriggerSync() {
     <form className="stack" onSubmit={(event) => {
       event.preventDefault()
       if (!account || disabled) return
+      if (creatorScope && mode === 'deep' && !confirmDeep) { setConfirmDeep(true); return }
+      setConfirmDeep(false)
       void action.run(async () => {
         const request: JobInput = scope === 'single_collection'
           ? { account_id: account.id, scope, mode, collection_id: targetId! }
-          : { account_id: account.id, scope, mode, collection_id: null }
+          : scope === 'single_creator' ? { account_id: account.id, scope, mode, creator_id: creatorId! }
+            : { account_id: account.id, scope, mode }
         try {
           const job = await api.trigger(request)
           updateJob(job)
@@ -105,36 +121,46 @@ export function TriggerSync() {
     }}>
       {showAccountContext && (selectedAccount || nonArchivedAccounts.length > 0) && <label className="field">目标账号
         <AccountSelect accounts={selectedAccount ? [selectedAccount] : nonArchivedAccounts} value={account?.id}
-          onChange={(id) => { setTargetAccountId(id); setTarget('') }} label="目标账号" disabled={Boolean(selectedAccount) || action.pending} />
+          onChange={(id) => { setTargetAccountId(id); setTarget(''); setCreatorId(undefined); setConfirmDeep(false) }} label="目标账号" disabled={Boolean(selectedAccount) || action.pending} />
       </label>}
-      <label className="field">同步范围<select value={scope} onChange={(event) => setScope(event.target.value as typeof scope)}>
-        {syncScopes.map((key) => <option value={key} key={key}>{scopeLabels[key]}</option>)}
+      <label className="field">同步范围<select value={scope} onChange={(event) => { setScope(event.target.value as TriggerScope); setConfirmDeep(false) }}>
+        {syncScopeGroups.map(([label, scopes]) => <optgroup label={label} key={label}>
+          {scopes.map((key) => <option value={key} key={key}>{scopeLabels[key]}</option>)}
+        </optgroup>)}
       </select></label>
       {scope === 'single_collection' && <label className="field">目标收藏夹<select value={target} required onChange={(event) => setTarget(event.target.value)}>
         <option value="">{collections.loading ? '正在读取收藏夹…' : '选择一个收藏夹'}</option>
         {collections.data?.filter((item) => item.account_id === account?.id).map((item) => <option key={item.id} value={item.id}
           disabled={item.state !== 'present'}>{item.name}{item.state !== 'present' && '（源站已移除）'}</option>)}
       </select><ErrorNotice error={collections.error} retry={collections.reload} /></label>}
+      {scope === 'single_creator' && <div className="stack tight"><strong>目标博主</strong>
+        <CreatorPicker accountId={account?.id} key={account?.id} online value={creatorId} onChange={(id) => { setCreatorId(id); setConfirmDeep(false) }}
+          disabled={!account || action.pending} />
+        <small className="subtle">本地博主绑定抖音主页后可同步。</small>
+        {creator.data && !creatorAvailable && <small className="text-warn">所选博主当前无法在该账号下同步。</small>}
+      </div>}
       <div className="stack tight">
         <div className="segmented fit" role="group" aria-label="同步模式">
           <button type="button" className={mode === 'incremental' ? 'selected' : ''} aria-pressed={mode === 'incremental'}
-            onClick={() => setMode('incremental')}>增量同步</button>
+            onClick={() => { setMode('incremental'); setConfirmDeep(false) }}>增量同步</button>
           <button type="button" className={mode === 'deep' ? 'selected' : ''} aria-pressed={mode === 'deep'}
-            onClick={() => setMode('deep')}>深度对账</button>
+            onClick={() => { setMode('deep'); setConfirmDeep(false) }}>{creatorScope ? '深度全量' : '深度对账'}</button>
         </div>
         <p className={mode === 'deep' ? 'text-warn' : 'muted'}>
-          {mode === 'deep' ? '完整遍历，请求较多。取消时跳过对账，保留本地媒体。' : '优先同步新作品，支持续接首次回填。'}
+          {mode === 'deep' && creatorScope ? '完整遍历博主全部作品，请求较多，建议低频使用。'
+            : mode === 'deep' ? '完整遍历，请求较多。取消时跳过对账，保留本地媒体。' : '优先同步新作品，支持续接首次回填。'}
         </p>
       </div>
       <ErrorNotice error={action.error} />
       <button className="button primary fit" type="submit" disabled={disabled}><CirclePlay size={16} />
-        {listJob ? '列表同步进行中' : action.pending ? '正在提交…' : mode === 'deep' ? '确认并执行深度对账' : '执行增量同步'}</button>
+        {listJob ? '列表同步进行中' : action.pending ? '正在提交…' : mode === 'deep' ? creatorScope ? confirmDeep ? '确认并执行深度全量' : '深度全量…' : '确认并执行深度对账' : '执行增量同步'}</button>
+      {confirmDeep && <button type="button" className="text-button fit" onClick={() => setConfirmDeep(false)}>返回</button>}
       {account?.auth_status !== 'active' && <span className="muted"><Link to={account ? accountSettingsLink(account.id) : '/settings#account'}>账号状态 · {account ? accountLabels[account.auth_status] : '待配置'}</Link></span>}
     </form>
     {!!account?.sync_cursors.length && <Disclosure key={account.id} variant="subtle" title="同步进度游标" meta={showAccountContext ? accountLabel(account) : undefined} lazy>
       <ul className="stack tight">
         {account.sync_cursors.map((cursor) => <li className="cursor-row" key={cursor.scope_key}>
-          <span className="break-text">{scopeLabels[cursor.scope_key as keyof typeof scopeLabels] ?? cursor.scope_key}</span>
+          <span className="break-text">{syncCursorLabel(cursor.scope_key)}</span>
           <small className="cursor-status">{cursor.backfill_completed ? '已完成' : '回填中'}</small>
           <small>增量 <Time value={cursor.last_incremental_at} mode="short" /> · 深扫 <Time value={cursor.last_deep_sync_at} mode="short" /></small>
           {cursor.backfill_cursor && <small className="break-text">游标 <code>{cursor.backfill_cursor}</code></small>}
@@ -346,6 +372,8 @@ export function JobsHistory({ params, change }: PanelProps) {
         <td><button className="text-button" type="button" aria-expanded={item.id === expanded} onClick={() => change({ job_id: item.id === expanded ? undefined : String(item.id) })}>
           {scopeLabels[item.scope]}</button>
           <small className="table-sub tabular-nums">#{item.id} · {modeLabels[item.mode]} · {triggerLabels[item.trigger]}</small>
+          {item.scope === 'single_creator' && positiveId(item.target_ref) && <Link className="table-sub" to={creatorHref(Number(item.target_ref))}>
+            {item.target_creator_nickname ?? '查看博主'}</Link>}
           {item.scope === 'single_collection' && positiveId(item.target_ref) && <Link className="table-sub" to={`/collections/${item.target_ref}`}>查看收藏夹</Link>}
           {item.scope === 'manual_url' && item.target_ref && <Link className="table-sub" to={withAccountParam('/?' + new URLSearchParams({ q: item.target_ref }), selectedAccountId)}>查看作品</Link>}</td>
         {showAttribution && <td><AccountAttribution item={item} /></td>}

@@ -4,6 +4,7 @@ import logging
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import TypeVar
 from weakref import WeakValueDictionary
 
@@ -14,12 +15,14 @@ from app.api.errors import AppError
 from app.collectors.base import (
     AccountCredentials,
     CollectedCollection,
+    CollectedCreatorProfile,
     CollectedWork,
     CollectorAdapter,
 )
 from app.collectors.errors import (
     CollectorError,
     ContentUnavailableError,
+    CreatorUnavailableError,
     RateLimitedError,
     SessionExpiredError,
     VerificationRequiredError,
@@ -29,18 +32,23 @@ from app.db.models import (
     Account,
     Collection,
     CollectionItem,
+    Creator,
+    CreatorWork,
     DownloadTask,
     MediaAsset,
     SyncCursor,
     SyncJob,
     Work,
     WorkRelation,
-    format_utc,
+    parse_utc,
     utc_now,
 )
+from app.repositories.creators_repo import apply_creator_profile, enabled_creators
 from app.repositories.jobs_repo import JobsRepository, account_fields
-from app.repositories.works_repo import WorksRepository
+from app.repositories.work_query import work_belongs_to_account
+from app.repositories.works_repo import WorksRepository, record_change
 from app.services.account_service import AUTH_FAILURES, AccountService
+from app.services.creator_service import require_creator, require_syncable_creator
 from app.services.download_retry import due_retry_conditions, pending_retry_condition
 from app.services.downloader import DiskSpaceLowError, MediaDownloader
 from app.services.event_bus import EventBus
@@ -79,6 +87,7 @@ class Run:
     refreshed: set[str] = field(default_factory=set)
     refresh_failures: int = 0
     anomalous: bool = False
+    anomaly_code: str | None = None
     completed_dimensions: list[str] = field(default_factory=list)
 
     def check_canceled(self) -> None:
@@ -90,8 +99,15 @@ class Run:
 class Dimension:
     key: str
     collection: Collection | None = None
+    creator: Creator | None = None
 
     def present(self, account_id: int):
+        if self.creator is not None:
+            return CreatorWork, (
+                CreatorWork.creator_id == self.creator.id,
+                CreatorWork.has_remote_source == 1,
+                CreatorWork.state == "present",
+            )
         if self.key == "collections":
             return Collection, (Collection.account_id == account_id, Collection.state == "present")
         if self.collection:
@@ -123,6 +139,7 @@ class SyncCoordinator:
         self.downloader = downloader
         self.settings = settings
         self.bus = bus
+        self.creator_meta_refresh: Callable[[int], Awaitable[None]] | None = None
         self.notifier = notifier
         self._workers: dict[int, asyncio.Task] = {}
         self._cancel: dict[int, asyncio.Event] = {}
@@ -238,15 +255,26 @@ class SyncCoordinator:
         mode: str,
         *,
         collection_id: int | None = None,
+        creator_id: int | None = None,
         trigger: str = "manual",
         work_id: int | None = None,
         failed_only: bool = False,
         auto_retry: bool = False,
     ) -> SyncJob:
+        if (
+            (scope == "single_creator") != (creator_id is not None)
+            or (scope == "single_collection") != (collection_id is not None)
+        ):
+            raise AppError(422, "VALIDATION_ERROR", "Invalid sync scope and target combination")
+        if scope in {"creators", "single_creator"} and mode not in {"incremental", "deep"}:
+            raise AppError(422, "VALIDATION_ERROR", "Invalid creator sync mode")
         async with self.enqueue_lock:
             account = await self.accounts.get(account_id)
-            self.accounts.require_sync_ready(account)
             async with self.jobs.db.write_transaction() as session:
+                if creator_id is not None:
+                    creator = require_creator(await session.get(Creator, creator_id), account_id)
+                    require_syncable_creator(creator)
+                self.accounts.require_sync_ready(account)
                 if collection_id is not None:
                     collection = await session.get(Collection, collection_id)
                     if collection is None or collection.account_id != account_id:
@@ -275,7 +303,7 @@ class SyncCoordinator:
                     scope=scope,
                     mode=mode,
                     trigger=trigger,
-                    target_ref=str(collection_id) if collection_id else None,
+                    target_ref=str(creator_id or collection_id) if creator_id or collection_id else None,
                     current_stage=(
                         f"retry_work:{work_id}"
                         if work_id is not None
@@ -464,11 +492,9 @@ class SyncCoordinator:
                             *AUTH_FAILURES[status],
                         )
                     case RateLimitedError():
-                        async with self.accounts.lock(account.id):
-                            current = await self.accounts.get(account.id)
-                            if current.credentials_updated_at == account.credentials_updated_at:
-                                until = format_utc(error.account_cooldown_until)
-                                await self.accounts.update(current, cooldown_until=until)
+                        await self.accounts.apply_rate_limit(
+                            account.id, account.credentials_updated_at, error.account_cooldown_until,
+                        )
                         await self._problem(job, "UPSTREAM_RATE_LIMITED", "Douyin request rate limited")
                     case JobCanceled() if not self._stopping:
                         await self._terminal(job, "canceled", "USER_CANCELED", "Canceled by the user")
@@ -494,6 +520,8 @@ class SyncCoordinator:
                         await self._terminal(
                             job, paused.get(error.code, "failed"), error.code, error.message
                         )
+                    case CollectorError(code="INCOMPLETE_POST_PAGE"):
+                        await self._problem(job, "INCOMPLETE_POST_PAGE", "Douyin returned an incomplete creator page")
                     case CollectorError():
                         await self._record_upstream_failure(job, account)
                     case _:
@@ -756,12 +784,7 @@ class SyncCoordinator:
                 wanted = wanted.where(Work.id == int(stage.split(":")[1]))
             else:
                 wanted = wanted.where(or_(
-                    select(WorkRelation.id).where(
-                        WorkRelation.work_id == Work.id, WorkRelation.account_id == run.account.id,
-                    ).exists(),
-                    select(CollectionItem.id).join(Collection).where(
-                        CollectionItem.work_id == Work.id, Collection.account_id == run.account.id,
-                    ).exists(),
+                    work_belongs_to_account(run.account.id),
                     owned_tasks.where(DownloadTask.status.in_(
                         ("queued", "failed", "url_expired") if failed_only else ("queued",)
                     )).exists(),
@@ -779,7 +802,8 @@ class SyncCoordinator:
         scopes = json.loads(run.account.sync_scopes_json) if job.scope == "all" else [job.scope]
         sources = set()
         collection_ids = set()
-        catalog = False
+        creator_ids = set()
+        creators_scanned = catalog = False
         for scope in dict.fromkeys(scopes):
             if scope in {"like", "bookmark"}:
                 if await self._scan(run, Dimension(scope)):
@@ -790,6 +814,21 @@ class SyncCoordinator:
                     run, Dimension(f"collection:{collection.remote_id}", collection)
                 ):
                     collection_ids.add(collection.id)
+            elif scope in {"creators", "single_creator"}:
+                if scope == "single_creator":
+                    async with self.jobs.db.read_session() as session:
+                        creator = require_creator(await session.get(Creator, int(job.target_ref)), job.account_id)
+                        require_syncable_creator(creator)
+                    creators = [creator]
+                else:
+                    async with self.jobs.db.read_session() as session:
+                        creators = list(await session.scalars(enabled_creators(job.account_id).order_by(Creator.id)))
+                    creators_scanned = True
+                for creator in creators:
+                    run.check_canceled()
+                    dimension = Dimension(f"creator:{creator.id}", creator=creator)
+                    if await self._scan(run, dimension):
+                        creator_ids.add(creator.id)
             elif scope == "collections":
                 catalog = await self._scan(run, Dimension("collections"))
                 if job.mode == "deep" and not catalog:
@@ -817,6 +856,8 @@ class SyncCoordinator:
                     completed_sources=sources,
                     catalog_completed=catalog,
                     completed_collection_ids=collection_ids,
+                    creators_completed=creators_scanned,
+                    completed_creator_ids=creator_ids,
                     settle_availability=not run.anomalous,
                     write_missing_tombstones=True,
                 )
@@ -831,8 +872,8 @@ class SyncCoordinator:
             await self._terminal(
                 job,
                 "partial_succeeded" if job.assets_failed or run.anomalous else "succeeded",
-                "ANOMALOUS_EMPTY_DEEP_SYNC" if run.anomalous else None,
-                "Skipped reconciliation of an anomalous empty result" if run.anomalous else None,
+                run.anomaly_code,
+                "Skipped an incomplete or unavailable upstream dimension" if run.anomalous else None,
                 works_disappeared=len(missing),
             )
 
@@ -847,12 +888,81 @@ class SyncCoordinator:
             raise AppError(404, "NOT_FOUND", "Collection not found for this account")
         return collection
 
+    async def _scan_warning(self, run: Run, dimension: Dimension, code: str) -> None:
+        run.anomalous = True
+        run.anomaly_code = run.anomaly_code or code
+        detail = {"scope": dimension.key}
+        if dimension.creator is not None:
+            detail["creator_id"] = dimension.creator.id
+        await self.notifier.notify(
+            "warning", "sync", code, "Skipped an incomplete or unavailable upstream dimension",
+            account_id=run.account.id, job_id=run.job.id, detail=detail,
+        )
+
+    async def _profile_changed(self, creator: Creator) -> None:
+        self.bus.publish("creator.updated", {
+            "id": creator.id, "creator_id": creator.id, "account_id": creator.account_id,
+            "state": creator.state,
+        })
+        if self.creator_meta_refresh is not None:
+            await self.creator_meta_refresh(creator.id)
+
+    async def _refresh_creator(
+        self, run: Run, dimension: Dimension,
+    ) -> tuple[Creator, bool, bool]:
+        creator = dimension.creator
+        fresh = creator.profile_synced_at and (
+            datetime.now(UTC) - parse_utc(creator.profile_synced_at) < timedelta(hours=24)
+        )
+        if run.job.mode != "deep" and fresh:
+            return creator, False, creator.upstream_status not in {"banned", "not_found"}
+        try:
+            profile = await self._page_request(run, lambda: run.adapter.fetch_user_profile(
+                run.credentials, creator.sec_uid,
+            ))
+            if profile.sec_uid != creator.sec_uid:
+                raise CollectorError("Douyin returned a different creator", code="UNEXPECTED_SEC_UID")
+        except CreatorUnavailableError as error:
+            async with self.jobs.db.write_transaction() as session:
+                current = require_creator(await session.get(Creator, creator.id), run.account.id)
+                current.profile_synced_at = current.updated_at = utc_now()
+                current.upstream_status = error.upstream_status
+                record_change(session, "creator", current.id, "upsert", current.updated_at)
+            await self._profile_changed(current)
+            return current, True, False
+        current = await self._save_creator_profile(creator.id, profile, authoritative=True)
+        return current, True, not profile.is_banned
+
+    async def _save_creator_profile(
+        self, creator_id: int, profile: CollectedCreatorProfile, *, authoritative: bool,
+    ) -> Creator:
+        async with self.jobs.db.write_transaction() as session:
+            creator = require_creator(await session.get(Creator, creator_id))
+            previous_nickname = creator.nickname
+            now = utc_now()
+            apply_creator_profile(creator, profile, now, authoritative=authoritative)
+            record_change(session, "creator", creator.id, "upsert", now)
+        self.bus.publish("creator.updated", {
+            "id": creator.id, "creator_id": creator.id, "account_id": creator.account_id,
+            "state": creator.state,
+        })
+        if previous_nickname != creator.nickname and self.creator_meta_refresh is not None:
+            await self.creator_meta_refresh(creator.id)
+        return creator
+
     async def _scan(self, run: Run, dimension: Dimension) -> bool:
         job = run.job
         key = dimension.key
         deep = job.mode == "deep"
         config = self.settings.current
         budget = config.deep_max_pages_safety_limit if deep else config.backfill_max_pages_per_run
+        creator = dimension.creator
+        refreshed = False
+        if creator is not None:
+            creator, refreshed, scan = await self._refresh_creator(run, dimension)
+            if not scan:
+                await self._scan_warning(run, dimension, "CREATOR_UNAVAILABLE")
+                return False
         model, filters = dimension.present(job.account_id)
         async with self.jobs.db.read_session() as session:
             checkpoint = await session.scalar(
@@ -863,12 +973,15 @@ class SyncCoordinator:
             )
             previous = (
                 await session.scalar(select(func.count()).select_from(model).where(*filters))
-                if deep
+                if deep or creator is not None
                 else 0
             )
         saved = checkpoint.backfill_cursor if checkpoint else None
         completed = bool(checkpoint and checkpoint.backfill_completed)
         offset, streak, seen_count = 0, 0, 0
+        seen_aweme_ids: set[str] = set()
+        progress_cursor = saved
+        reported = (creator.reported_aweme_count or 0) if creator is not None else 0
         cursor = None
         tail = False
         seen_cursors = set()
@@ -876,7 +989,28 @@ class SyncCoordinator:
         for number in range(budget):
             page = await self._page_request(run, lambda: self._fetch(run, dimension, cursor))
             run.check_canceled()
-            seen_count += len(page.items)
+            items = page.items
+            if creator is not None:
+                unique_items = []
+                for item in items:
+                    if item.aweme_id not in seen_aweme_ids:
+                        unique_items.append(item)
+                        if not item.is_ignored:
+                            seen_aweme_ids.add(item.aweme_id)
+                items = unique_items
+                seen_count = len(seen_aweme_ids)
+                if not refreshed:
+                    profile_item = next((item for item in items if (
+                        item.author_sec_uid == creator.sec_uid and not item.is_stub and not item.is_ignored
+                    )), None)
+                    if profile_item is not None:
+                        await self._save_creator_profile(creator.id, CollectedCreatorProfile(
+                            sec_uid=creator.sec_uid, nickname=profile_item.author_nickname,
+                            unique_id=profile_item.author_unique_id, signature=profile_item.author_signature,
+                        ), authoritative=False)
+                        refreshed = True
+            else:
+                seen_count += len(items)
             if page.has_more and (
                 not page.next_cursor
                 or page.next_cursor == cursor
@@ -888,12 +1022,12 @@ class SyncCoordinator:
             created, updated, streak = await self._save_page(
                 run,
                 dimension,
-                page.items,
+                items,
                 offset,
                 streak,
                 tail,
             )
-            offset += len(page.items)
+            offset += len(items)
             await self._change(
                 job,
                 pages_fetched=job.pages_fetched + 1,
@@ -903,17 +1037,20 @@ class SyncCoordinator:
             )
             run.check_canceled()
             if not page.has_more:
-                if deep and previous >= 10 and seen_count == 0:
-                    run.anomalous = True
-                    await self.notifier.notify(
-                        "warning",
-                        "sync",
-                        "ANOMALOUS_EMPTY_DEEP_SYNC",
-                        "Skipped reconciliation of an anomalous empty result",
-                        account_id=job.account_id,
-                        job_id=job.id,
-                        detail={"scope": key},
-                    )
+                if seen_count == 0 and (previous >= 10 or reported >= 10):
+                    if deep:
+                        await self._scan_warning(run, dimension, "ANOMALOUS_EMPTY_DEEP_SYNC")
+                        return False
+                    if creator is not None:
+                        await self._scan_warning(run, dimension, "ANOMALOUS_EMPTY_SYNC")
+                        await self.jobs.upsert_sync_cursor(job.account_id, key, last_incremental_at=utc_now())
+                        return False
+                if (
+                    deep and creator is not None and previous >= 30
+                    and seen_count < max(10, int(previous * 0.3))
+                    and reported >= int(previous * 0.8)
+                ):
+                    await self._scan_warning(run, dimension, "ANOMALOUS_TRUNCATED_DEEP_SYNC")
                     return False
                 if deep:
                     run.completed_dimensions.append(key)
@@ -933,7 +1070,10 @@ class SyncCoordinator:
                 continue
 
             if not completed and (tail or not saved):
-                await self.jobs.upsert_sync_cursor(job.account_id, key, backfill_cursor=cursor)
+                if creator is None:
+                    await self.jobs.upsert_sync_cursor(job.account_id, key, backfill_cursor=cursor)
+                else:
+                    progress_cursor = cursor
             if not tail and streak >= config.incremental_stop_threshold:
                 if completed or number + 1 == budget:
                     break
@@ -943,11 +1083,14 @@ class SyncCoordinator:
             elif not tail and saved == cursor:
                 tail = True
                 seen_cursors = {cursor}
-        await self.jobs.upsert_sync_cursor(job.account_id, key, last_incremental_at=utc_now())
+        progress = {"backfill_cursor": progress_cursor} if creator is not None else {}
+        await self.jobs.upsert_sync_cursor(job.account_id, key, last_incremental_at=utc_now(), **progress)
         return True
 
     async def _fetch(self, run: Run, dimension: Dimension, cursor: str | None):
         adapter, credentials = run.adapter, run.credentials
+        if dimension.creator is not None:
+            return await adapter.fetch_user_posts_page(credentials, dimension.creator.sec_uid, cursor)
         if dimension.collection:
             return await adapter.fetch_collection_items_page(
                 credentials, dimension.collection.remote_id, cursor
@@ -1026,15 +1169,20 @@ class SyncCoordinator:
                 # Keep an existing relation seen during deep reconciliation.
                 work = existing
             else:
-                streak = streak + 1 if known else 0
-                if not tail and streak >= self.settings.current.incremental_stop_threshold:
-                    early = streak
+                if dimension.creator is None or not item.is_top:
+                    streak = streak + 1 if known else 0
+                    if not tail and streak >= self.settings.current.incremental_stop_threshold:
+                        early = streak
                 work = await self._persist(item)
                 created += existing is None
                 updated += existing is not None
                 downloads[work.id] = work
             position = {"backfill": True} if tail else {"offset_in_scope": offset + index}
-            if dimension.collection:
+            if dimension.creator is not None:
+                await self.works.upsert_creator_work(
+                    dimension.creator.id, work.id, job_id=job.id, is_pinned=item.is_top, **position,
+                )
+            elif dimension.collection:
                 await self.works.upsert_collection_item(
                     dimension.collection.id,
                     work.id,

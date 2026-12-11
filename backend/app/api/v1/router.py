@@ -5,6 +5,7 @@ from app.api.v1 import (
     accounts,
     auth,
     collections,
+    creators,
     events,
     imports,
     jobs,
@@ -23,6 +24,6 @@ router = APIRouter(
     },
 )
 for module in (
-    system, auth, accounts, works, collections, media, jobs, events, settings, imports, notifications,
+    system, auth, accounts, works, collections, creators, media, jobs, events, settings, imports, notifications,
 ):
     router.include_router(module.router)

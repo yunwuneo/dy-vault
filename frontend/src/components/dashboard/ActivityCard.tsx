@@ -44,7 +44,7 @@ export function ActivityCard({ jobs, scoped }: { jobs: DashboardJobItem[]; scope
           return <li key={job.id}><Link to={scoped(`/jobs?job_id=${job.id}#history`)}>
             <i className={`status-dot tone-${statusTone(job.status)}`} aria-hidden="true" />
             <span className="dashboard-activity-copy">
-              <strong>{scopeLabels[job.scope]}{name && <small> · {name}</small>}</strong>
+              <strong>{scopeLabels[job.scope]}{job.target_creator_nickname && <small> · {job.target_creator_nickname}</small>}{name && <small> · {name}</small>}</strong>
               <span>{formatJobSummary(job)}</span>
             </span>
             <Time value={job.finished_at ?? job.started_at ?? job.created_at} mode="relative" />

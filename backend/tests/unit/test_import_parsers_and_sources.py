@@ -273,11 +273,13 @@ def test_browse_filters_non_directories_and_bounds_direct_counts(tmp_path, monke
     (tmp_path / "link").symlink_to(child, target_is_directory=True)
     monkeypatch.setattr(sources, "_BROWSE_MAX_CHILDREN", 2)
     reader = sources.DirectorySourceReader(tmp_path)
-    assert reader.browse("") == [
+    entries, direct_file_count = reader.browse("")
+    assert entries == [
         {"name": "album", "subpath": "album", "direct_file_count": 2, "direct_subdir_count": 0}
     ]
+    assert direct_file_count == 1
     monkeypatch.setattr(sources, "_BROWSE_MAX_ENTRIES", 0)
-    assert reader.browse("") == []
+    assert reader.browse("") == ([], 0)
 
 
 def test_browse_stops_counting_when_time_budget_expires(tmp_path, monkeypatch):
@@ -287,7 +289,8 @@ def test_browse_stops_counting_when_time_budget_expires(tmp_path, monkeypatch):
         (child / f"media-{index}.png").touch()
     ticks = iter([0.0, 0.0, 0.0, sources._BROWSE_TIMEOUT_SECONDS])
     monkeypatch.setattr(sources, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-    assert sources.DirectorySourceReader(tmp_path).browse("")[0]["direct_file_count"] == 1
+    entries, _ = sources.DirectorySourceReader(tmp_path).browse("")
+    assert entries[0]["direct_file_count"] == 1
 
 
 def test_source_closes_descriptor_when_fdopen_fails(tmp_path, monkeypatch):
@@ -305,3 +308,44 @@ def test_source_closes_descriptor_when_fdopen_fails(tmp_path, monkeypatch):
     (fd,) = descriptors
     with pytest.raises(OSError, match="Bad file descriptor"):
         os.fstat(fd)
+
+
+def test_grouper_pairs_prefixed_live_photo_videos_with_album_slides(tmp_path):
+    from app.importers.grouper import group_files
+
+    album = tmp_path / "CreatorA" / "作品" / "Sample_7655480023973260992"
+    album.mkdir(parents=True)
+    jpg = b"\xff\xd8\xff\xe0" + b"\x00" * 16
+    mp4 = b"\x00\x00\x00\x10ftypisom\x00\x00\x00\x00"
+    (album / "metadata.json").write_text(
+        json.dumps({"aweme_id": "7655480023973260992", "desc": "Sample", "kind": "album"}),
+        encoding="utf-8",
+    )
+    for idx in (1, 2, 7, 10):
+        (album / f"img_{idx:02d}.jpg").write_bytes(jpg)
+    for idx in (7, 10):
+        (album / f"live_{idx:02d}.mp4").write_bytes(mp4)
+
+    reader = sources.DirectorySourceReader(tmp_path)
+    scan = reader.scan(
+        "",
+        recursive=True,
+        max_depth=16,
+        max_entries=100,
+        max_files=100,
+        deadline=time.monotonic() + 30,
+        canceled=lambda: False,
+    )
+    (group,) = group_files(reader, scan, deadline=time.monotonic() + 30, canceled=lambda: False)
+    assert group.error_code is None
+    assert group.metadata.work_type == "live_album"
+    assert group.metadata.fields["image_count"] == 4
+    assert group.metadata.fields["live_photo_count"] == 2
+    assert [(asset.role, asset.order, asset.source.path.name) for asset in group.media] == [
+        ("image_slide", 1, "img_01.jpg"),
+        ("image_slide", 2, "img_02.jpg"),
+        ("image_slide", 3, "img_07.jpg"),
+        ("image_slide", 4, "img_10.jpg"),
+        ("live_photo_video", 3, "live_07.mp4"),
+        ("live_photo_video", 4, "live_10.mp4"),
+    ]

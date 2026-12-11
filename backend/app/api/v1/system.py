@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import __version__
-from app.api.v1.common import Protected, not_found
+from app.api.v1.common import Protected, has_creator_capability, not_found, vary_capabilities
 from app.api.v1.schemas import (
     AuthMode,
     DashboardDistributions,
@@ -42,6 +42,7 @@ class Stats(BaseModel):
     by_work_type: dict[WorkType, int]
     by_archive_status: dict[str, int]
     total_collections: int
+    total_creators: int = 0
     total_size_bytes: int
     data_free_bytes: int
     library_free_bytes: int
@@ -108,11 +109,16 @@ async def dashboard(
             DashboardJobItem.model_validate(job).model_copy(update={
                 **account_fields(account, empty_label=True),
                 "error_message": system_stats.sanitize_summary_error(job.error_message),
+                "target_creator_nickname": nickname,
             })
-            for job, account in await system_stats.read_recent_jobs(session, account_id)
+            for job, account, nickname in await system_stats.read_recent_jobs(
+                session, account_id, scope=query.scope,
+                include_creator_scopes=query.include_creator_scopes or has_creator_capability(request),
+            )
         ]
     disk = await system_stats.read_disk_usage(state.settings.data_dir, state.settings.library_dir)
     response.headers["Cache-Control"] = "no-store"
+    vary_capabilities(response)
     return DashboardResponse(
         generated_at=generated_at,
         account_id=account_id,

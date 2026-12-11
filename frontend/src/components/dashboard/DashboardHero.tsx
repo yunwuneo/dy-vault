@@ -123,7 +123,7 @@ export function DashboardHero({ data, empty, scoped, openIngest }: {
       <div className="dashboard-hero-actions">
         {!empty && <SyncMenu quick quickLabel="立即同步" />}
         {downloads.manual_attention > 0 && <RetryFailed count={downloads.manual_attention} />}
-        <button type="button" className="button glass-pill" aria-haspopup="dialog" onClick={openIngest}><Plus size={15} />单链归档</button>
+        <button type="button" className="button glass-pill" aria-haspopup="dialog" onClick={() => openIngest()}><Plus size={15} />单链归档</button>
       </div>
     </header>
     {empty ? <div className="dashboard-empty-hero">

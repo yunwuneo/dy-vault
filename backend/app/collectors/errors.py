@@ -51,6 +51,14 @@ class RateLimitedError(CollectorError):
         self.account_cooldown_until = datetime.now(UTC) + timedelta(seconds=seconds)
 
 
+class CreatorUnavailableError(CollectorError):
+    def __init__(
+        self, upstream_status: Literal["not_found", "banned"], *, code: str = "CREATOR_NOT_FOUND"
+    ) -> None:
+        super().__init__("Douyin creator is unavailable", code=code)
+        self.upstream_status = upstream_status
+
+
 class ContentUnavailableError(CollectorError):
     def __init__(
         self,

@@ -7,7 +7,7 @@ import { useLocation } from 'react-router-dom'
 import { accountLabel, isArchived, readAccountScope } from '../../utils/accounts'
 import { useEventStream } from '../../hooks/useEventStream'
 import { useResource } from '../../hooks/useResource'
-import { invalidate, onStream } from '../../stores/updates'
+import { invalidate, invalidateSoon, onStream } from '../../stores/updates'
 import { accountLabels, activeJob, errorText, importWorking } from '../../utils/labels'
 
 const emptyAccounts: AccountView[] = []
@@ -68,6 +68,14 @@ function useVaultData(onExpired: () => void) {
     })
   }, [mutate])
   useEffect(() => onStream('job.updated', updateJob), [updateJob])
+  useEffect(() => {
+    const refreshCreators = () => {
+      for (const topic of ['creators', 'library', 'stats', 'accounts', 'jobs', 'work-creators']) invalidateSoon(topic)
+    }
+    const stopUpdated = onStream('creator.updated', refreshCreators)
+    const stopMerged = onStream('creator.merged', refreshCreators)
+    return () => { stopUpdated(); stopMerged() }
+  }, [])
   useEffect(() => onStream('event.created', (event) => {
     const id = event.account_id
     if (event.level === 'info' || event.acknowledged_at || (selectedAccountId !== undefined && id !== null && id !== selectedAccountId)) return

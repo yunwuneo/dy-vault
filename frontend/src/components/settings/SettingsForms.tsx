@@ -11,7 +11,7 @@ import { useVault } from '../Layout/VaultProvider'
 import { Bytes, ErrorNotice } from '../ui'
 
 type SyncDraft = { secUid?: string; label?: string; enabled?: boolean; scopes?: SyncScope[]; poll?: string; deep?: string }
-const scopeOptions = ['like', 'bookmark', 'collections'] as const
+const scopeOptions = ['like', 'bookmark', 'collections', 'creators'] as const
 const recommendedPoll = 120
 const recommendedDeep = 7
 
@@ -69,7 +69,10 @@ export function AccountPolicyForm({ account, busy }: { account: AccountView; bus
         <div className="row wrap">{scopeOptions.map((scope) => <label className="checkbox" key={scope}>
           <input type="checkbox" checked={scopes.includes(scope)} onChange={(event) => setDraft({
             ...draft, scopes: event.target.checked ? [...scopes, scope] : scopes.filter((value) => value !== scope),
-          })} />{scopeLabels[scope]}</label>)}</div>
+          })} />{scope === 'creators' ? '博主作品' : scopeLabels[scope]}</label>)}</div>
+        <small className="muted">博主作品会同步已启用同步的在线博主。首次同步会回填历史作品。
+          {account.creators_count === 0 && <> <Link to={`/creators?account_id=${account.id}&add=following`}>添加博主</Link></>}
+        </small>
       </fieldset>
       {scopes.length === 0 && <p className="notice tone-warn" role="alert">至少启用一个维度，定时同步才会抓取新作品。</p>}
       <div className="field-grid">

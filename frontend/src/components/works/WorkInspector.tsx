@@ -1,5 +1,6 @@
 import { Archive, Download, ExternalLink, Music2, ShieldCheck } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
+import { CreatorChip } from '../creators/CreatorChip'
 import { Link } from 'react-router-dom'
 import type { AssetView, WorkDetail } from '../../api/types'
 import { useAssetProgress } from '../../stores/downloadProgressStore'
@@ -37,7 +38,7 @@ function Sources({ work }: { work: WorkDetail }) {
   const { accountMap, showAccountContext } = useVault()
   const contextual = showAccountContext || work.accounts.some(({ archived_at }) => archived_at) || work.accounts.length > 1
   const [expanded, setExpanded] = useState(false)
-  function prefix(row: WorkDetail['relations'][number] | WorkDetail['collections'][number]) {
+  function prefix(row: WorkDetail['relations'][number] | WorkDetail['collections'][number] | WorkDetail['creators'][number]) {
     if (!contextual || row.account_id === null) return null
     const account = accountMap.get(row.account_id) ?? {
       id: row.account_id, label: row.account_label, nickname: row.account_nickname, archived_at: row.account_archived_at,
@@ -45,6 +46,9 @@ function Sources({ work }: { work: WorkDetail }) {
     return <><AccountBadge account={account} label /><span aria-hidden="true"> · </span></>
   }
   const entries = [
+    ...(work.creators ?? []).map((item) => <span className="row wrap" key={`creator:${item.id}`}>
+      {prefix(item)}<CreatorChip id={item.creator_id} name={item.nickname} local={item.is_local} />
+    </span>),
     ...work.relations.map((rel) => rel.source_type === 'local_import'
       ? <Link className="text-button" to="/?source=local_import" key={`relation:${rel.id}`}>{sourceLabels.local_import}</Link>
       : <span key={`relation:${rel.id}`} title={rel.removed_at ? `移出时间 ${rel.removed_at}` : undefined}>
@@ -53,7 +57,7 @@ function Sources({ work }: { work: WorkDetail }) {
     ...work.collections.map((item) => <Link key={`collection:${item.id}`} className="text-button" to={`/collections/${item.collection_id}`}>
       {prefix(item)}{item.name}{(item.state !== 'present' || item.collection_state !== 'present') && ' · 只读快照'}</Link>),
   ]
-  return <section className="stack tight"><h3>所属来源与收藏夹</h3>
+  return <section className="stack tight"><h3>所属来源、收藏夹与博主</h3>
     {entries.length ? <div className="row wrap inspector-links">
       {expanded ? entries : entries.slice(0, 6)}
       {entries.length > 6 && <button type="button" className="text-button" aria-expanded={expanded}
@@ -104,6 +108,7 @@ export function Overview({ work, retry, retryDisabled, retrySelector, error, ope
         {work.author.signature && <button type="button" className="muted signature" aria-expanded={signatureExpanded}
           onClick={() => setSignatureExpanded(!signatureExpanded)}>{work.author.signature}</button>}
       </div>
+      {work.creators?.[0] && <Link className="button small" to={`/creators/${work.creators[0].creator_id}`}>博主主页</Link>}
       {work.author.sec_uid && <Link className="button small" to={withAccountParam(`/?${new URLSearchParams({ author_sec_uid: work.author.sec_uid })}`, selectedAccountId)}>查看作者</Link>}
     </div>
     <p className="work-description">{work.desc_text || '无文案作品'}</p>

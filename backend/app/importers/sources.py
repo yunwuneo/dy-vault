@@ -157,17 +157,23 @@ class DirectorySourceReader(SourceReader):
         with self._open_subpath(subpath):
             pass
 
-    def browse(self, subpath: str) -> list[dict]:
+    def browse(self, subpath: str) -> tuple[list[dict], int]:
         deadline = time.monotonic() + _BROWSE_TIMEOUT_SECONDS
         with self._open_subpath(subpath) as (fd, device), os.scandir(fd) as entries:
             result = []
+            direct_file_count = 0
             for entry in islice(entries, _BROWSE_MAX_ENTRIES):
-                if len(result) >= _BROWSE_MAX_DIRECTORIES or time.monotonic() >= deadline:
+                if time.monotonic() >= deadline:
                     break
                 if entry.name.startswith(".") or ignored_name(entry.name):
                     continue
                 try:
                     if not entry.is_dir(follow_symlinks=False):
+                        info = entry.stat(follow_symlinks=False)
+                        if info.st_dev == device and stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                            direct_file_count += 1
+                        continue
+                    if len(result) >= _BROWSE_MAX_DIRECTORIES:
                         continue
                     child_path = validate_relative_path(
                         "/".join(filter(None, (subpath, entry.name)))
@@ -196,7 +202,7 @@ class DirectorySourceReader(SourceReader):
                         "direct_subdir_count": dirs,
                     }
                 )
-            return sorted(result, key=lambda item: (item["name"].casefold(), item["name"]))
+            return sorted(result, key=lambda item: (item["name"].casefold(), item["name"])), direct_file_count
 
     def scan(
         self,

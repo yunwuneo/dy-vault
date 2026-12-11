@@ -537,3 +537,87 @@ def test_smoke_prints_only_aggregate_results(monkeypatch, capsys, douyin_fixture
         "周末见闻",
     ):
         assert private not in output
+
+
+@pytest.mark.parametrize("source_type,response_field,request_field", [
+    (4, "offset", "offset"), (1, "min_time", "max_time"), (3, "max_time", "min_time"),
+])
+async def test_creator_following_uses_source_specific_cursor_fields(
+    credentials, source_type, response_field, request_field,
+):
+    creds = replace(credentials, sec_uid="account-demo", uid="123")
+    calls = []
+
+    def handler(request):
+        assert request.url.path == "/aweme/v1/web/user/following/list/"
+        assert request.url.params["sec_user_id"] == "account-demo"
+        assert request.url.params["user_id"] == "123"
+        assert request.url.params["source_type"] == str(source_type)
+        calls.append(dict(request.url.params))
+        return httpx.Response(200, json={
+            "status_code": 0, "followings": [{"sec_uid": "example-user", "nickname": "Demo"}],
+            "has_more": 1, response_field: 252, "total": 12,
+        })
+
+    adapter = _mock_adapter(handler)
+    result = await adapter.fetch_user_following_page(creds, source_type=source_type)
+    assert result.raw_page_meta["total"] == 12
+    assert result.items[0].sec_uid == "example-user"
+    with pytest.raises(CollectorError) as error:
+        await adapter.fetch_user_following_page(creds, result.next_cursor, source_type=source_type)
+    assert error.value.code == "CURSOR_LOOP_DETECTED"
+    assert [call[request_field] for call in calls] == ["0", "252"]
+    for field in {"offset", "min_time", "max_time"} - {request_field}:
+        assert calls[1][field] == "0"
+
+
+async def test_recent_following_rejects_zero_min_time(credentials):
+    creds = replace(credentials, sec_uid="account-demo", uid="123")
+    times = iter((252, 0))
+    requested = []
+
+    def handler(request):
+        requested.append(request.url.params["max_time"])
+        return httpx.Response(200, json={
+            "status_code": 0,
+            "followings": [{"sec_uid": "example-user", "nickname": "Demo"}],
+            "has_more": 1,
+            "min_time": next(times),
+        })
+
+    adapter = _mock_adapter(handler)
+    first = await adapter.fetch_user_following_page(creds, source_type=1)
+    with pytest.raises(CollectorError) as error:
+        await adapter.fetch_user_following_page(creds, first.next_cursor, source_type=1)
+    assert error.value.code == "CURSOR_LOOP_DETECTED"
+    assert requested == ["0", "252"]
+
+
+async def test_creator_profile_and_posts_use_guarded_f2_endpoints(douyin_fixture, credentials):
+    item = douyin_fixture("works")["h264"]
+    payloads = iter((
+        {"status_code": 0, "user": {"sec_uid": "creator-demo", "aweme_count": 25, "secret": 1}},
+        {"status_code": 0, "aweme_list": [{**item, "is_top": 1}], "max_cursor": 456, "has_more": 1},
+        {"status_code": 0},
+    ))
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        assert request.url.params["sec_user_id"] == "creator-demo"
+        return httpx.Response(200, json=next(payloads))
+
+    adapter = _mock_adapter(handler)
+    profile = await adapter.fetch_user_profile(credentials, "creator-demo")
+    assert profile.sec_uid == "creator-demo" and profile.aweme_count == 25 and profile.is_private
+    posts = await adapter.fetch_user_posts_page(credentials, "creator-demo")
+    assert posts.items[0].author_sec_uid != "creator-demo"
+    assert posts.items[0].is_top and "is_top" not in posts.items[0].as_upsert_kwargs()["metadata"]
+    with pytest.raises(CollectorError) as error:
+        await adapter.fetch_user_posts_page(credentials, "creator-demo", posts.next_cursor)
+    assert error.value.code == "INCOMPLETE_POST_PAGE"
+    assert [request.url.path for request in requests] == [
+        "/aweme/v1/web/user/profile/other/",
+        "/aweme/v1/web/aweme/post/",
+        "/aweme/v1/web/aweme/post/",
+    ]

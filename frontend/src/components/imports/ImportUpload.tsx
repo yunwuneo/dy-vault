@@ -1,7 +1,7 @@
 import { FilePlus, FolderOpen, Upload, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { cancelImportBatch, createUploadBatch, triggerUploadScan, uploadBatchFiles } from '../../api/endpoints'
-import type { ImportBatchView, ImportConfig } from '../../api/types'
+import type { ImportBatchView, ImportConfig, ImportCreatorOptions } from '../../api/types'
 import { useAction } from '../../hooks/useAction'
 import { invalidate } from '../../stores/updates'
 import { formatBytes, formatNumber, formatRate } from '../../utils/format'
@@ -10,11 +10,14 @@ import { Bytes, ErrorNotice, Pill, ProgressBar } from '../ui'
 import { droppedFiles, ignoredUploadFile, uploadChunks, uploadFile, uploadForm, uploadIssue } from './uploadFiles'
 import type { UploadFile } from './uploadFiles'
 
+import { ImportCreatorForecast } from './ImportCreatorForecast'
+import { importTargetIssue } from './ImportTargetConfig'
+
 const folderInput = { webkitdirectory: '' }
 
-export function ImportUpload({ config, onBatch, onStagedError }: {
-  config: ImportConfig; onBatch: (batch: ImportBatchView) => void;
-  onStagedError: (error: unknown) => void
+export function ImportUpload({ config, target, onBatch, onStagedError, onSingle }: {
+  config: ImportConfig; target: ImportCreatorOptions; onBatch: (batch: ImportBatchView) => void;
+  onStagedError: (error: unknown) => void; onSingle: () => void
 }) {
   const { notify, setImportUploading } = useVault()
   const [files, setFiles] = useState<UploadFile[]>([])
@@ -40,7 +43,11 @@ export function ImportUpload({ config, onBatch, onStagedError }: {
   const quota = `单文件 ≤ ${formatBytes(config.max_upload_file_mb * 1024 ** 2)} · 单批 ≤ ${formatNumber(config.max_upload_files)} 个 / ${formatBytes(config.max_upload_batch_mb * 1024 ** 2)}`
   const ratio = total ? progress.bytes / total : 0
   const disabled = upload.pending || read.pending
-  const cannotUpload = disabled || !candidates.length || oversized > 0 || invalidPaths > 0 || exceedsBatch
+  const targetIssue = importTargetIssue(target)
+  const issueId = useId()
+  const cannotUpload = Boolean(targetIssue) || disabled || !candidates.length || oversized > 0 || invalidPaths > 0 || exceedsBatch
+  const submitIssue = targetIssue ?? (!files.length ? '请先选择要上传的文件。'
+    : !candidates.length && !oversized && !invalidPaths ? '所选文件中没有可上传的文件。' : undefined)
 
   useEffect(() => () => {
     const operation = controller.current
@@ -96,7 +103,7 @@ export function ImportUpload({ config, onBatch, onStagedError }: {
       const started = performance.now()
       const rate = (bytes: number) => bytes / Math.max(0.25, (performance.now() - started) / 1000)
       try {
-        batch = await createUploadBatch(note.trim() || null)
+        batch = await createUploadBatch({ ...target, note: note.trim() || null })
         let bytes = 0
         let completed = 0
         for (const chunk of uploadChunks(candidates, config.max_upload_chunk_files)) {
@@ -116,7 +123,7 @@ export function ImportUpload({ config, onBatch, onStagedError }: {
         operation.signal.throwIfAborted()
         scanning = true
         setStartingScan(true)
-        const scanned = await triggerUploadScan(batch.id)
+        const scanned = await triggerUploadScan(batch.id, target)
         if (!operation.signal.aborted) onBatch(scanned)
       } catch (error) {
         let cleanupFailed = false
@@ -179,6 +186,8 @@ export function ImportUpload({ config, onBatch, onStagedError }: {
       <input hidden ref={filePicker} type="file" multiple onChange={(event) => acceptPicked(event.currentTarget)} />
       <input hidden ref={folderPicker} type="file" multiple {...folderInput} onChange={(event) => acceptPicked(event.currentTarget)} />
     </div>
+    {target.target_mode === 'creator' && target.creator_strategy === 'auto_dir' &&
+      <ImportCreatorForecast files={candidates} onSingle={onSingle} disabled={disabled} />}
     {!exceedsBatch && oversized === 0 && <small className="heading-meta">{quota}</small>}
     <ErrorNotice error={read.error}><span>可用「选择文件夹」重新选择无法读取的目录。</span></ErrorNotice>
     {(files.length > 0 || ignored > 0 || duplicates > 0) && <section className="stack tight" aria-label="已选择文件">
@@ -217,8 +226,11 @@ export function ImportUpload({ config, onBatch, onStagedError }: {
       {files.length > 0 && <label className="field">批次备注（可选）
         <input type="text" maxLength={1024} value={note} readOnly={upload.pending} onChange={(event) => setNote(event.target.value)} />
       </label>}
-      {!upload.pending && <div className="actions"><button className="button primary" type="submit"
-        disabled={cannotUpload}><Upload size={16} />上传并智能识别 ({formatNumber(candidates.length)})</button></div>}
+      {!upload.pending && <div className="actions">
+        {submitIssue && <small id={issueId} className="text-warn">{submitIssue}</small>}
+        <button className="button primary" type="submit" disabled={cannotUpload} aria-describedby={submitIssue ? issueId : undefined}>
+          <Upload size={16} />{target.target_mode === 'creator' ? '上传并识别博主' : '上传并识别'} ({formatNumber(candidates.length)})</button>
+      </div>}
     </form>
     <ErrorNotice error={upload.error} />
     {upload.pending && <div className="stack tight">

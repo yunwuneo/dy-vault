@@ -2,30 +2,57 @@ import json
 from collections import defaultdict
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Request, Response
-from pydantic import Field, ValidationError, field_validator
+from fastapi import APIRouter, Depends, Request, Response
+from pydantic import Field, ValidationError, field_validator, model_validator
 from sqlalchemy import func, select
 
 from app.api.errors import AppError
-from app.api.v1.common import IdPath, Protected
+from app.api.v1.common import IdPath, Protected, has_creator_capability, vary_capabilities
 from app.api.v1.schemas import AccountView, CredentialsMeta, CursorSummary, InputModel
-from app.db.models import Account, Collection, CollectionItem, SyncCursor, WorkRelation
+from app.db.models import (
+    Account,
+    Collection,
+    CollectionItem,
+    Creator,
+    CreatorWork,
+    SyncCursor,
+    WorkRelation,
+)
 from app.services.account_service import account_by_id, account_reference_counts
 from app.services.runtime_settings import MAX_DEEP_SYNC_INTERVAL_DAYS, MAX_POLL_INTERVAL_MINUTES
 
-router = APIRouter(prefix="/accounts", tags=["accounts"], dependencies=Protected)
+
+async def _account_scope_visibility(
+    request: Request, response: Response, include_extended_scopes: bool = False,
+) -> None:
+    vary_capabilities(response)
+    request.state.extended_account_scopes = include_extended_scopes or has_creator_capability(request)
+
+
+router = APIRouter(
+    prefix="/accounts", tags=["accounts"], dependencies=[*Protected, Depends(_account_scope_visibility)],
+)
 _LIMIT = 512 * 1024
 type Label = Annotated[str, Field(min_length=1, max_length=128)]
-type Scope = Literal["like", "bookmark", "collections"]
+type Scope = Literal["like", "bookmark", "collections", "creators"]
 
 
 class AccountPatch(InputModel):
     label: Label = None
     sec_uid: Annotated[str, Field(max_length=2048)] | None = None
     sync_enabled: bool = None
-    sync_scopes: Annotated[list[Scope], Field(max_length=3)] = None
+    sync_scopes: Annotated[list[Scope], Field(max_length=4)] = None
     poll_interval_minutes: Annotated[int, Field(ge=15, le=MAX_POLL_INTERVAL_MINUTES)] = None
     deep_sync_interval_days: Annotated[int, Field(ge=1, le=MAX_DEEP_SYNC_INTERVAL_DAYS)] = None
+
+    sync_creators_enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def consistent_creator_scope(self):
+        if self.sync_creators_enabled is not None and "sync_scopes" in self.model_fields_set:
+            if ("creators" in self.sync_scopes) != self.sync_creators_enabled:
+                raise ValueError("Conflicting creator scope settings")
+        return self
 
     @field_validator("sync_scopes")
     @classmethod
@@ -39,7 +66,7 @@ class AccountCreate(AccountPatch):
     label: Label = "Douyin"
     adapter_name: Annotated[str, Field(min_length=1, max_length=64)] = "f2"
     sync_enabled: bool = True
-    sync_scopes: Annotated[list[Scope], Field(max_length=3)] = Field(
+    sync_scopes: Annotated[list[Scope], Field(max_length=4)] = Field(
         default_factory=lambda: ["like", "bookmark", "collections"]
     )
     poll_interval_minutes: Annotated[int, Field(ge=15, le=MAX_POLL_INTERVAL_MINUTES)] = 120
@@ -56,7 +83,7 @@ class CredentialsInput(InputModel):
     verify_now: bool = True
 
 
-async def _views(session, accounts: list[Account]) -> list[AccountView]:
+async def _views(session, accounts: list[Account], extended: bool) -> list[AccountView]:
     if not accounts:
         return []
     ids = [account.id for account in accounts]
@@ -64,13 +91,17 @@ async def _views(session, accounts: list[Account]) -> list[AccountView]:
     for row in await session.scalars(
         select(SyncCursor).where(SyncCursor.account_id.in_(ids)).order_by(SyncCursor.scope_key)
     ):
-        cursors[row.account_id].append(CursorSummary.model_validate(row))
+        if extended or not row.scope_key.startswith("creator:"):
+            cursors[row.account_id].append(CursorSummary.model_validate(row))
     ownership = select(WorkRelation.account_id, WorkRelation.work_id).where(
         WorkRelation.account_id.in_(ids)
     ).union_all(
         select(Collection.account_id, CollectionItem.work_id).join(
             CollectionItem, CollectionItem.collection_id == Collection.id,
-        ).where(Collection.account_id.in_(ids))
+        ).where(Collection.account_id.in_(ids)),
+        select(Creator.account_id, CreatorWork.work_id).join(
+            CreatorWork, CreatorWork.creator_id == Creator.id,
+        ).where(Creator.account_id.in_(ids)),
     ).subquery()
     works = dict((await session.execute(select(
         ownership.c.account_id, func.count(func.distinct(ownership.c.work_id)),
@@ -78,11 +109,18 @@ async def _views(session, accounts: list[Account]) -> list[AccountView]:
     references = {
         row.id: row for row in await session.execute(account_reference_counts(ids))
     }
+    creator_counts = dict((await session.execute(select(
+        Creator.account_id, func.count(),
+    ).where(Creator.account_id.in_(ids), Creator.state == "active")
+      .group_by(Creator.account_id))).all())
     result = []
     for account in accounts:
         view = AccountView.model_validate(account)
         view.credentials_meta = CredentialsMeta.model_validate_json(account.credentials_meta_json)
-        view.sync_scopes = json.loads(account.sync_scopes_json)
+        scopes = json.loads(account.sync_scopes_json)
+        view.sync_creators_enabled = "creators" in scopes
+        view.sync_scopes = scopes if extended else [scope for scope in scopes if scope != "creators"]
+        view.creators_count = creator_counts.get(account.id, 0)
         view.sync_cursors = cursors[account.id]
         view.is_archived = account.archived_at is not None
         view.works_count = works.get(account.id, 0)
@@ -94,7 +132,10 @@ async def _views(session, accounts: list[Account]) -> list[AccountView]:
 
 async def _account_view(request: Request, account: Account) -> AccountView:
     async with request.app.state.db_manager.read_session() as session:
-        return (await _views(session, [account_by_id(await session.get(Account, account.id))]))[0]
+        return (await _views(
+            session, [account_by_id(await session.get(Account, account.id))],
+            request.state.extended_account_scopes,
+        ))[0]
 
 
 @router.get("")
@@ -103,23 +144,27 @@ async def list_accounts(request: Request, include_archived: bool = False) -> lis
     if not include_archived:
         statement = statement.where(Account.archived_at.is_(None))
     async with request.app.state.db_manager.read_session() as session:
-        return await _views(session, list(await session.scalars(statement)))
+        return await _views(session, list(await session.scalars(statement)), request.state.extended_account_scopes)
 
 
 @router.post("", status_code=201)
 async def create_account(request: Request, data: AccountCreate) -> AccountView:
     if not data.label.strip():
         raise AppError(422, "VALIDATION_ERROR", "Account label cannot be blank")
-    account = await request.app.state.accounts.create(
-        data.label.strip(), data.adapter_name, **data.model_dump(exclude={"label", "adapter_name"})
-    )
+    fields = data.model_dump(exclude={"label", "adapter_name", "sync_creators_enabled"})
+    if data.sync_creators_enabled and "creators" not in fields["sync_scopes"]:
+        fields["sync_scopes"].append("creators")
+    account = await request.app.state.accounts.create(data.label.strip(), data.adapter_name, **fields)
     return await _account_view(request, account)
 
 
 @router.get("/{account_id}")
 async def get_account(request: Request, account_id: IdPath) -> AccountView:
     async with request.app.state.db_manager.read_session() as session:
-        return (await _views(session, [account_by_id(await session.get(Account, account_id))]))[0]
+        return (await _views(
+            session, [account_by_id(await session.get(Account, account_id))],
+            request.state.extended_account_scopes,
+        ))[0]
 
 
 @router.post("/{account_id}/archive")
@@ -149,7 +194,11 @@ async def patch_account(request: Request, account_id: IdPath, data: AccountPatch
         fields["label"] = fields["label"].strip()
         if not fields["label"]:
             raise AppError(422, "VALIDATION_ERROR", "Account label cannot be blank")
-    account = await request.app.state.accounts.patch(account_id, fields)
+    creator_flag = fields.pop("sync_creators_enabled", None)
+    account = await request.app.state.accounts.patch(
+        account_id, fields, sync_creators_enabled=creator_flag,
+        preserve_creator_scope=creator_flag is None and not has_creator_capability(request),
+    )
     return await _account_view(request, account)
 
 

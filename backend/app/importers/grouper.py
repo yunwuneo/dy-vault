@@ -45,6 +45,7 @@ _SUFFIXES = (
     ".info",
 )
 _NUMBERED = re.compile(r"[_\-\s]([0-9]{1,3})$")
+_LIVE_PREFIX = re.compile(r"^live[_\-\s]?([0-9]{1,3})$")
 _CANONICAL_MEDIA = {"video", "cover", "cover_thumb", "avatar", "audio"}
 
 
@@ -62,13 +63,19 @@ def _stem(file: SourceFile, mime: str = "") -> str:
 
 
 def _live(file: SourceFile) -> bool:
-    return file.path.suffix.lower() == ".mp4" and file.path.stem.lower().endswith("_live")
+    stem = file.path.stem.lower()
+    return file.path.suffix.lower() == ".mp4" and (
+        stem.endswith("_live") or bool(_LIVE_PREFIX.fullmatch(stem))
+    )
 
 
 def _slide_number(file: SourceFile) -> int | None:
     stem = file.path.stem.lower().removesuffix("_live")
     if re.fullmatch(r"[0-9]{1,3}", stem):
         return int(stem)
+    match = _LIVE_PREFIX.fullmatch(stem)
+    if match:
+        return int(match[1])
     match = _NUMBERED.search(stem)
     return int(match[1]) if match else None
 
