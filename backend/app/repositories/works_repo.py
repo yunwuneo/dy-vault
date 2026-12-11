@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
@@ -15,6 +16,7 @@ from weakref import WeakValueDictionary
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.collectors.normalizer import UNSUPPORTED_ARTICLE, is_article_item
 from app.db.models import (
     ASSET_ROLES,
     ASSET_STATUSES,
@@ -28,6 +30,7 @@ from app.db.models import (
     DownloadTask,
     MediaAsset,
     SyncJob,
+    SystemEvent,
     Work,
     WorkRelation,
     WorkSnapshot,
@@ -51,6 +54,7 @@ from app.storage.exporter import (
 from app.storage.layout import (
     LibraryLayout,
     asset_filename,
+    is_local_work_id,
     media_extension,
     validate_archive_work_id,
     validate_aweme_id,
@@ -293,6 +297,102 @@ class WorksRepository:
     async def list_works(self, **filters: Any) -> work_query.WorksPage:
         async with self.db.read_session() as session:
             return await work_query.list_works(session, **filters)
+
+    async def ignore_unsupported_work(self, work_id: int, reason: str = UNSUPPORTED_ARTICLE) -> None:
+        """Settle unsupported work while the caller holds its download lock."""
+        async with self.archive_transaction() as (session, affected):
+            work = await session.get(Work, work_id)
+            if work is None or is_local_work_id(work.aweme_id):
+                return
+            now = utc_now()
+            await session.execute(
+                update(DownloadTask)
+                .where(
+                    DownloadTask.work_id == work_id,
+                    DownloadTask.status.in_(("queued", "failed", "url_expired")),
+                )
+                .values(
+                    status="canceled",
+                    next_retry_at=None,
+                    error_code=None,
+                    last_error="Ignored unsupported Douyin article work",
+                    finished_at=now,
+                    updated_at=now,
+                )
+            )
+            assets = await session.execute(
+                update(MediaAsset)
+                .where(MediaAsset.work_id == work_id, MediaAsset.status.in_(("pending", "failed")))
+                .values(status="unavailable", updated_at=now)
+            )
+            await session.execute(
+                update(SystemEvent)
+                .where(
+                    SystemEvent.work_id == work_id,
+                    SystemEvent.category == "download",
+                    SystemEvent.level.in_(("warning", "error")),
+                    SystemEvent.acknowledged_at.is_(None),
+                )
+                .values(acknowledged_at=now)
+            )
+            previous = work.archive_status, work.upstream_reason
+            work.upstream_reason = redact_text(reason)
+            await self.recalculate_archive(session, work, now)
+            if assets.rowcount or previous != (work.archive_status, work.upstream_reason):
+                work.updated_at = now
+                record_change(session, "work", work_id, "upsert", now)
+                affected.add(work_id)
+
+    def _has_article_payload(self, work: Work) -> bool:
+        try:
+            directory = self.layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
+        except ValueError:
+            return False
+        for name in ("raw_latest.json", "raw_initial.json"):
+            try:
+                path = self.layout.work_file(directory / name)
+                with open(
+                    path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW)
+                ) as source:
+                    payload = json.load(source)
+            except (OSError, ValueError, RecursionError):
+                continue
+            if isinstance(payload, Mapping):
+                return is_article_item(payload)
+        return False
+
+    async def ignore_article_if_needed(self, work: Work) -> bool:
+        if is_local_work_id(work.aweme_id):
+            return False
+        try:
+            lock = self.work_lock(work.aweme_id)
+        except ValueError:
+            return False
+        async with lock:
+            if work.upstream_reason == UNSUPPORTED_ARTICLE or await run_file_io(
+                self._has_article_payload, work
+            ):
+                await self.ignore_unsupported_work(work.id)
+                return True
+        return False
+
+    async def cleanup_ignored_article_works(self) -> None:
+        unfinished = select(DownloadTask.id).where(
+            DownloadTask.work_id == Work.id,
+            or_(
+                DownloadTask.status.in_(("queued", "running")),
+                DownloadTask.next_retry_at.is_not(None),
+            ),
+        ).exists()
+        query = select(Work).where(
+            Work.platform == "douyin",
+            ~Work.aweme_id.startswith("local_", autoescape=True),
+            or_(Work.archive_status.in_(("pending", "failed", "partial")), unfinished),
+        )
+        async with self.db.read_session() as session:
+            candidates = (await session.scalars(query)).all()
+        for work in candidates:
+            await self.ignore_article_if_needed(work)
 
     async def upsert_work(
         self,
@@ -551,12 +651,14 @@ class WorksRepository:
         assets = (
             await session.scalars(select(MediaAsset).where(MediaAsset.work_id == work.id))
         ).all()
-        work.archive_status = calculate_archive_status(
-            work.work_type, assets, is_stub=bool(work.is_stub)
-        )
-        work.total_size_bytes = sum(
-            (asset.file_size_bytes or 0) for asset in assets if asset.status == "ready"
-        )
+        ready = [asset for asset in assets if asset.status == "ready"]
+        if work.upstream_reason == UNSUPPORTED_ARTICLE:
+            work.archive_status = "archived" if ready else "metadata_only"
+        else:
+            work.archive_status = calculate_archive_status(
+                work.work_type, assets, is_stub=bool(work.is_stub)
+            )
+        work.total_size_bytes = sum(asset.file_size_bytes or 0 for asset in ready)
         if work.archive_status == "archived" and work.archived_at is None:
             work.archived_at = now
 

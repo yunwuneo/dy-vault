@@ -2,7 +2,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from test_m3_api import API, client_for
 from test_m3_sync import album, finish, page, trigger
 from test_m3_sync import media_files as media_files
@@ -176,6 +176,27 @@ async def test_scoped_collections_authors_work_sorting_jobs_and_stats(vault):
         assert stats.status_code == 200 and stats.json()["total_works"] == 2
         assert stats.json()["total_size_bytes"] == 123
     assert (await client.get(f"{API}/system/stats", params={"account_id": 999})).status_code == 404
+
+
+async def test_work_list_preserves_local_import_and_future_account_sources(vault):
+    app, client, _, account_id, _ = vault
+    work = await app.state.works.upsert_work(**album("100").as_upsert_kwargs())
+    async with app.state.db_manager.write_transaction() as session:
+        # Simulate stored account ownership from a different schema.
+        await session.execute(text("PRAGMA ignore_check_constraints = ON"))
+        try:
+            session.add_all([
+                WorkRelation(account_id=account_id, work_id=work.id, source_type=source)
+                for source in ("future_source", "local_import", "manual_url", "like")
+            ])
+            await session.flush()
+        finally:
+            await session.execute(text("PRAGMA ignore_check_constraints = OFF"))
+
+    response = await client.get(f"{API}/works", params={"account_id": account_id})
+    assert response.status_code == 200, response.text
+    (item,) = response.json()["items"]
+    assert item["accounts"][0]["sources"] == ["like", "manual_url", "local_import", "future_source"]
 
 
 async def test_same_work_ingest_keeps_job_and_observation_scoped(vault):

@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.collectors.base import MEDIA_REFERER, CollectedCollection, CollectedWork, MediaCandidate
 from app.collectors.errors import CollectorError, Unavailability
 from app.storage.exporter import is_valid_full_payload
 from app.storage.layout import validate_aweme_id
+
+ARTICLE_AWEME_TYPES = frozenset({163})
+UNSUPPORTED_ARTICLE = "unsupported_article"
 
 _CODECS = {
     "h264": "h264",
@@ -186,6 +191,44 @@ def _flag(value: Any) -> bool:
     return value is True or (type(value) is int and value != 0)
 
 
+def _article_value(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() not in {"", "{}", "null", "[]"}
+    return isinstance(value, (Mapping, list)) and bool(value)
+
+
+def is_article_item(raw_item: Mapping[str, Any]) -> bool:
+    if _number(raw_item.get("aweme_type")) in ARTICLE_AWEME_TYPES or _flag(raw_item.get("is_article")):
+        return True
+    content = raw_item.get("article_content")
+    if _text(content) or (isinstance(content, Mapping) and content):
+        return True
+    info = raw_item.get("article_info")
+    if isinstance(info, str) and _article_value(info):
+        return True
+    if isinstance(info, Mapping):
+        article_id = _identifier(info.get("article_id"))
+        if (
+            (article_id and article_id.strip() != "0" and _article_value(article_id))
+            or _positive(info.get("article_type"))
+            or any(
+                _article_value(info.get(key))
+                for key in ("article_content", "fe_data", "article_title", "title", "content")
+            )
+        ):
+            return True
+    share = raw_item.get("share_info")
+    shared_url = share.get("share_url") if isinstance(share, Mapping) else None
+    for url in (raw_item.get("share_url"), shared_url):
+        if isinstance(url, str):
+            try:
+                if "/article/" in urlsplit(url.strip()).path:
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
 def work_unavailability(
     item: dict[str, Any],
     *,
@@ -225,6 +268,17 @@ def normalize_aweme_item(
     raw_item: dict[str, Any], *, user_agent: str | None = None
 ) -> CollectedWork:
     aweme_id = validate_aweme_id(_identifier(raw_item.get("aweme_id")) or "")
+    if is_article_item(raw_item):
+        return CollectedWork(
+            aweme_id=aweme_id,
+            work_type="unknown",
+            availability="active",
+            is_stub=True,
+            raw_payload=raw_item,
+            desc_text=_text(raw_item.get("desc")) or "",
+            upstream_reason=UNSUPPORTED_ARTICLE,
+            is_ignored=True,
+        )
     video, author, music, stats = (
         _obj(raw_item.get(key)) for key in ("video", "author", "music", "statistics")
     )

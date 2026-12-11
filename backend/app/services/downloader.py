@@ -18,6 +18,7 @@ from sqlalchemy import or_, select
 
 from app.api.errors import AppError
 from app.collectors.errors import RateLimitedError
+from app.collectors.normalizer import UNSUPPORTED_ARTICLE
 from app.db.models import Account, DownloadTask, MediaAsset, Work, format_utc, utc_now
 from app.repositories.jobs_repo import JobsRepository
 from app.repositories.works_repo import WorksRepository, clear_asset_retries
@@ -222,7 +223,7 @@ class MediaDownloader:
         refresh_budget_exhausted: bool = False,
     ) -> tuple[int, int]:
         async with self.works.work_lock(work.aweme_id):
-            if canceled():
+            if canceled() or await self._is_unsupported_article(work.id):
                 return 0, 0
             original = await self._assets(work.id)
             carry = {}
@@ -308,16 +309,22 @@ class MediaDownloader:
                             for asset_id in expired:
                                 result[asset_id] = Attempt("deferred")
                             expired.clear()
-                        elif not_before is None and await self._refresh(work, set(expired), refresh):
-                            current = await self._assets(work.id)
-                            retry = [
-                                asset for asset in current if asset.id in expired
-                                and asset.status == "pending" and asset.candidate_urls_json != "[]"
-                            ]
-                            retry_carry = {asset_id: task.attempt_count for asset_id, task in expired.items()}
-                            result.update(await attempt_batch(retry, retry_carry, defer_refresh=False))
-                            for asset in retry:
-                                expired.pop(asset.id)
+                        elif not_before is None:
+                            if await self._refresh(work, set(expired), refresh):
+                                current = await self._assets(work.id)
+                                retry = [
+                                    asset for asset in current if asset.id in expired
+                                    and asset.status == "pending" and asset.candidate_urls_json != "[]"
+                                ]
+                                retry_carry = {asset_id: task.attempt_count for asset_id, task in expired.items()}
+                                result.update(await attempt_batch(retry, retry_carry, defer_refresh=False))
+                                for asset in retry:
+                                    expired.pop(asset.id)
+                            elif await self._is_unsupported_article(work.id):
+                                for asset_id in expired:
+                                    result[asset_id] = Attempt("canceled")
+                                expired.clear()
+                                thumb = None
                         await self._schedule_failures(expired.values(), min_not_before=not_before)
                 except RateLimitedError as error:
                     until = format_utc(error.account_cooldown_until)
@@ -342,6 +349,10 @@ class MediaDownloader:
                     outcome.status in {"failed", "url_expired", "needs_refresh"} for outcome in result.values()
                 ),
             )
+
+    async def _is_unsupported_article(self, work_id: int) -> bool:
+        work = await self.works.get_work(work_id)
+        return work is not None and work.upstream_reason == UNSUPPORTED_ARTICLE
 
     async def _due_tasks(self, work_id: int, account_id: int, asset_ids: set[int]) -> dict[int, DownloadTask]:
         async with self.jobs.db.read_session() as session:
@@ -401,7 +412,7 @@ class MediaDownloader:
         if refreshed:
             return True, 0
         current = await self.works.get_work(work.id)
-        if current.availability == "active":
+        if current.availability == "active" and current.upstream_reason != UNSUPPORTED_ARTICLE:
             failures = 0
             for asset in assets:
                 if asset.id not in needs_refresh:

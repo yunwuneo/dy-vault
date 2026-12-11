@@ -327,7 +327,7 @@ class WorkAccountSummary(BaseModel):
     label: str
     nickname: str | None
     archived_at: str | None
-    sources: list[Literal["like", "bookmark", "collection", "manual_url"]]
+    sources: list[str]
     has_present_relation: bool
 
 

@@ -14,13 +14,66 @@ from app.collectors.errors import (
     SessionExpiredError,
     VerificationRequiredError,
 )
-from app.collectors.normalizer import normalize_aweme_item, normalize_collection_item
+from app.collectors.normalizer import (
+    is_article_item,
+    normalize_aweme_item,
+    normalize_collection_item,
+)
 from app.db.migrations import upgrade_database
 from app.db.models import MediaAsset
 from app.db.session import DatabaseManager
 from app.repositories.works_repo import WorksRepository
 from app.storage.exporter import is_valid_full_payload
 from app.storage.layout import LibraryLayout
+
+
+@pytest.mark.parametrize("fields", [
+    {"aweme_type": 163},
+    {"aweme_type": "163"},
+    {"is_article": "true"},
+    {"article_content": "长文"},
+    {"article_content": {"blocks": ["长文"]}},
+    {"article_info": '{"article_type":1}'},
+    {"article_info": {"article_id": 123}},
+    {"article_info": {"article_type": "1"}},
+    {"article_info": {"fe_data": {"blocks": []}}},
+    {"article_info": {"article_title": "标题"}},
+    {"article_info": {"title": "标题"}},
+    {"article_info": {"content": "长文"}},
+    {"article_info": {"article_content": "长文"}},
+    {"share_url": "https://www.douyin.com/article/123?example=1"},
+    {"share_info": {"share_url": "/article/123"}},
+])
+def test_articles_are_ignored_even_if_payload_has_media_metadata(douyin_fixture, fields):
+    item = {**douyin_fixture("works")["h264"], **fields}
+    assert is_article_item(item)
+    work = normalize_aweme_item(item)
+    assert work.is_ignored and work.is_stub
+    assert work.work_type == "unknown" and work.availability == "active"
+    assert work.upstream_reason == "unsupported_article" and work.media_candidates == []
+    assert work.raw_payload == item
+
+
+@pytest.mark.parametrize(("name", "aweme_type"), [
+    ("h264", 0), ("h264", 4), ("album", 2), ("album", 68), ("live", 150),
+])
+@pytest.mark.parametrize("info", [
+    {}, None, " {}", "null", "[]", {"article_type": 0},
+    {"article_id": "0", "article_type": "0", "article_title": " "},
+])
+def test_empty_article_fields_and_paths_in_query_do_not_hide_ordinary_works(
+    douyin_fixture, name, aweme_type, info,
+):
+    item = {
+        **douyin_fixture("works")[name],
+        "aweme_type": aweme_type,
+        "is_article": 0,
+        "article_content": {},
+        "article_info": info,
+        "share_url": "https://www.douyin.com/video/123?redirect=/article/456",
+    }
+    assert not is_article_item(item)
+    assert not normalize_aweme_item(item).is_ignored
 
 
 @pytest.mark.parametrize(

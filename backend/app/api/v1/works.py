@@ -100,7 +100,10 @@ class AuthorAggregate(AuthorView):
     archived_works: int
 
 
-_ACCOUNT_SOURCES = ("like", "bookmark", "collection", "manual_url")
+_ACCOUNT_SOURCES = {
+    source: index
+    for index, source in enumerate(("like", "bookmark", "collection", "manual_url", "local_import"))
+}
 
 
 async def _summaries(request: Request, session, works: list[Work]) -> list[WorkSummary]:
@@ -144,7 +147,9 @@ async def _summaries(request: Request, session, works: list[Work]) -> list[WorkS
         view = WorkSummary.model_validate(work)
         view.accounts = list(owners[work.id].values())
         for owner in view.accounts:
-            owner.sources.sort(key=_ACCOUNT_SOURCES.index)
+            owner.sources.sort(
+                key=lambda source: (_ACCOUNT_SOURCES.get(source, len(_ACCOUNT_SOURCES)), source)
+            )
         view.is_local_id = is_local_work_id(work.aweme_id)
         view.hashtags = json.loads(work.hashtags_json)
         view.cover_thumb_url = by_work.get((work.id, "cover_thumb"))

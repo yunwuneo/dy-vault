@@ -101,6 +101,7 @@ class CollectedWork:
     share_url: str | None = None
     upstream_reason: str | None = None
     media_candidates: list[MediaCandidate] = field(default_factory=list)
+    is_ignored: bool = False
 
     def as_upsert_kwargs(self, include_video_audio_track: bool = False) -> dict[str, Any]:
         """Build keyword arguments for the M1 WorksRepository.upsert_work method."""
@@ -112,6 +113,7 @@ class CollectedWork:
             "raw_payload",
             "upstream_reason",
             "media_candidates",
+            "is_ignored",
         }
         return {
             "aweme_id": self.aweme_id,

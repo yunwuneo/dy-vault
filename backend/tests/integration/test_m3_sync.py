@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 
 import httpx
@@ -17,9 +18,10 @@ from app.collectors.base import (
     SessionHealth,
 )
 from app.collectors.errors import CollectorError, SessionExpiredError, VerificationRequiredError
+from app.collectors.normalizer import normalize_aweme_item
 from app.collectors.registry import CollectorRegistry
 from app.config import Settings
-from app.db.models import DownloadTask, SyncJob, format_utc
+from app.db.models import DownloadTask, SyncJob, format_utc, utc_now
 from app.main import create_app
 from app.repositories import works_repo
 from app.services.downloader import DiskSpaceLowError
@@ -72,6 +74,10 @@ def stub(aweme_id: str) -> CollectedWork:
         True,
         {"aweme_id": aweme_id},
     )
+
+
+def article(aweme_id: str) -> CollectedWork:
+    return normalize_aweme_item({"aweme_id": aweme_id, "aweme_type": 163})
 
 
 def page(items=(), next_cursor=None):
@@ -315,6 +321,44 @@ async def test_tail_resume_accepts_cursors_already_seen_in_the_head(vault):
     assert {item["aweme_id"] for item in await works(client)} == {"100", "200", "300"}
 
 
+async def test_article_in_sync_page_preserves_incremental_early_stop(vault):
+    app, client, adapter, account_id, calls = vault
+    adapter.pages = {None: page([stub("100"), stub("200")])}
+    await finish(client, await trigger(client, account_id))
+    response = await client.patch(f"{API}/settings", json={"incremental_stop_threshold": 2})
+    assert response.status_code == 200
+
+    adapter.page_calls.clear()
+    adapter.pages = {
+        None: page([stub("100"), article("300"), stub("200")], "tail"),
+        "tail": page([stub("400")]),
+    }
+    job = await finish(client, await trigger(client, account_id))
+    assert (job["status"], job["pages_fetched"], job["works_seen"]) == ("succeeded", 1, 2)
+    assert adapter.page_calls == [None]
+    assert {work["aweme_id"] for work in await works(client)} == {"100", "200"}
+    assert not list(app.state.library_layout.root.glob("works/*/300"))
+    assert not calls
+    assert (await client.get(f"{API}/downloads")).json()["total"] == 0
+    assert (await client.get(f"{API}/events", params={"category": "download"})).json()["total"] == 0
+
+
+async def test_deep_sync_keeps_existing_article_relation_present(vault):
+    app, client, adapter, account_id, calls = vault
+    work = await app.state.works.upsert_work(**album("100").as_upsert_kwargs())
+    await app.state.works.upsert_work_relation(account_id, work.id, "like")
+    adapter.pages = {None: page([article("100")])}
+
+    job = await finish(client, await trigger(client, account_id, mode="deep"))
+    assert (job["status"], job["works_disappeared"]) == ("succeeded", 0)
+    detail = (await client.get(f"{API}/works/{work.id}")).json()
+    assert detail["relations"][0]["state"] == "present"
+    assert (detail["archive_status"], detail["upstream_reason"]) == (
+        "metadata_only", "unsupported_article",
+    )
+    assert not calls
+
+
 @pytest.mark.parametrize("scope", ["like", "manual_url"])
 async def test_adapter_cursor_error_keeps_its_code_and_account_active(vault, scope):
     _, client, adapter, account_id, _ = vault
@@ -524,6 +568,62 @@ async def test_expired_refresh_trips_verification_and_stops_pagination(vault):
     downloads = (await client.get(f"{API}/downloads", params={"status": "url_expired"})).json()
     assert downloads["total"] == 5
     assert {item["aweme_id"] for item in downloads["items"]} == {"100"}
+
+
+@pytest.mark.parametrize("auto_retry", [False, True])
+async def test_refresh_identifies_article_without_scheduling_another_failure(vault, auto_retry):
+    app, client, adapter, account_id, calls = vault
+    original = album("100", folder="expired")
+    adapter.detail["100"] = article("100")
+    if auto_retry:
+        work = await app.state.works.upsert_work(**original.as_upsert_kwargs())
+        image = next(
+            asset for asset in await app.state.downloader._assets(work.id)
+            if asset.role == "image_slide"
+        )
+        await app.state.works.set_asset_status(image.id, "failed")
+        async with app.state.db_manager.write_transaction() as session:
+            session.add(DownloadTask(
+                work_id=work.id, asset_id=image.id, account_id=account_id, status="url_expired",
+                error_code="DOWNLOAD_URL_EXPIRED", next_retry_at=utc_now(), finished_at=utc_now(),
+            ))
+        await app.state.scheduler.tick()
+        jobs = (await client.get(f"{API}/jobs", params={"scope": "retry_downloads"})).json()["items"]
+        (retry,) = jobs
+        job_id = retry["id"]
+    else:
+        adapter.pages = {None: page([original])}
+        job_id = await trigger(client, account_id)
+
+    job = await finish(client, job_id)
+    assert (job["status"], job["assets_failed"], job["assets_downloaded"]) == ("succeeded", 0, 0)
+    assert adapter.detail_calls == ["100"]
+    assert sorted(path for path, _ in calls) == ([] if auto_retry else ["/expired/1", "/expired/cover"])
+    (work,) = await works(client)
+    assert (work["archive_status"], work["upstream_reason"]) == ("metadata_only", "unsupported_article")
+    tasks = (await client.get(f"{API}/downloads")).json()["items"]
+    assert tasks and all(task["status"] == "canceled" and task["next_retry_at"] is None for task in tasks)
+    assert (await client.get(f"{API}/events", params={"category": "download"})).json()["total"] == 0
+
+
+async def test_manual_ingest_keeps_article_metadata_without_download_tasks(vault):
+    _, client, adapter, account_id, calls = vault
+    adapter.detail["100"] = article("100")
+    response = await client.post(
+        f"{API}/works/ingest",
+        json={"account_id": account_id, "input_text": "https://www.douyin.com/note/100"},
+    )
+    assert response.status_code == 202, response.text
+    record = response.json()
+    job = await finish(client, record["job_id"])
+    assert (job["status"], job["works_created"], job["assets_failed"]) == ("succeeded", 1, 0)
+    detail = (await client.get(f"{API}/works/{record['work_id']}")).json()
+    assert detail["is_stub"] and detail["availability"] == "active"
+    assert (detail["archive_status"], detail["upstream_reason"]) == ("metadata_only", "unsupported_article")
+    assert detail["accounts"][0]["sources"] == ["manual_url"]
+    assert detail["media_assets"] == [] and not calls
+    assert (await client.get(f"{API}/downloads")).json()["total"] == 0
+    assert (await client.get(f"{API}/events", params={"category": "download"})).json()["total"] == 0
 
 
 async def test_ingest_idempotency_mirror_guards_and_raw(vault):
@@ -921,6 +1021,114 @@ async def test_only_generic_retry_job_suppresses_startup_recovery(vault, stage):
         assert (await finish(client, recovery["id"]))["status"] == "succeeded"
 
 
+@pytest.mark.parametrize("has_ready_asset", [False, True])
+async def test_startup_cancels_legacy_article_retries_and_acks_download_alerts(
+    vault, image_bytes, has_ready_asset,
+):
+    app, client, adapter, account_id, calls = vault
+    repo = app.state.works
+    legacy = album("100")
+    work = await repo.upsert_work(**replace(
+        legacy, raw_payload={**legacy.raw_payload, "aweme_type": 163},
+    ).as_upsert_kwargs())
+    layout = app.state.library_layout
+    directory = layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
+    initial, latest = directory / "raw_initial.json", directory / "raw_latest.json"
+    assets = {asset.role: asset for asset in await app.state.downloader._assets(work.id)}
+    if has_ready_asset:
+        latest.write_text("invalid JSON")
+        ready_path = directory / "images/001.png"
+        ready_path.parent.mkdir()
+        ready_path.write_bytes(image_bytes)
+        await repo.set_asset_status(
+            assets["image_slide"].id, "ready", rel_path=ready_path.relative_to(layout.root),
+            mime_type="image/png", file_size_bytes=len(image_bytes), sha256=sha256(image_bytes).hexdigest(),
+        )
+    original_payloads = initial.read_bytes(), latest.read_bytes()
+    cover = assets["cover_origin"]
+    await repo.set_asset_status(cover.id, "failed")
+    async with app.state.db_manager.write_transaction() as session:
+        interrupted = SyncJob(
+            account_id=account_id, scope="like", mode="incremental", trigger="manual",
+            status="failed", error_code="STARTUP_RECOVERY",
+        )
+        session.add(interrupted)
+        await session.flush()
+        session.add_all([
+            DownloadTask(job_id=interrupted.id, work_id=work.id, asset_id=cover.id),
+            DownloadTask(
+                work_id=work.id, asset_id=cover.id, account_id=account_id, status="url_expired",
+                error_code="DOWNLOAD_URL_EXPIRED", next_retry_at=utc_now(),
+            ),
+            DownloadTask(work_id=work.id, asset_id=cover.id, status="failed", error_code="DOWNLOAD_TIMEOUT"),
+        ])
+    alert = await app.state.notifier.notify(
+        "warning", "download", "DOWNLOAD_URL_EXPIRED", "Fixture", account_id=account_id, work_id=work.id,
+    )
+    unrelated = await app.state.notifier.notify(
+        "warning", "availability", "FIXTURE", "Fixture", account_id=account_id, work_id=work.id,
+    )
+
+    await app.state.coordinator.start()
+
+    detail = (await client.get(f"{API}/works/{work.id}")).json()
+    assert detail["upstream_reason"] == "unsupported_article"
+    assert detail["archive_status"] == ("archived" if has_ready_asset else "metadata_only")
+    statuses = {asset["role"]: asset["status"] for asset in detail["media_assets"]}
+    assert statuses == {
+        "image_slide": "ready" if has_ready_asset else "unavailable", "cover_origin": "unavailable",
+    }
+    assert (initial.read_bytes(), latest.read_bytes()) == original_payloads
+    if has_ready_asset:
+        assert ready_path.read_bytes() == image_bytes
+    tasks = (await client.get(f"{API}/downloads")).json()["items"]
+    assert len(tasks) == 3
+    for task in tasks:
+        assert task["status"] == "canceled" and task["next_retry_at"] is None
+        assert task["error_code"] is None
+        assert task["last_error"] == "Ignored unsupported Douyin article work"
+    alerts = (await client.get(f"{API}/events")).json()["items"]
+    ack = {event["id"]: event["acknowledged_at"] for event in alerts}
+    assert ack[alert.id] is not None and ack[unrelated.id] is None
+    assert (await client.get(f"{API}/jobs", params={"scope": "retry_downloads"})).json()["total"] == 0
+    assert not calls and not adapter.detail_calls
+
+
+@pytest.mark.parametrize("auto_retry", [False, True])
+async def test_article_raw_payload_stops_retries_before_downloading(vault, auto_retry):
+    app, client, adapter, account_id, calls = vault
+    repo = app.state.works
+    legacy = album("100")
+    work = await repo.upsert_work(**replace(
+        legacy, raw_payload={**legacy.raw_payload, "aweme_type": 163},
+    ).as_upsert_kwargs())
+    await repo.upsert_work_relation(account_id, work.id, "like")
+    image = next(
+        asset for asset in await app.state.downloader._assets(work.id)
+        if asset.role == "image_slide"
+    )
+    await repo.set_asset_status(image.id, "failed")
+    async with app.state.db_manager.write_transaction() as session:
+        session.add(DownloadTask(
+            work_id=work.id, asset_id=image.id, account_id=account_id, status="failed",
+            error_code="DOWNLOAD_TIMEOUT", next_retry_at=utc_now(),
+        ))
+    if auto_retry:
+        await app.state.scheduler.tick()
+        (queued,) = (await client.get(f"{API}/jobs", params={"scope": "retry_downloads"})).json()["items"]
+        job_id = queued["id"]
+    else:
+        response = await client.post(f"{API}/works/{work.id}/retry")
+        assert response.status_code == 202, response.text
+        job_id = response.json()["id"]
+
+    job = await finish(client, job_id)
+    assert (job["status"], job["assets_downloaded"], job["assets_failed"]) == ("succeeded", 0, 0)
+    assert not calls and not adapter.detail_calls
+    (task,) = (await client.get(f"{API}/downloads")).json()["items"]
+    assert task["status"] == "canceled" and task["next_retry_at"] is None
+
+
 async def test_duplicate_identity_and_decryption_failure_are_handled(vault):
     from app.db.models import Account
     from app.security.crypto import CredentialCipher
@@ -961,9 +1169,6 @@ async def test_consecutive_upstream_failures_pause_unhealthy_account(vault):
 
 
 async def test_scheduled_retry_consumes_exact_assets_and_advances_failed_refresh(vault):
-    from app.collectors.errors import CollectorError
-    from app.db.models import utc_now
-
     app, client, adapter, account_id, calls = vault
     original = album("100", folder="expired")
     cover = album("100").media_candidates[1]

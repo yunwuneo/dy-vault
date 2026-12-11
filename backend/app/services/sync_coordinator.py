@@ -176,6 +176,7 @@ class SyncCoordinator:
             self._slots.notify_all()
 
     async def start(self) -> None:
+        await self.works.cleanup_ignored_article_works()
         queued_retry = aliased(SyncJob)
         async with self.jobs.db.read_session() as session:
             queued = list(
@@ -599,6 +600,10 @@ class SyncCoordinator:
                 raise CursorLoop from error
             run.refresh_failures += 1
             return False
+        if detail.is_ignored:
+            # The downloader holds the work lock while refreshing its URLs.
+            await self.works.ignore_unsupported_work(work.id)
+            return False
         current = await self._persist(detail)
         if current.availability == "active":
             async with self.jobs.db.read_session() as session:
@@ -659,6 +664,7 @@ class SyncCoordinator:
         existing = await self._lookup(aweme_id)
         if existing and existing.archive_status == "archived":
             return
+        ignored = False
         try:
             detail = await run.adapter.fetch_work_detail(run.credentials, aweme_id)
             if detail.aweme_id != aweme_id:
@@ -666,7 +672,11 @@ class SyncCoordinator:
         except ContentUnavailableError as error:
             work = await self._unavailable(aweme_id, error)
         else:
-            work = await self._persist(detail)
+            ignored = detail.is_ignored
+            work = existing if ignored and existing else await self._persist(detail)
+            if ignored:
+                async with self.works.work_lock(aweme_id):
+                    await self.works.ignore_unsupported_work(work.id)
         await self._change(
             run.job,
             works_seen=1,
@@ -674,9 +684,10 @@ class SyncCoordinator:
                 existing is None or (existing.is_stub and existing.archive_status == "pending")
             ),
             works_updated=int(existing is not None and existing.archive_status != "pending"),
-            current_stage="downloading",
+            current_stage=run.job.current_stage if ignored else "downloading",
         )
-        await self._download(run, work)
+        if not ignored:
+            await self._download(run, work)
 
     async def _retry_due(self, run: Run) -> None:
         if not self.settings.current.download_auto_retry_enabled:
@@ -706,7 +717,11 @@ class SyncCoordinator:
                 targets.setdefault(work.id, (work, set()))[1].add(asset_id)
         await self._change(run.job, current_stage="downloading")
         for work, asset_ids in targets.values():
-            if not is_local_work_id(work.aweme_id) and self.settings.current.download_auto_retry_enabled:
+            if (
+                not is_local_work_id(work.aweme_id)
+                and self.settings.current.download_auto_retry_enabled
+                and not await self.works.ignore_article_if_needed(work)
+            ):
                 await self._download(run, work, due_asset_ids=asset_ids)
 
     async def _retry(self, run: Run, stage: str | None) -> None:
@@ -754,7 +769,7 @@ class SyncCoordinator:
             works = list(await session.scalars(wanted.order_by(Work.id)))
         await self._change(run.job, current_stage="downloading")
         for work in works:
-            if not is_local_work_id(work.aweme_id):
+            if not is_local_work_id(work.aweme_id) and not await self.works.ignore_article_if_needed(work):
                 await self._download(
                     run, work, failed_only=failed_only, reset_attempts=failed_only or specific_work,
                 )
@@ -987,7 +1002,10 @@ class SyncCoordinator:
             run.check_canceled()
             existing = await self._lookup(item.aweme_id)
             known = False
-            if existing and existing.archive_status in {"archived", "metadata_only"}:
+            if existing and (
+                item.is_ignored and job.mode == "deep"
+                or not item.is_ignored and existing.archive_status in {"archived", "metadata_only"}
+            ):
                 async with self.jobs.db.read_session() as session:
                     known = bool(
                         await session.scalar(
@@ -997,12 +1015,24 @@ class SyncCoordinator:
                             )
                         )
                     )
-            streak = streak + 1 if known else 0
-            if not tail and streak >= self.settings.current.incremental_stop_threshold:
-                early = streak
-            work = await self._persist(item)
-            created += existing is None
-            updated += existing is not None
+            if item.is_ignored:
+                if existing is None:
+                    continue
+                async with self.works.work_lock(item.aweme_id):
+                    await self.works.ignore_unsupported_work(existing.id)
+                downloads.pop(existing.id, None)
+                if not known:
+                    continue
+                # Keep an existing relation seen during deep reconciliation.
+                work = existing
+            else:
+                streak = streak + 1 if known else 0
+                if not tail and streak >= self.settings.current.incremental_stop_threshold:
+                    early = streak
+                work = await self._persist(item)
+                created += existing is None
+                updated += existing is not None
+                downloads[work.id] = work
             position = {"backfill": True} if tail else {"offset_in_scope": offset + index}
             if dimension.collection:
                 await self.works.upsert_collection_item(
@@ -1019,7 +1049,6 @@ class SyncCoordinator:
                     job_id=job.id,
                     **position,
                 )
-            downloads[work.id] = work
         for work in downloads.values():
             await self._download(run, work)
         return created, updated, early or streak
