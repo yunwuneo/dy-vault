@@ -42,6 +42,14 @@ from app.security.crypto import CredentialCipher, CredentialDecryptionError
 from app.security.url_guard import DOUYIN_ALLOWED_DOMAINS, sanitize_and_validate_url
 from app.services.event_bus import EventBus
 from app.services.notifier import Notifier
+from app.services.quiet_hours import (
+    DEFAULT_TZ_OFFSET_MINUTES,
+    parse_quiet_hours_json,
+    serialize_quiet_hours,
+    validate_quiet_hours_policy,
+    validate_quiet_windows,
+    validate_tz_offset_minutes,
+)
 from app.services.runtime_settings import SettingsStore
 
 AUTH_FAILURES = {
@@ -185,6 +193,20 @@ class AccountService:
             fields["sec_uid"] = normalize_sec_uid(fields["sec_uid"])
         if "sync_scopes" in fields:
             fields["sync_scopes_json"] = json.dumps(fields.pop("sync_scopes"))
+        raw_enabled = fields.pop("quiet_hours_enabled", False)
+        if not isinstance(raw_enabled, bool):
+            raise AppError(422, "VALIDATION_ERROR", "quiet_hours_enabled must be a boolean")
+        raw_windows = fields.pop("quiet_hours", ())
+        raw_tz_offset = fields.pop("quiet_hours_tz_offset_minutes", DEFAULT_TZ_OFFSET_MINUTES)
+        try:
+            windows = validate_quiet_windows(raw_windows)
+            validate_quiet_hours_policy(raw_enabled, windows)
+            tz_offset = validate_tz_offset_minutes(raw_tz_offset)
+        except ValueError as error:
+            raise AppError(422, "VALIDATION_ERROR", str(error)) from None
+        fields["quiet_hours_enabled"] = int(raw_enabled)
+        fields["quiet_hours_json"] = serialize_quiet_hours(windows)
+        fields["quiet_hours_tz_offset_minutes"] = tz_offset
         try:
             return await self.jobs.create_account(label, adapter_name=adapter_name, **fields)
         except IntegrityError:
@@ -209,6 +231,7 @@ class AccountService:
         self, account_id: int, fields: dict, *, preserve_creator_scope: bool = False,
         sync_creators_enabled: bool | None = None,
     ) -> Account:
+        fields = dict(fields)
         async with self.lock(account_id):
             account = await self.get(account_id)
             if fields.keys() - {"label"} or sync_creators_enabled is not None:
@@ -225,6 +248,38 @@ class AccountService:
                 if sync_creators_enabled:
                     scopes.append("creators")
                 fields["sync_scopes_json"] = json.dumps(scopes)
+            if fields.keys() & {
+                "quiet_hours_enabled",
+                "quiet_hours",
+                "quiet_hours_tz_offset_minutes",
+            }:
+                has_enabled = "quiet_hours_enabled" in fields
+                if has_enabled:
+                    raw_enabled = fields.pop("quiet_hours_enabled")
+                    if not isinstance(raw_enabled, bool):
+                        raise AppError(
+                            422, "VALIDATION_ERROR", "quiet_hours_enabled must be a boolean"
+                        )
+                    effective_enabled = raw_enabled
+                else:
+                    effective_enabled = bool(account.quiet_hours_enabled)
+
+                try:
+                    if "quiet_hours" in fields:
+                        effective_windows = validate_quiet_windows(fields.pop("quiet_hours"))
+                        fields["quiet_hours_json"] = serialize_quiet_hours(effective_windows)
+                    else:
+                        effective_windows = parse_quiet_hours_json(account.quiet_hours_json)
+                    validate_quiet_hours_policy(effective_enabled, effective_windows)
+                    if "quiet_hours_tz_offset_minutes" in fields:
+                        fields["quiet_hours_tz_offset_minutes"] = validate_tz_offset_minutes(
+                            fields["quiet_hours_tz_offset_minutes"]
+                        )
+                except ValueError as error:
+                    raise AppError(422, "VALIDATION_ERROR", str(error)) from None
+
+                if has_enabled:
+                    fields["quiet_hours_enabled"] = int(effective_enabled)
             return await self.update(account, **fields)
 
     async def archive(self, account_id: int, enqueue_lock: asyncio.Lock, jitter: dict) -> Account:

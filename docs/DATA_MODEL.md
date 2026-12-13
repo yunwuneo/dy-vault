@@ -62,6 +62,9 @@ erDiagram
 | `sync_scopes_json` | `TEXT NOT NULL DEFAULT '["like","bookmark","collections"]'` | 启用的同步维度数组 |
 | `poll_interval_minutes` | `INTEGER NOT NULL DEFAULT 120` | 增量轮询基准间隔（分钟） |
 | `deep_sync_interval_days` | `INTEGER NOT NULL DEFAULT 7` | 低频深扫对账间隔（天） |
+| `quiet_hours_enabled` | `INTEGER NOT NULL DEFAULT 0 CHECK (quiet_hours_enabled IN (0, 1))` | `0/1` 是否启用闲时休眠（休眠窗口内跳过定时同步与定时下载重试） |
+| `quiet_hours_json` | `TEXT NOT NULL DEFAULT '[]'` | 闲时休眠时段紧凑 JSON 数组，最多 3 个时段：`[{"start":"HH:MM","end":"HH:MM"},...]`；启用时至少需配置 1 个时段，且合并后不可覆盖全天 24 小时 |
+| `quiet_hours_tz_offset_minutes` | `INTEGER NOT NULL DEFAULT 480 CHECK (quiet_hours_tz_offset_minutes BETWEEN -720 AND 840)` | 休眠时段判定所用固定时区偏移（`local - UTC` 分钟数，默认 `480` 即 `UTC+8`） |
 | `created_at` | `TEXT NOT NULL` | 创建时间 |
 | `updated_at` | `TEXT NOT NULL` | 更新时间 |
 

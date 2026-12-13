@@ -1,10 +1,11 @@
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.db.models import ACCOUNT_AUTH_STATUSES, DOWNLOAD_STATUSES, EVENT_CATEGORIES, EVENT_LEVELS
 from app.services.download_retry import RetryState
+from app.services.quiet_hours import DEFAULT_TZ_OFFSET_MINUTES, parse_time_minutes
 
 type AuthMode = Literal["local", "password"]
 type AccountStatus = Literal[*ACCOUNT_AUTH_STATUSES]
@@ -239,6 +240,23 @@ class CredentialsMeta(BaseModel):
     detected_format: str | None = None
 
 
+class QuietHoursWindow(InputModel):
+    start: str
+    end: str
+
+    @field_validator("start", "end")
+    @classmethod
+    def validate_time(cls, value: str) -> str:
+        parse_time_minutes(value)
+        return value
+
+    @model_validator(mode="after")
+    def validate_distinct(self) -> "QuietHoursWindow":
+        if self.start == self.end:
+            raise ValueError("Quiet hours window start and end cannot be equal")
+        return self
+
+
 class AccountView(RowModel):
     archived_at: str | None = None
     is_archived: bool = False
@@ -266,6 +284,11 @@ class AccountView(RowModel):
     )
     poll_interval_minutes: int
     deep_sync_interval_days: int
+    quiet_hours_enabled: bool = False
+    quiet_hours: list[QuietHoursWindow] = Field(default_factory=list)
+    quiet_hours_tz_offset_minutes: int = DEFAULT_TZ_OFFSET_MINUTES
+    quiet_hours_active: bool = False
+    quiet_hours_until: str | None = None
     sync_cursors: list[CursorSummary] = Field(default_factory=list)
     created_at: str
     updated_at: str

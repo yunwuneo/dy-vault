@@ -132,6 +132,11 @@ export interface CredentialsMeta {
   detected_format: string | null
 }
 export interface AccountView {
+  quiet_hours_enabled: boolean
+  quiet_hours: QuietHoursWindow[]
+  quiet_hours_tz_offset_minutes: number
+  quiet_hours_active: boolean
+  quiet_hours_until: string | null
   archived_at: string | null
   is_archived: boolean
   works_count: number
@@ -160,7 +165,8 @@ export interface AccountView {
   created_at: string
   updated_at: string
 }
-export type AccountPatch = Partial<Pick<AccountView, 'label' | 'sec_uid' | 'sync_enabled' | 'sync_scopes' | 'poll_interval_minutes' | 'deep_sync_interval_days'>>
+export type QuietHoursWindow = { start: string; end: string }
+export type AccountPatch = Partial<Pick<AccountView, 'label' | 'sec_uid' | 'sync_enabled' | 'sync_scopes' | 'poll_interval_minutes' | 'deep_sync_interval_days' | 'quiet_hours_enabled' | 'quiet_hours' | 'quiet_hours_tz_offset_minutes'>>
 export type AccountCreate = AccountPatch & { adapter_name?: string }
 export interface CredentialsInput {
   raw: string

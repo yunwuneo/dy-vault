@@ -20,6 +20,7 @@ from app.db.models import (
 )
 from app.repositories.auth_repo import SqlSessionStore
 from app.services.download_retry import due_retry_conditions
+from app.services.quiet_hours import is_account_in_quiet_hours
 from app.services.runtime_settings import MAX_DEEP_SYNC_INTERVAL_DAYS, MAX_POLL_INTERVAL_MINUTES
 from app.services.sync_coordinator import ACTIVE_JOB_STATUSES, SyncCoordinator
 from app.storage.disk_space import DiskSpaceLowError
@@ -119,6 +120,13 @@ class SyncScheduler:
             due = []
             jitter = self.coordinator.settings.current.jitter_minutes
             for account, any_run, last_deep in rows:
+                if is_account_in_quiet_hours(
+                    account.quiet_hours_enabled,
+                    account.quiet_hours_json,
+                    account.quiet_hours_tz_offset_minutes,
+                    now,
+                ):
+                    continue
                 base = parse_utc(account.credentials_updated_at or account.created_at)
                 deep_due = parse_utc(last_deep) if last_deep else base
                 last_run = parse_utc(any_run) if any_run else None
@@ -150,9 +158,15 @@ class SyncScheduler:
         except (DiskSpaceLowError, StorageUnavailableError, StorageWriteFrozenError):
             return
         async with coordinator.jobs.db.read_session() as session:
-            accounts = list(
-                await session.scalars(
-                    select(DownloadTask.account_id)
+            rows = (
+                await session.execute(
+                    select(
+                        Account.id,
+                        Account.quiet_hours_enabled,
+                        Account.quiet_hours_json,
+                        Account.quiet_hours_tz_offset_minutes,
+                    )
+                    .select_from(DownloadTask)
                     .join(Account, Account.id == DownloadTask.account_id)
                     .join(MediaAsset, MediaAsset.id == DownloadTask.asset_id)
                     .join(Work, Work.id == DownloadTask.work_id)
@@ -160,16 +174,26 @@ class SyncScheduler:
                         *due_retry_conditions(format_utc(now)),
                         ~select(SyncJob.id)
                         .where(
-                            SyncJob.account_id == DownloadTask.account_id,
+                            SyncJob.account_id == Account.id,
                             SyncJob.scope == "retry_downloads",
                             SyncJob.status.in_(ACTIVE_JOB_STATUSES),
                         )
                         .exists(),
                     )
-                    .group_by(DownloadTask.account_id)
-                    .order_by(func.min(DownloadTask.next_retry_at), DownloadTask.account_id)
+                    .group_by(
+                        Account.id,
+                        Account.quiet_hours_enabled,
+                        Account.quiet_hours_json,
+                        Account.quiet_hours_tz_offset_minutes,
+                    )
+                    .order_by(func.min(DownloadTask.next_retry_at), Account.id)
                 )
-            )
+            ).all()
+        accounts = [
+            account_id
+            for account_id, enabled, quiet_hours_json, tz_offset in rows
+            if not is_account_in_quiet_hours(enabled, quiet_hours_json, tz_offset, now)
+        ]
         for account_id in accounts:
             try:
                 await coordinator.enqueue(

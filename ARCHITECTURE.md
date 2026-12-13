@@ -172,6 +172,7 @@ flowchart TB
 │   │   │   ├── ingest_service.py
 │   │   │   ├── url_resolver.py     # 分享文案抽取 + 经 url_guard 逐跳解析纯数字 aweme_id（禁走 f2 短链展开）
 │   │   │   ├── downloader.py
+│   │   │   ├── quiet_hours.py      # 账号闲时休眠时段校验、跨午夜区间合并与休眠态评估（纯标准库）
 │   │   │   ├── scheduler.py
 │   │   │   ├── event_bus.py
 │   │   │   ├── notifier.py         # Notifier Protocol + MVP InAppEventNotifier
@@ -332,7 +333,7 @@ class CollectorAdapter(Protocol):
 | `ContentUnavailableError` | `is_delete == true`、`private_status != 0`、`filter_reason == "story_25_filter"` 或受限状态 | 仅更新该单条作品的 `availability` 与 `raw_tombstone.json`，绝不覆写已归档媒体/有效 JSON | 否（不中断整个同步任务） |
 
 ### 6.3 账号认证与熔断状态机
-> `accounts.sync_enabled` 仅代表用户的定时同步偏好开关，`accounts.auth_status` 代表运行时认证/熔断状态；调度器**仅**向满足 `sync_enabled = 1 AND auth_status = 'active' AND (cooldown_until IS NULL OR cooldown_until <= now)` 的账号派发定时任务。
+> `accounts.sync_enabled` 仅代表用户的定时同步偏好开关，`accounts.auth_status` 代表运行时认证/熔断状态；调度器**仅**向满足 `sync_enabled = 1 AND auth_status = 'active' AND (cooldown_until IS NULL OR cooldown_until <= now)` 且当前未处于账号闲时休眠时段（`quiet_hours.py` 评估）的账号派发定时任务。闲时休眠门控严格收口在 `services/scheduler.py`：在休眠窗口内跳过定时增量/深扫（不刷新抖动状态）及定时下载自动重试（保留 `next_retry_at` 延后至出窗口后执行），不影响任何手动触发操作或运行中任务。
 
 ```mermaid
 stateDiagram-v2

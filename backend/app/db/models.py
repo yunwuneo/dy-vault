@@ -7,6 +7,7 @@ from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     Index,
+    Integer,
     Text,
     UniqueConstraint,
     column,
@@ -120,6 +121,29 @@ class Account(RowId, Base):
     )
     poll_interval_minutes: Mapped[int] = mapped_column(server_default="120")
     deep_sync_interval_days: Mapped[int] = mapped_column(server_default="7")
+    quiet_hours_enabled: Mapped[int] = mapped_column(
+        Integer,
+        CheckConstraint("quiet_hours_enabled IN (0, 1)", name="ck_accounts_quiet_hours_enabled"),
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    quiet_hours_json: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="[]",
+        server_default="[]",
+    )
+    quiet_hours_tz_offset_minutes: Mapped[int] = mapped_column(
+        Integer,
+        CheckConstraint(
+            "quiet_hours_tz_offset_minutes BETWEEN -720 AND 840",
+            name="ck_accounts_quiet_hours_tz_offset",
+        ),
+        nullable=False,
+        default=480,
+        server_default=text("480"),
+    )
     created_at: Mapped[str] = mapped_column(default=utc_now)
     updated_at: Mapped[str] = mapped_column(default=utc_now)
 

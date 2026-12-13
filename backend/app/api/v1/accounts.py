@@ -1,14 +1,21 @@
 import json
 from collections import defaultdict
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request, Response
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import Field, StrictBool, StrictInt, ValidationError, field_validator, model_validator
 from sqlalchemy import func, select
 
 from app.api.errors import AppError
 from app.api.v1.common import IdPath, Protected, has_creator_capability, vary_capabilities
-from app.api.v1.schemas import AccountView, CredentialsMeta, CursorSummary, InputModel
+from app.api.v1.schemas import (
+    AccountView,
+    CredentialsMeta,
+    CursorSummary,
+    InputModel,
+    QuietHoursWindow,
+)
 from app.db.models import (
     Account,
     Collection,
@@ -17,8 +24,19 @@ from app.db.models import (
     CreatorWork,
     SyncCursor,
     WorkRelation,
+    format_utc,
 )
 from app.services.account_service import account_by_id, account_reference_counts
+from app.services.quiet_hours import (
+    DEFAULT_TZ_OFFSET_MINUTES,
+    MAX_QUIET_HOURS_WINDOWS,
+    MAX_TZ_OFFSET_MINUTES,
+    MIN_TZ_OFFSET_MINUTES,
+    evaluate_quiet_hours,
+    parse_quiet_hours_json,
+    validate_quiet_hours_policy,
+    validate_quiet_windows,
+)
 from app.services.runtime_settings import MAX_DEEP_SYNC_INTERVAL_DAYS, MAX_POLL_INTERVAL_MINUTES
 
 
@@ -44,6 +62,11 @@ class AccountPatch(InputModel):
     sync_scopes: Annotated[list[Scope], Field(max_length=4)] = None
     poll_interval_minutes: Annotated[int, Field(ge=15, le=MAX_POLL_INTERVAL_MINUTES)] = None
     deep_sync_interval_days: Annotated[int, Field(ge=1, le=MAX_DEEP_SYNC_INTERVAL_DAYS)] = None
+    quiet_hours_enabled: StrictBool = None
+    quiet_hours: Annotated[list[QuietHoursWindow], Field(max_length=MAX_QUIET_HOURS_WINDOWS)] = None
+    quiet_hours_tz_offset_minutes: Annotated[
+        StrictInt, Field(ge=MIN_TZ_OFFSET_MINUTES, le=MAX_TZ_OFFSET_MINUTES)
+    ] = None
 
     sync_creators_enabled: bool | None = None
 
@@ -61,6 +84,12 @@ class AccountPatch(InputModel):
             raise ValueError("Duplicate scope")
         return value
 
+    @field_validator("quiet_hours")
+    @classmethod
+    def valid_quiet_hours(cls, value: list[QuietHoursWindow]) -> list[QuietHoursWindow]:
+        validate_quiet_windows([(window.start, window.end) for window in value])
+        return value
+
 
 class AccountCreate(AccountPatch):
     label: Label = "Douyin"
@@ -71,6 +100,19 @@ class AccountCreate(AccountPatch):
     )
     poll_interval_minutes: Annotated[int, Field(ge=15, le=MAX_POLL_INTERVAL_MINUTES)] = 120
     deep_sync_interval_days: Annotated[int, Field(ge=1, le=MAX_DEEP_SYNC_INTERVAL_DAYS)] = 7
+    quiet_hours_enabled: StrictBool = False
+    quiet_hours: Annotated[
+        list[QuietHoursWindow], Field(max_length=MAX_QUIET_HOURS_WINDOWS)
+    ] = Field(default_factory=list)
+    quiet_hours_tz_offset_minutes: Annotated[
+        StrictInt, Field(ge=MIN_TZ_OFFSET_MINUTES, le=MAX_TZ_OFFSET_MINUTES)
+    ] = DEFAULT_TZ_OFFSET_MINUTES
+
+    @model_validator(mode="after")
+    def consistent_quiet_hours(self):
+        windows = validate_quiet_windows([(window.start, window.end) for window in self.quiet_hours])
+        validate_quiet_hours_policy(self.quiet_hours_enabled, windows)
+        return self
 
 
 class CredentialsInput(InputModel):
@@ -113,6 +155,7 @@ async def _views(session, accounts: list[Account], extended: bool) -> list[Accou
         Creator.account_id, func.count(),
     ).where(Creator.account_id.in_(ids), Creator.state == "active")
       .group_by(Creator.account_id))).all())
+    now = datetime.now(UTC)
     result = []
     for account in accounts:
         view = AccountView.model_validate(account)
@@ -126,6 +169,20 @@ async def _views(session, accounts: list[Account], extended: bool) -> list[Accou
         view.works_count = works.get(account.id, 0)
         view.collections_count = references[account.id].collections or 0
         view.can_delete = not any(references[account.id][1:])
+        windows = parse_quiet_hours_json(account.quiet_hours_json)
+        view.quiet_hours = [QuietHoursWindow(start=window.start, end=window.end) for window in windows]
+        if account.archived_at is not None:
+            view.quiet_hours_active = False
+            view.quiet_hours_until = None
+        else:
+            status = evaluate_quiet_hours(
+                bool(account.quiet_hours_enabled),
+                windows,
+                account.quiet_hours_tz_offset_minutes,
+                now,
+            )
+            view.quiet_hours_active = status.active
+            view.quiet_hours_until = format_utc(status.until) if status.until else None
         result.append(view)
     return result
 

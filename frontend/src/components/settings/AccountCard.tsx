@@ -1,4 +1,4 @@
-import { ChevronDown, Ellipsis, KeyRound, Pause, Play } from 'lucide-react'
+import { ChevronDown, Ellipsis, KeyRound, Moon, Pause, Play } from 'lucide-react'
 import { useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../../api/client'
@@ -8,6 +8,7 @@ import { useCountdown } from '../../hooks/useCountdown'
 import { isAccountAlert, withAccountParam } from '../../utils/accounts'
 import { accountLabels, syncCursorLabel, statusTone } from '../../utils/labels'
 import { formatNumber } from '../../utils/format'
+import { formatQuietEndsAt, formatQuietSummary, formatUtcOffset } from '../../utils/quietHours'
 import { AccountBadge } from '../AccountBadge'
 import { useVault } from '../Layout/VaultProvider'
 import { Disclosure } from '../Disclosure'
@@ -34,6 +35,10 @@ export function AccountCard({ account, expanded, toggle, highlighted, importCook
   const cooldown = useCountdown(Date.parse(account.cooldown_until ?? '') || 0)
   const disabled = action.pending || probePendingIds.has(account.id)
   const bodyId = `account-body-${account.id}`
+  const showQuietSleeping = status === 'active' && account.sync_enabled && account.quiet_hours_active
+  const showQuietConfigured = status === 'active' && account.sync_enabled && account.quiet_hours_enabled && account.quiet_hours.length > 0 && !account.quiet_hours_active
+  const ends = formatQuietEndsAt(account.quiet_hours_until)
+  const quietTitle = `休眠时区 ${formatUtcOffset(account.quiet_hours_tz_offset_minutes)}${ends ? ` · 本地结束时间 ${ends.full}` : ''}`
   function changeState(command: 'pause' | 'resume') {
     void action.run(async () => {
       const result = await api.accountAction(account.id, command)
@@ -52,8 +57,9 @@ export function AccountCard({ account, expanded, toggle, highlighted, importCook
         <span className="stack tight account-card-name">
           <span className="row wrap"><AccountBadge account={account} size="md" label />
             <small className={`row account-state tone-${statusTone(status)}`}><i className="status-dot" aria-hidden="true" />{accountLabels[status]}</small>
+            {showQuietSleeping && <small className="pill tone-neutral quiet-sleep-pill" title={quietTitle}><Moon size={11} aria-hidden="true" />闲时休眠中{ends ? ` · 至 ${ends.time}` : ''}</small>}
           </span>
-          {!expanded && <small className="subtle truncate">{formatNumber(account.works_count)} 个作品 · <Time value={account.last_health_check_at} mode="relative" fallback="尚未探测" /></small>}
+          {!expanded && <small className="subtle truncate">{formatNumber(account.works_count)} 个作品 · <Time value={account.last_health_check_at} mode="relative" fallback="尚未探测" />{showQuietConfigured && ` · ${formatQuietSummary(account.quiet_hours)}`}</small>}
         </span>
       </button>
       <div className="row wrap">
@@ -94,6 +100,9 @@ export function AccountCard({ account, expanded, toggle, highlighted, importCook
           {account.credentials_updated_at && <small className="subtle"> · 更新于 <Time value={account.credentials_updated_at} mode="relative" /></small>}
         </dd></div>
       </dl>
+      {showQuietSleeping && <p className="notice tone-neutral quiet-sleep-notice"><Moon size={14} aria-hidden="true" />
+        <span>当前处于闲时休眠中，自动定时同步与下载重试将暂停{ends ? <>至 <strong className="mono" title={ends.full}>{ends.time}</strong></> : ''}；手动触发同步不受影响。</span>
+      </p>}
       {cooldown > 0 && <p className="notice tone-warn">请求冷却至 <Time value={account.cooldown_until} />。</p>}
       {status === 'verification_required' && <p className="text-warn">请在抖音完成人工验证，再点击「验证并恢复」。</p>}
       {decryptFailed && <p className="text-warn">无法解密凭据，请重新导入 Cookie。</p>}

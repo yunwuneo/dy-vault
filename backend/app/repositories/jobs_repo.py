@@ -51,6 +51,9 @@ _MUTABLE_FIELDS = {
         "sync_scopes_json",
         "poll_interval_minutes",
         "deep_sync_interval_days",
+        "quiet_hours_enabled",
+        "quiet_hours_json",
+        "quiet_hours_tz_offset_minutes",
     },
     SyncJob: {
         "status",

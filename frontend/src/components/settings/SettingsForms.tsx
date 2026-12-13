@@ -1,16 +1,18 @@
 import { useId, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { api, ApiError } from '../../api/client'
-import type { AccountView, RuntimeSettings, SyncScope } from '../../api/types'
+import type { AccountView, QuietHoursWindow, RuntimeSettings, SyncScope } from '../../api/types'
 import { useAction } from '../../hooks/useAction'
 import { invalidate } from '../../stores/updates'
 import { accountSettingsLink } from '../../utils/accounts'
 import { accountLabels, scopeLabels } from '../../utils/labels'
+import { validateQuietHours } from '../../utils/quietHours'
 import { Disclosure } from '../Disclosure'
 import { useVault } from '../Layout/VaultProvider'
 import { Bytes, ErrorNotice } from '../ui'
+import { QuietHoursEditor } from './QuietHoursEditor'
 
-type SyncDraft = { secUid?: string; label?: string; enabled?: boolean; scopes?: SyncScope[]; poll?: string; deep?: string }
+type SyncDraft = { secUid?: string; label?: string; enabled?: boolean; scopes?: SyncScope[]; poll?: string; deep?: string; quietEnabled?: boolean; quietHours?: QuietHoursWindow[]; quietTzOffset?: number }
 const scopeOptions = ['like', 'bookmark', 'collections', 'creators'] as const
 const recommendedPoll = 120
 const recommendedDeep = 7
@@ -25,9 +27,15 @@ export function AccountPolicyForm({ account, busy }: { account: AccountView; bus
   const poll = draft.poll ?? String(account.poll_interval_minutes)
   const deep = draft.deep ?? String(account.deep_sync_interval_days)
   const secUid = draft.secUid ?? account.sec_uid ?? ''
+  const quietEnabled = draft.quietEnabled ?? account.quiet_hours_enabled
+  const quietHours = draft.quietHours ?? account.quiet_hours
+  const quietTzOffset = draft.quietTzOffset ?? account.quiet_hours_tz_offset_minutes
+  const quietHoursChanged = JSON.stringify(quietHours) !== JSON.stringify(account.quiet_hours)
+  const quietTzChanged = quietHours.length > 0 && quietTzOffset !== account.quiet_hours_tz_offset_minutes
+  const quietValidation = validateQuietHours(quietEnabled, quietHours)
   const changed = secUid.trim() !== (account.sec_uid ?? '') || label.trim() !== account.label || enabled !== account.sync_enabled || Number(poll) !== account.poll_interval_minutes
     || Number(deep) !== account.deep_sync_interval_days || scopes.length !== account.sync_scopes.length
-    || scopes.some((scope) => !account.sync_scopes.includes(scope))
+    || scopes.some((scope) => !account.sync_scopes.includes(scope)) || quietEnabled !== account.quiet_hours_enabled || quietHoursChanged || quietTzChanged
 
   const conflict = action.error instanceof ApiError && action.error.code === 'CONFLICT_ACCOUNT_DUPLICATE' ? action.error.details : null
   const duplicate = conflict && typeof conflict === 'object' && !Array.isArray(conflict) ? conflict : null
@@ -35,7 +43,7 @@ export function AccountPolicyForm({ account, busy }: { account: AccountView; bus
 
   return <form className="account-policy stack" aria-label="定时同步策略" onSubmit={(event) => {
     event.preventDefault()
-    if (!changed || !label.trim()) return
+    if (!changed || !label.trim() || quietValidation.hasBlockingError || busy || action.pending) return
     void action.run(async () => {
       const result = await api.patchAccount(account.id, {
         ...(secUid.trim() !== (account.sec_uid ?? '') && { sec_uid: secUid.trim() || null }),
@@ -44,6 +52,9 @@ export function AccountPolicyForm({ account, busy }: { account: AccountView; bus
         ...(draft.scopes !== undefined && { sync_scopes: scopes }),
         ...(Number(poll) !== account.poll_interval_minutes && { poll_interval_minutes: Number(poll) }),
         ...(Number(deep) !== account.deep_sync_interval_days && { deep_sync_interval_days: Number(deep) }),
+        ...(quietEnabled !== account.quiet_hours_enabled && { quiet_hours_enabled: quietEnabled }),
+        ...(quietHoursChanged && { quiet_hours: quietHours }),
+        ...(quietTzChanged && { quiet_hours_tz_offset_minutes: quietTzOffset }),
       })
       updateAccount(result)
       setDraft({})
@@ -53,6 +64,7 @@ export function AccountPolicyForm({ account, busy }: { account: AccountView; bus
     <div className="panel-heading">
       <div className="row wrap"><h3>定时同步策略</h3>{changed && <small className="text-warn">未保存</small>}</div>
       <button type="button" className="button small flat" disabled={action.pending || busy}
+        title="仅恢复轮询与深扫周期的推荐值，不修改同步维度与休眠时段"
         onClick={() => setDraft({ ...draft, poll: String(recommendedPoll), deep: String(recommendedDeep) })}>恢复推荐值</button>
     </div>
     <fieldset className="stack" disabled={action.pending || busy}>
@@ -84,13 +96,15 @@ export function AccountPolicyForm({ account, busy }: { account: AccountView; bus
           onChange={(event) => setDraft({ ...draft, deep: event.target.value })} /></label>
       </div>
       {Number(poll) >= 15 && Number(poll) < 30 && <p className="notice tone-warn">频繁请求可能增加触发验证的概率，建议间隔至少 60 分钟。</p>}
+      <QuietHoursEditor enabled={quietEnabled} windows={quietHours} tzOffsetMinutes={quietTzOffset} syncEnabled={enabled}
+        disabled={action.pending || busy} onChange={(next) => setDraft({ ...draft, quietEnabled: next.enabled, quietHours: next.windows, quietTzOffset: next.tzOffsetMinutes })} />
     </fieldset>
     <ErrorNotice error={action.error}>{duplicateId !== undefined && <Link className="button small" to={accountSettingsLink(duplicateId)}>
       {duplicate?.archived === true ? '查看已有的归档账号' : '查看已有账号'}
     </Link>}</ErrorNotice>
     <div className="actions"><button className="button" disabled={!changed || action.pending} type="button"
       onClick={() => { setDraft({}); action.setError(undefined) }}>还原更改</button>
-      <button className="button primary" disabled={!changed || !label.trim() || busy || action.pending} type="submit">保存同步策略</button></div>
+      <button className="button primary" disabled={!changed || !label.trim() || quietValidation.hasBlockingError || busy || action.pending} type="submit">保存同步策略</button></div>
   </form>
 }
 

@@ -65,13 +65,23 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/api/v1/accounts` | 列出账号列表（仅返回脱敏 `credentials_meta`、`auth_status`、调度设置与各维度 `sync_cursors` 摘要） |
-| `POST` | `/api/v1/accounts` | 初始化/创建账号记录（`label`、`adapter_name`，MVP 默认创建后即复用） |
-| `PATCH` | `/api/v1/accounts/{account_id}` | 更新展示名、可选手工兜底 `sec_uid`、`sync_enabled`、`sync_scopes`、`poll_interval_minutes`（`>= 15`）、`deep_sync_interval_days`（`>= 1`） |
+| `GET` | `/api/v1/accounts` | 列出账号列表（返回脱敏 `credentials_meta`、`auth_status`、调度与闲时休眠设置、`quiet_hours_active` / `quiet_hours_until` 实时评估态及各维度 `sync_cursors` 摘要） |
+| `POST` | `/api/v1/accounts` | 初始化/创建账号记录（`label`、`adapter_name` 及可选调度与闲时休眠字段 `quiet_hours_enabled`、`quiet_hours`、`quiet_hours_tz_offset_minutes`） |
+| `PATCH` | `/api/v1/accounts/{account_id}` | 更新展示名、可选手工兜底 `sec_uid`、`sync_enabled`、`sync_scopes`、`poll_interval_minutes`（`>= 15`）、`deep_sync_interval_days`（`>= 1`）以及闲时休眠配置 `quiet_hours_enabled`、`quiet_hours`、`quiet_hours_tz_offset_minutes`（已归档账号修改非 `label` 字段返回 `409 ACCOUNT_ARCHIVED`） |
 | `PUT` | `/api/v1/accounts/{account_id}/credentials` | 导入/更新抖音凭据（请求体上限 **`512 KB`**）；支持 `format`: `"auto" \| "header" \| "cookie_editor_json" \| "storage_state_json" \| "netscape_txt"` 与可选 `user_agent`、手工兜底 `sec_uid`、`verify_now: true`。服务端加密入库；`verify_now=false` 置 `paused_manual`（"凭据已保存，待验证"）；`verify_now=true` 立即执行 `check_session` 并返回脱敏状态与缺失关键键提示（`sec_uid` 冲突返回 `409 CONFLICT_ACCOUNT_DUPLICATE`）。解析失败**仅**返回格式类别与行号，严禁将原始 Cookie 输入片段写入 `error.details` 或日志 |
 | `POST` | `/api/v1/accounts/{account_id}/check-session` | 手动探测当前登录态是否有效（单账号最小调用间隔 `10s` 节流；`paused_manual` 下成功保持 `paused_manual`，失败迁移至对应异常态） |
 | `POST` | `/api/v1/accounts/{account_id}/pause` | 手动暂停定时同步（置 `paused_manual`，不改写 `sync_enabled`） |
 | `POST` | `/api/v1/accounts/{account_id}/resume` | 人工处理登录过期、验证或手动暂停后恢复调度（先执行 `check_session` 确认可用，通过后置 `active` 并清除 `cooldown_until`） |
+
+**账号闲时休眠字段与门控规则**：
+- 请求/响应配置字段：`quiet_hours_enabled: bool`（默认 `false`）、`quiet_hours: Array<{ start: "HH:MM", end: "HH:MM" }>`（默认 `[]`）、`quiet_hours_tz_offset_minutes: int`（默认 `480`，范围 `-720..840`，采用 `local - UTC` 固定分钟偏移，严禁传入 `bool`）。
+- 只读响应计算字段：`quiet_hours_active: bool`（当前是否处于休眠时段内；已归档账号恒为 `false`）、`quiet_hours_until: string | null`（当前处于休眠时返回本次连续休眠结束的 UTC ISO-8601 时间，跨午夜连续时段自动无缝合并至次日终点；未休眠或已归档时为 `null`）。
+- 校验规则（违规返回 `422 VALIDATION_ERROR`）：
+  - `PATCH /api/v1/accounts/{account_id}` 拒绝向 `quiet_hours_enabled`、`quiet_hours`、`quiet_hours_tz_offset_minutes` 显式传入 `null`。
+  - 最多 3 个时段；`start` 与 `end` 须为严格 ASCII 24 小时制 `HH:MM`（`00:00`–`23:59`），且 `start != end`（当 `start > end` 表示跨午夜，采用左闭右开 `[start, end)` 判定）。
+  - 拒绝完全重复的 `(start, end)`；允许非满 24 小时的重叠或相邻时段并保持输入顺序；合并后覆盖全天 24 小时（`[0, 1440)`）则拒绝。
+  - 创建或更新后的最终合并态中，若 `quiet_hours_enabled = true` 且 `quiet_hours` 为空，拒绝请求。
+- 调度门控边界：休眠仅作用于后台自动调度器（`SyncScheduler`），在休眠窗口内跳过该账号的定时增量/深扫同步（且不刷新抖动状态）以及定时自动下载重试（保留既有 `next_retry_at`，离开休眠窗口后再执行）；**不拦截**任何手动触发同步、手动单链归档、手动下载重试、凭据检查/恢复以及运行中任务。
 
 ### 2.3 作品库查询、原始 JSON 与手动归档
 | 方法 | 路径 | 说明 |
