@@ -17,6 +17,7 @@ services:
       # Optional read-only source directory.
       # - "./import:${DY_VAULT_IMPORT_DIR:-/import}:ro"
       - ./import:/import:ro
+      - /mnt/disk1-p1/data/dy-vault:/mnt/1
     environment:
       DY_VAULT_IMPORT_DIR: "${DY_VAULT_IMPORT_DIR-/import}"
       DY_VAULT_DATA_DIR: "${DY_VAULT_DATA_DIR:-/data}"
