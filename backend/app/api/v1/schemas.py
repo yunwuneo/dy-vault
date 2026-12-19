@@ -363,6 +363,9 @@ class EventView(RowModel):
     code: str
     message: str
     detail: dict[str, Any] | None
+    occurrence_count: int = 1
+    first_seen_at: str | None = None
+    last_seen_at: str | None = None
     acknowledged_at: str | None
     created_at: str
 

@@ -53,7 +53,9 @@ async def list_events(
     page: PageNumber = 1,
     page_size: PageSize = 50,
 ) -> Page[EventView]:
-    query = select(SystemEvent, Account).outerjoin(Account).order_by(SystemEvent.id.desc())
+    query = select(SystemEvent, Account).outerjoin(Account).order_by(
+        SystemEvent.created_at.desc(), SystemEvent.id.desc()
+    )
     if account_id is not None:
         query = query.where(SystemEvent.account_id == account_id)
     if level is not None:

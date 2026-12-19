@@ -318,21 +318,102 @@ class JobsRepository:
         job_id: int | None = None,
         work_id: int | None = None,
         detail: Mapping[str, Any] | None = None,
+        deduplicate: bool = True,
     ) -> SystemEvent:
+        clean_code = redact_text(code)
+        clean_message = redact_text(message)
+        clean_detail = redact_mapping(detail) if detail is not None else None
+        if deduplicate and level in {"warning", "error"}:
+            now = utc_now()
+            async with self.db.write_transaction() as session:
+                query = (
+                    select(SystemEvent)
+                    .where(
+                        SystemEvent.acknowledged_at.is_(None),
+                        SystemEvent.level.in_(("warning", "error")),
+                        SystemEvent.category == category,
+                        SystemEvent.code == clean_code,
+                        SystemEvent.account_id == account_id
+                        if account_id is not None
+                        else SystemEvent.account_id.is_(None),
+                        SystemEvent.work_id == work_id
+                        if work_id is not None
+                        else SystemEvent.work_id.is_(None),
+                    )
+                    .order_by(SystemEvent.id.desc())
+                    .limit(1)
+                )
+                existing = await session.scalar(query)
+                if existing is not None:
+                    merged: dict[str, Any] = {}
+                    if existing.detail_json:
+                        try:
+                            loaded = json.loads(existing.detail_json)
+                            if isinstance(loaded, dict):
+                                merged.update(loaded)
+                        except ValueError:
+                            pass
+                    previous_count = merged.get("occurrence_count")
+                    count = (previous_count if isinstance(previous_count, int) and previous_count >= 1 else 1) + 1
+                    first_seen = merged.get("first_seen_at") or existing.created_at
+                    recent_jobs: list[int] = [
+                        jid for jid in (merged.get("recent_job_ids") or []) if isinstance(jid, int)
+                    ]
+                    if existing.job_id is not None and existing.job_id not in recent_jobs:
+                        recent_jobs.append(existing.job_id)
+                    if job_id is not None:
+                        recent_jobs = [job_id, *(jid for jid in recent_jobs if jid != job_id)][:5]
+                    if clean_detail:
+                        merged.update(clean_detail)
+                    merged["occurrence_count"] = count
+                    merged["first_seen_at"] = first_seen
+                    merged["last_seen_at"] = now
+                    if recent_jobs:
+                        merged["recent_job_ids"] = recent_jobs
+                    if level == "error":
+                        existing.level = "error"
+                    existing.message = clean_message
+                    if job_id is not None:
+                        existing.job_id = job_id
+                    existing.created_at = now
+                    existing.detail_json = json.dumps(redact_mapping(merged), ensure_ascii=False)
+                    await session.flush()
+                    return existing
         return await self._create(
             SystemEvent(
                 level=level,
                 category=category,
-                code=redact_text(code),
-                message=redact_text(message),
+                code=clean_code,
+                message=clean_message,
                 account_id=account_id,
                 job_id=job_id,
                 work_id=work_id,
-                detail_json=json.dumps(redact_mapping(detail), ensure_ascii=False)
-                if detail is not None
+                detail_json=json.dumps(clean_detail, ensure_ascii=False)
+                if clean_detail is not None
                 else None,
             )
         )
+
+    async def acknowledge_matching_events(
+        self,
+        *,
+        account_id: int | None = None,
+        match_global: bool = False,
+        categories: tuple[str, ...] | None = None,
+        codes: tuple[str, ...] | None = None,
+    ) -> int:
+        statement = update(SystemEvent).where(SystemEvent.acknowledged_at.is_(None))
+        if account_id is not None:
+            statement = statement.where(SystemEvent.account_id == account_id)
+        elif match_global:
+            statement = statement.where(SystemEvent.account_id.is_(None))
+        if categories:
+            statement = statement.where(SystemEvent.category.in_(categories))
+        if codes:
+            statement = statement.where(SystemEvent.code.in_(codes))
+        async with self.db.write_transaction() as session:
+            result = await session.execute(statement.values(acknowledged_at=utc_now()))
+            return result.rowcount
 
     async def set_setting(self, key: str, value: Any) -> AppSetting:
         if not key or key.startswith("_"):
@@ -378,3 +459,70 @@ class JobsRepository:
                 await clear_asset_retries(session, record.asset_id, except_task_id=record.id)
             _apply_fields(record, fields)
         return record
+
+
+async def compact_duplicate_unacknowledged_events(db: DatabaseManager) -> int:
+    """Fold legacy duplicate unread warning/error events into one representative row per issue."""
+    now = utc_now()
+    compacted = 0
+    async with db.write_transaction() as session:
+        rows = list(
+            await session.scalars(
+                select(SystemEvent)
+                .where(
+                    SystemEvent.acknowledged_at.is_(None),
+                    SystemEvent.level.in_(("warning", "error")),
+                )
+                .order_by(SystemEvent.id.desc())
+            )
+        )
+        groups: dict[tuple[int | None, str, str, int | None], list[SystemEvent]] = {}
+        for row in rows:
+            key = (row.account_id, row.category, row.code, row.work_id)
+            groups.setdefault(key, []).append(row)
+        for group in groups.values():
+            if len(group) <= 1:
+                continue
+            keeper, *duplicates = group
+            merged: dict[str, Any] = {}
+            if keeper.detail_json:
+                try:
+                    loaded = json.loads(keeper.detail_json)
+                    if isinstance(loaded, dict):
+                        merged.update(loaded)
+                except ValueError:
+                    pass
+            total_occurrences = 0
+            first_seen = keeper.created_at
+            recent_jobs: list[int] = []
+            has_error = keeper.level == "error"
+            for event in group:
+                if event.level == "error":
+                    has_error = True
+                if event.job_id is not None and event.job_id not in recent_jobs and len(recent_jobs) < 5:
+                    recent_jobs.append(event.job_id)
+                ev_detail: dict[str, Any] = {}
+                if event.detail_json:
+                    try:
+                        loaded = json.loads(event.detail_json)
+                        if isinstance(loaded, dict):
+                            ev_detail = loaded
+                    except ValueError:
+                        pass
+                occ = ev_detail.get("occurrence_count")
+                total_occurrences += occ if isinstance(occ, int) and occ >= 1 else 1
+                candidate_first = ev_detail.get("first_seen_at") or event.created_at
+                if candidate_first < first_seen:
+                    first_seen = candidate_first
+            if has_error:
+                keeper.level = "error"
+            merged["occurrence_count"] = total_occurrences
+            merged["first_seen_at"] = first_seen
+            merged["last_seen_at"] = merged.get("last_seen_at") or keeper.created_at
+            if recent_jobs:
+                merged["recent_job_ids"] = recent_jobs
+            keeper.detail_json = json.dumps(redact_mapping(merged), ensure_ascii=False)
+            for duplicate in duplicates:
+                duplicate.acknowledged_at = now
+                compacted += 1
+    return compacted

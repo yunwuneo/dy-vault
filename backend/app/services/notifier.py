@@ -21,9 +21,24 @@ def event_payload(event: SystemEvent, account: Account | None = None) -> dict[st
         "acknowledged_at",
         "created_at",
     )
+    detail = json.loads(event.detail_json) if event.detail_json else None
+    occurrence_count = 1
+    first_seen_at = event.created_at
+    last_seen_at = event.created_at
+    if isinstance(detail, dict):
+        raw_count = detail.get("occurrence_count")
+        if isinstance(raw_count, int) and raw_count >= 1:
+            occurrence_count = raw_count
+        if isinstance(detail.get("first_seen_at"), str):
+            first_seen_at = detail["first_seen_at"]
+        if isinstance(detail.get("last_seen_at"), str):
+            last_seen_at = detail["last_seen_at"]
     return {
         **{field: getattr(event, field) for field in fields},
-        "detail": json.loads(event.detail_json) if event.detail_json else None,
+        "detail": detail,
+        "occurrence_count": occurrence_count,
+        "first_seen_at": first_seen_at,
+        "last_seen_at": last_seen_at,
         **account_fields(account),
     }
 

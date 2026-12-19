@@ -1,11 +1,12 @@
 import asyncio
 import json
 import logging
+import random
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import TypeVar
+from typing import Any, TypeVar
 from weakref import WeakValueDictionary
 
 from sqlalchemy import func, or_, select, update
@@ -67,6 +68,14 @@ _RECOVER_DOWNLOAD_CODES = (
 logger = logging.getLogger(__name__)
 ACTIVE_JOB_STATUSES = ("queued", "running")
 CURSOR_LOOP_CODE = "CURSOR_LOOP_DETECTED"
+_IMMEDIATE_COOLDOWN_RATE_LIMIT_CODES = frozenset({"ARGUS_REJECTED", "GATEWAY_REJECTED"})
+_PROGRESSIVE_COOLDOWN_STEPS_SEC = (300.0, 900.0, 2700.0, 7200.0, 21600.0)
+_TRANSIENT_SYNC_ERROR_CODES = (
+    "UPSTREAM_ERROR",
+    "UPSTREAM_RATE_LIMITED",
+    "INCOMPLETE_POST_PAGE",
+    "ANOMALOUS_EMPTY_SYNC",
+)
 T = TypeVar("T")
 
 
@@ -555,13 +564,23 @@ class SyncCoordinator:
                             *AUTH_FAILURES[status],
                         )
                     case RateLimitedError():
+                        cooldown_until, cooldown_seconds = await self._progressive_cooldown(
+                            account,
+                            floor_seconds=max(300.0, error.retry_after_seconds or 0.0),
+                        )
                         await self.accounts.apply_rate_limit(
                             account.id,
                             account.credentials_updated_at,
-                            error.account_cooldown_until,
+                            cooldown_until,
+                        )
+                        detail = self._collector_error_detail(
+                            error, stage=job.current_stage, cooldown_seconds=cooldown_seconds
                         )
                         await self._problem(
-                            job, "UPSTREAM_RATE_LIMITED", "Douyin request rate limited"
+                            job,
+                            "UPSTREAM_RATE_LIMITED",
+                            "Douyin request rate limited",
+                            detail=detail,
                         )
                     case JobCanceled() if not self._stopping:
                         await self._terminal(
@@ -592,20 +611,80 @@ class SyncCoordinator:
                             job, paused.get(error.code, "failed"), error.code, error.message
                         )
                     case CollectorError(code="INCOMPLETE_POST_PAGE"):
+                        detail = self._collector_error_detail(error, stage=job.current_stage)
                         await self._problem(
                             job,
                             "INCOMPLETE_POST_PAGE",
                             "Douyin returned an incomplete creator page",
+                            detail=detail,
                         )
                     case CollectorError():
-                        await self._record_upstream_failure(job, account)
+                        await self._record_upstream_failure(job, account, error)
                     case _:
                         logger.error("Sync job %s failed (%s)", job.id, type(error).__name__)
                         await self._problem(job, "INTERNAL_ERROR", "Sync failed")
         finally:
             self._cancel.pop(job.id, None)
 
-    async def _record_upstream_failure(self, job: SyncJob, account: Account) -> None:
+    @staticmethod
+    def _collector_error_detail(
+        error: CollectorError,
+        *,
+        stage: str | None = None,
+        cooldown_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        detail: dict[str, Any] = {}
+        if error.code:
+            detail["upstream_code"] = error.code
+        if error.http_status is not None:
+            detail["http_status"] = error.http_status
+        if error.upstream_status_code is not None:
+            detail["upstream_status_code"] = error.upstream_status_code
+        if stage:
+            detail["stage"] = stage
+        if cooldown_seconds is not None:
+            detail["cooldown_minutes"] = max(1, round(cooldown_seconds / 60))
+        return detail
+
+    async def _progressive_cooldown(
+        self,
+        account: Account,
+        *,
+        floor_seconds: float,
+    ) -> tuple[datetime, float]:
+        async with self.jobs.db.read_session() as session:
+            recent = (
+                select(SyncJob.status, SyncJob.error_code)
+                .where(
+                    SyncJob.account_id == account.id,
+                    SyncJob.finished_at.is_not(None),
+                    SyncJob.scope != "retry_downloads",
+                )
+                .order_by(SyncJob.id.desc())
+                .limit(len(_PROGRESSIVE_COOLDOWN_STEPS_SEC))
+            )
+            cutoff = max(
+                (t for t in (account.last_health_check_at, account.credentials_updated_at) if t),
+                default=None,
+            )
+            if cutoff:
+                recent = recent.where(SyncJob.started_at >= cutoff)
+            rows = (await session.execute(recent)).all()
+        streak = 0
+        for status, error_code in rows:
+            if status == "failed" and error_code in _TRANSIENT_SYNC_ERROR_CODES:
+                streak += 1
+            else:
+                break
+        step = _PROGRESSIVE_COOLDOWN_STEPS_SEC[
+            min(streak, len(_PROGRESSIVE_COOLDOWN_STEPS_SEC) - 1)
+        ]
+        seconds = min(21600.0, max(floor_seconds, step))
+        return datetime.now(UTC) + timedelta(seconds=seconds), seconds
+
+    async def _record_upstream_failure(
+        self, job: SyncJob, account: Account, error: CollectorError | None = None
+    ) -> None:
         code = "UPSTREAM_ERROR"
         async with self.jobs.db.read_session() as session:
             recent = (
@@ -613,6 +692,7 @@ class SyncCoordinator:
                 .where(
                     SyncJob.account_id == account.id,
                     SyncJob.finished_at.is_not(None),
+                    SyncJob.scope != "retry_downloads",
                 )
                 .order_by(SyncJob.id.desc())
                 .limit(4)
@@ -620,6 +700,14 @@ class SyncCoordinator:
             if account.last_health_check_at:
                 recent = recent.where(SyncJob.started_at >= account.last_health_check_at)
             failures = list(await session.scalars(recent))
+        cooldown_seconds: float | None = None
+        if job.trigger == "scheduled":
+            cooldown_until, cooldown_seconds = await self._progressive_cooldown(
+                account, floor_seconds=600.0
+            )
+            await self.accounts.apply_rate_limit(
+                account.id, account.credentials_updated_at, cooldown_until
+            )
         if failures == [code] * 4:
             await self.accounts.trip(
                 account.id,
@@ -628,28 +716,53 @@ class SyncCoordinator:
                 status="error",
                 reason="Consecutive Douyin requests failed. Check the session and retry",
             )
-        await self._problem(job, code, "Douyin could not complete the request")
+        detail = (
+            self._collector_error_detail(
+                error, stage=job.current_stage, cooldown_seconds=cooldown_seconds
+            )
+            if error is not None
+            else None
+        )
+        await self._problem(
+            job, code, "Douyin could not complete the request", detail=detail or None
+        )
 
-    async def _problem(self, job: SyncJob, code: str, message: str) -> None:
+    async def _problem(
+        self,
+        job: SyncJob,
+        code: str,
+        message: str,
+        *,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
         await self._terminal(job, "failed", code, message)
         await self.notifier.notify(
-            "warning", "sync", code, message, account_id=job.account_id, job_id=job.id
+            "warning",
+            "sync",
+            code,
+            message,
+            account_id=job.account_id,
+            job_id=job.id,
+            detail=detail,
         )
 
     async def _page_request(self, run: Run, call: Callable[[], Awaitable[T]]) -> T:
-        for attempt in range(3):
+        # Avoid hammering Argus / 403 rejections; allow at most one conservative retry on soft 429/empty responses.
+        for attempt in range(2):
             run.check_canceled()
             self.works.storage.require_writable_layout()
             try:
                 return await call()
             except RateLimitedError as error:
-                if attempt == 2:
+                if attempt == 1 or error.code in _IMMEDIATE_COOLDOWN_RATE_LIMIT_CODES:
                     raise
-                delay = max(2.0**attempt, error.retry_after_seconds or 0.0)
+                delay = max(10.0, error.retry_after_seconds or 0.0)
                 if delay > 60.0:
                     raise
                 try:
-                    await asyncio.wait_for(run.cancellation.wait(), delay)
+                    await asyncio.wait_for(
+                        run.cancellation.wait(), delay + random.uniform(0.5, 2.5)
+                    )
                 except TimeoutError:
                     pass
             except CollectorError as error:
@@ -916,14 +1029,23 @@ class SyncCoordinator:
         collection_ids = set()
         creator_ids = set()
         creators_scanned = catalog = False
+        dimensions_scanned = 0
+
+        async def scan_dimension(dimension: Dimension) -> bool:
+            nonlocal dimensions_scanned
+            if dimensions_scanned > 0:
+                await self._pause_between_dimensions(run)
+            dimensions_scanned += 1
+            return await self._scan(run, dimension)
+
         for scope in dict.fromkeys(scopes):
             if scope in {"like", "bookmark"}:
-                if await self._scan(run, Dimension(scope)):
+                if await scan_dimension(Dimension(scope)):
                     sources.add(scope)
             elif scope == "single_collection":
                 collection = await self._collection(run, int(job.target_ref))
-                if await self._scan(
-                    run, Dimension(f"collection:{collection.remote_id}", collection)
+                if await scan_dimension(
+                    Dimension(f"collection:{collection.remote_id}", collection)
                 ):
                     collection_ids.add(collection.id)
             elif scope in {"creators", "single_creator"}:
@@ -945,10 +1067,10 @@ class SyncCoordinator:
                 for creator in creators:
                     run.check_canceled()
                     dimension = Dimension(f"creator:{creator.id}", creator=creator)
-                    if await self._scan(run, dimension):
+                    if await scan_dimension(dimension):
                         creator_ids.add(creator.id)
             elif scope == "collections":
-                catalog = await self._scan(run, Dimension("collections"))
+                catalog = await scan_dimension(Dimension("collections"))
                 if job.mode == "deep" and not catalog:
                     continue
                 async with self.jobs.db.read_session() as session:
@@ -960,8 +1082,8 @@ class SyncCoordinator:
                         query = query.where(Collection.last_seen_job_id == job.id)
                     collections = list(await session.scalars(query.order_by(Collection.id)))
                 for collection in collections:
-                    if await self._scan(
-                        run, Dimension(f"collection:{collection.remote_id}", collection)
+                    if await scan_dimension(
+                        Dimension(f"collection:{collection.remote_id}", collection)
                     ):
                         collection_ids.add(collection.id)
         async with self._finish_locks.setdefault(job.id, asyncio.Lock()):
@@ -987,15 +1109,37 @@ class SyncCoordinator:
                         backfill_cursor=None,
                         last_deep_sync_at=utc_now(),
                     )
+            final_status = "partial_succeeded" if job.assets_failed or run.anomalous else "succeeded"
             await self._terminal(
                 job,
-                "partial_succeeded" if job.assets_failed or run.anomalous else "succeeded",
+                final_status,
                 run.anomaly_code,
                 "Skipped an incomplete or unavailable upstream dimension"
                 if run.anomalous
                 else None,
                 works_disappeared=len(missing),
             )
+            if final_status == "succeeded":
+                await self._on_sync_succeeded(run.account.id)
+
+    async def _pause_between_dimensions(self, run: Run) -> None:
+        pacer = getattr(run.adapter, "pacer", None)
+        if getattr(pacer, "max_delay_sec", 0.0) < 0.5:
+            return
+        delay = random.uniform(1.2, 2.8)
+        try:
+            await asyncio.wait_for(run.cancellation.wait(), delay)
+        except TimeoutError:
+            pass
+        run.check_canceled()
+
+    async def _on_sync_succeeded(self, account_id: int) -> None:
+        self.accounts.reset_pacer_backoff(account_id)
+        await self.jobs.acknowledge_matching_events(
+            account_id=account_id,
+            categories=("sync",),
+            codes=_TRANSIENT_SYNC_ERROR_CODES,
+        )
 
     async def _collection(self, run: Run, collection_id: int) -> Collection:
         async with self.jobs.db.read_session() as session:

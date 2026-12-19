@@ -416,8 +416,17 @@ export function EventsFeed({ params, change }: PanelProps) {
   const { mutate } = rows
   useEffect(() => onStream('event.created', (event) => {
     if ((selectedAccountId !== undefined && event.account_id !== selectedAccountId) || page !== 1 || (level && event.level !== level) || (category && event.category !== category) || (unread && event.acknowledged_at)) return
-    mutate((data) => data.items.some((item) => item.id === event.id) ? data : { ...data, total: data.total + 1,
-      items: [...data.items, event].sort((a, b) => b.id - a.id).slice(0, data.page_size) })
+    mutate((data) => {
+      const exists = data.items.some((item) => item.id === event.id)
+      const nextItems = exists
+        ? data.items.map((item) => item.id === event.id ? event : item)
+        : [...data.items, event]
+      return {
+        ...data,
+        total: exists ? data.total : data.total + 1,
+        items: nextItems.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id).slice(0, data.page_size),
+      }
+    })
   }), [category, level, mutate, page, unread, selectedAccountId])
 
   return <section className="panel stack" id="events" aria-labelledby="events-title">
@@ -444,7 +453,8 @@ export function EventsFeed({ params, change }: PanelProps) {
           <p className="event-description break-text"><i className="status-dot" title={levelLabels[item.level]} aria-hidden="true" />
             <span className="sr-only">{levelLabels[item.level]}：</span>
             <span>{errorText(item.code, /\p{Script=Han}/u.test(item.message) && (!item.code || !item.message.includes(item.code))
-              ? item.message : `${eventCategoryLabels[item.category]}${item.level === 'info' ? '有新动态' : '出现异常'}`)}</span></p>
+              ? item.message : `${eventCategoryLabels[item.category]}${item.level === 'info' ? '有新动态' : '出现异常'}`)}</span>
+            {(item.occurrence_count ?? 1) > 1 && <>{' '}<Pill tone={statusTone(item.level)}>累计 {item.occurrence_count} 次</Pill></>}</p>
           <div className="event-meta subtle">
             {eventCategoryLabels[item.category]}{showAttribution && <> · <AccountAttribution item={item} /></>}
             {' · '}<Time value={item.created_at} mode="relative" />
