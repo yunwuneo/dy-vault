@@ -111,6 +111,16 @@ public enum JSONValue: Codable, Equatable, Sendable {
         case .object(let item): try value.encode(item)
         }
     }
+
+    public var intValue: Int? {
+        switch self {
+        case .integer(let v): Int(exactly: v)
+        case .unsignedInteger(let v): Int(exactly: v)
+        case .double(let v): v.isFinite ? Int(v) : nil
+        case .decimal(let v): NSDecimalNumber(decimal: v).intValue
+        default: nil
+        }
+    }
 }
 
 public enum ValidationLocSegment: Codable, Equatable, Sendable {

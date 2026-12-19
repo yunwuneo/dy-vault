@@ -105,6 +105,7 @@ struct CollectionLibraryHeader {
 struct CollectionSyncMenu: View {
     let workspace: VaultWorkspace
     var collection: CollectionView?
+    var iconOnly = false
 
     private var accounts: [AccountView] {
         if let collection { return workspace.account(collection.accountID).map { [$0] } ?? [] }
@@ -133,7 +134,12 @@ struct CollectionSyncMenu: View {
                 }
             }
         } label: {
-            Label(collection == nil ? "同步全部收藏夹" : "同步此夹", systemImage: "arrow.trianglehead.2.clockwise")
+            if iconOnly {
+                Image(systemName: "arrow.trianglehead.2.clockwise")
+                    .accessibilityLabel(collection == nil ? "同步全部收藏夹" : "同步此夹")
+            } else {
+                Label(collection == nil ? "同步全部收藏夹" : "同步此夹", systemImage: "arrow.trianglehead.2.clockwise")
+            }
         }.disabled(workspace.mutationPending || disabledReason != nil)
             .accessibilityHint(disabledReason ?? "")
             .help(disabledReason ?? "同步收藏夹")

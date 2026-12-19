@@ -8,20 +8,29 @@ struct AdvancedFilterSheet: View {
     @Binding var creatorName: String?
     let workspace: VaultWorkspace
     let fixedCreator: Bool
+    var includeSortAndArchive = false
+    var destination: VaultDestination = .library
     @State private var draft: WorksFilter
     @State private var draftAuthorName: String?
     @State private var draftCreatorName: String?
 
     init(filter: Binding<WorksFilter>, authorName: Binding<String?>, creatorName: Binding<String?>,
-         workspace: VaultWorkspace, fixedCreator: Bool) {
+         workspace: VaultWorkspace, fixedCreator: Bool, includeSortAndArchive: Bool = false,
+         destination: VaultDestination = .library) {
         _filter = filter
         _authorName = authorName
         _creatorName = creatorName
         self.workspace = workspace
         self.fixedCreator = fixedCreator
+        self.includeSortAndArchive = includeSortAndArchive
+        self.destination = destination
         _draftCreatorName = State(initialValue: creatorName.wrappedValue)
         _draft = State(initialValue: filter.wrappedValue)
         _draftAuthorName = State(initialValue: authorName.wrappedValue)
+    }
+
+    private var sourceOrderIssue: String? {
+        draft.sourceOrderIssue(accounts: workspace.accounts.count, accountsLoaded: workspace.accountsLoaded)
     }
 
     private var invalidDates: Bool {
@@ -33,6 +42,30 @@ struct AdvancedFilterSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 Form {
+                    if includeSortAndArchive {
+                        Section("排序与状态") {
+                            Picker("排序方式", selection: $draft.sort) {
+                                ForEach(WorkSort.allCases, id: \.self) { sort in
+                                    if sort == .sourceOrder, let sourceOrderIssue {
+                                        Text("\(sort.title)（\(sourceOrderIssue)）").tag(sort)
+                                    } else {
+                                        Text(sort.title).tag(sort)
+                                    }
+                                }
+                            }
+                            .onChange(of: draft.sort) { _, next in
+                                if next == .sourceOrder && sourceOrderIssue != nil {
+                                    draft.sort = destination == .unavailable ? .disappearedDesc : .firstSeenDesc
+                                }
+                            }
+                            Picker("归档状态", selection: $draft.archiveStatus) {
+                                Text("全部状态").tag(nil as ArchiveStatus?)
+                                ForEach(ArchiveStatus.allCases, id: \.self) { status in
+                                    Text(status.presentation.title).tag(Optional(status))
+                                }
+                            }
+                        }
+                    }
                     Section("媒体") {
                         Picker("作品类型", selection: $draft.workType) {
                             Text("全部").tag(nil as WorkType?)
@@ -82,6 +115,11 @@ struct AdvancedFilterSheet: View {
                     } footer: {
                         Text("关闭后仅显示当前仍在抖音列表中的作品。")
                     }
+                    #if os(iOS)
+                    Section {
+                        Button("重置全部筛选", role: .destructive, action: clearAdvanced)
+                    }
+                    #endif
                 }
                 .formStyle(.grouped)
                 #if os(macOS)
@@ -95,12 +133,11 @@ struct AdvancedFilterSheet: View {
                 .background(VaultColors.glassSurfaceSolid)
                 #endif
             }
-            .navigationTitle("高级筛选")
+            .navigationTitle(includeSortAndArchive ? "筛选与排序" : "高级筛选")
             .toolbar {
                 #if os(iOS)
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("完成", action: apply).disabled(invalidDates) }
-                ToolbarItem(placement: .primaryAction) { Button("清除高级筛选", action: clearAdvanced) }
                 #endif
             }
         }
@@ -123,6 +160,10 @@ struct AdvancedFilterSheet: View {
     }
 
     private func clearAdvanced() {
+        if includeSortAndArchive {
+            draft.archiveStatus = nil
+            draft.sort = destination.defaultWorksFilter.sort
+        }
         draft.workType = nil
         draft.codec = .all
         draft.authorSecUID = nil

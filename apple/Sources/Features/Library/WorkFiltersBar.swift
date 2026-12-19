@@ -2,6 +2,7 @@ import DyVaultCore
 import SwiftUI
 
 struct WorkFiltersBar: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let workspace: VaultWorkspace
     let destination: VaultDestination
     let availableWidth: CGFloat
@@ -11,6 +12,17 @@ struct WorkFiltersBar: View {
     let reset: () -> Void
     @State private var showAdvanced = false
     private var creatorPage: Bool { if case .creator = destination { true } else { false } }
+    private var compact: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    private static let orderedSources: [WorkSourceFilter] = [
+        .all, .like, .bookmark, .creator, .manualURL, .localImport,
+    ]
 
     private var unavailable: Bool { destination == .unavailable }
     private var sourceOrderIssue: String? {
@@ -18,8 +30,10 @@ struct WorkFiltersBar: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if availableWidth >= 880 {
+        VStack(alignment: .leading, spacing: compact ? 6 : 4) {
+            if compact {
+                horizontalFilters { compactSourceRow }
+            } else if availableWidth >= 880 {
                 horizontalFilters {
                     HStack(spacing: 10) { sourceRow; controls }
                 }
@@ -29,9 +43,13 @@ struct WorkFiltersBar: View {
             }
             if unavailable {
                 horizontalFilters {
-                    VaultGlassGroup(spacing: 8) {
-                        HStack(spacing: 8) {
-                            ForEach(AvailabilityFilter.allCases.filter { $0 != .all && $0 != .active }, id: \.self) { reason in
+                    HStack(spacing: 8) {
+                        ForEach(AvailabilityFilter.allCases.filter { $0 != .all && $0 != .active }, id: \.self) { reason in
+                            if compact {
+                                compactPill(reason.title, selected: filter.availability == reason, preserved: true) {
+                                    filter.availability = reason
+                                }
+                            } else {
                                 filterButton(reason.title, selected: filter.availability == reason, preserved: true) {
                                     filter.availability = reason
                                 }
@@ -43,7 +61,7 @@ struct WorkFiltersBar: View {
             activeFilters
         }
         .padding(.horizontal, availableWidth < 600 ? 12 : 20)
-        .padding(.vertical, 5)
+        .padding(.vertical, compact ? 4 : 5)
         .onChange(of: workspace.authorized) { _, authorized in
             if !authorized { showAdvanced = false }
         }
@@ -55,9 +73,72 @@ struct WorkFiltersBar: View {
     }
 
     private func horizontalFilters<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        ScrollView(.horizontal) { content().padding(.vertical, 3) }
+        ScrollView(.horizontal) { content().padding(.vertical, compact ? 2 : 3) }
             .scrollIndicators(.hidden)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var compactSourceRow: some View {
+        HStack(spacing: 8) {
+            ForEach(Self.orderedSources, id: \.self) { source in
+                compactPill(compactSourceTitle(source), selected: filter.source == source) {
+                    selectSource(source)
+                }
+            }
+            if destination == .library || unavailable {
+                compactPill("已失效", icon: "shield.checkered", selected: unavailable, preserved: true) {
+                    if unavailable { workspace.router.navigate(.library) }
+                    else { workspace.router.navigate(.unavailable) }
+                }
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func compactSourceTitle(_ source: WorkSourceFilter) -> String {
+        switch source {
+        case .all: "全部"
+        case .like: "点赞"
+        case .bookmark: "收藏"
+        case .creator: "博主"
+        case .manualURL: "手动"
+        case .localImport: "本地"
+        }
+    }
+
+    private func compactPill(_ title: String, icon: String? = nil, selected: Bool, preserved: Bool = false,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if let icon { Image(systemName: icon).font(.caption2) }
+                Text(title)
+            }
+            .font(.subheadline.weight(selected ? .semibold : .regular))
+            .foregroundStyle(
+                selected
+                    ? (preserved ? VaultColors.preservedText : VaultColors.accentForeground)
+                    : (preserved ? VaultColors.preservedText : VaultColors.textPrimary)
+            )
+            .padding(.horizontal, 13)
+            .frame(minHeight: 34)
+            .background(
+                selected
+                    ? (preserved ? VaultColors.preservedBg : VaultColors.accent)
+                    : VaultColors.vaultCard,
+                in: .capsule
+            )
+            .overlay {
+                Capsule().strokeBorder(
+                    selected
+                        ? (preserved ? VaultColors.preservedBorder : Color.clear)
+                        : VaultColors.borderSubtle,
+                    lineWidth: 0.75
+                )
+            }
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
     private var sourceRow: some View {

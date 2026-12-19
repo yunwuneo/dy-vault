@@ -126,7 +126,7 @@ struct WorkDetailView: View {
                        storageOffline: storageFailure, slideIndex: $slideIndex, zoom: $zoom, controls: stageControls, showRaw: showRaw)
             .id(selectedID)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .backgroundExtensionEffect()
+            .background(Color.black.ignoresSafeArea())
             .overlay {
                 if let issue {
                     VStack(spacing: 10) {
@@ -140,40 +140,124 @@ struct WorkDetailView: View {
             }
             .overlay(alignment: .top) { stageToolbar }
             .environment(\.colorScheme, .dark)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 32)
+                    .onEnded { value in
+                        guard compact, zoom <= 1.05, !showInspector,
+                              value.translation.height > 90,
+                              value.translation.height > abs(value.translation.width) * 1.4 else { return }
+                        closeDetail()
+                    }
+            )
+    }
+
+    private var primaryExportAsset: AssetView? {
+        guard let current else { return nil }
+        if current.summary.workType == .video {
+            return current.mediaAssets.first { $0.role == .videoPrimary && $0.status == .ready }
+        }
+        let slides = LiveAlbumMatcher.build(from: current.mediaAssets).slides
+        if slides.indices.contains(slideIndex), slides[slideIndex].image.status == .ready {
+            return slides[slideIndex].image
+        }
+        return nil
     }
 
     private var stageToolbar: some View {
         VaultGlassGroup(spacing: 8) {
             HStack(spacing: 8) {
-                stageButton("关闭作品详情", icon: "xmark", action: router.closeWorkPresentation)
-                if !fullStage, let index {
-                    stageButton("上一条作品", icon: "chevron.up") { moveWork(-1) }
-                        .disabled(index == 0)
-                    Text("\(index + 1) / \(max(total, Int64(items.count)))").vaultNumber(.caption)
-                        .padding(.horizontal, 9).vaultHitTarget().vaultGlass(in: .capsule, variant: .clear)
-                    stageButton("下一条作品", icon: "chevron.down") { moveWork(1) }
-                        .disabled(loadingNext || (index + 1 >= items.count && nextCursor == nil))
-                }
-                Spacer(minLength: 1)
-                if fullStage {
-                    stageButton("退出全屏", icon: "arrow.down.right.and.arrow.up.left", action: toggleFullScreen)
-                } else {
-                    stageButton("沉浸式刷库", icon: "play.rectangle.on.rectangle", action: openFeed)
-                        .disabled(summary == nil)
-                    Button {
-                        showInspector.toggle()
-                    } label: {
-                        Label("详情", systemImage: "sidebar.trailing")
-                            .padding(.horizontal, 8).vaultHitTarget()
+                stageButton("关闭作品详情", icon: "xmark", action: closeDetail)
+                if compact {
+                    Spacer(minLength: 4)
+                    if let index, max(total, Int64(items.count)) > 1 {
+                        Text("\(index + 1) / \(max(total, Int64(items.count)))")
+                            .vaultNumber(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 34)
+                            .vaultGlass(in: .capsule, variant: .clear)
                     }
-                    .buttonStyle(.plain)
-                    .vaultGlass(in: .capsule, variant: .clear, interactive: true)
-                    .keyboardShortcut("i", modifiers: [.command, .option])
+                    Spacer(minLength: 4)
+                    stageButton("作品详情", icon: "info.circle") { showInspector.toggle() }
+                    compactOverflowMenu
+                } else {
+                    if !fullStage, let index {
+                        stageButton("上一条作品", icon: "chevron.up") { moveWork(-1) }
+                            .disabled(index == 0)
+                        Text("\(index + 1) / \(max(total, Int64(items.count)))").vaultNumber(.caption)
+                            .padding(.horizontal, 9).vaultHitTarget().vaultGlass(in: .capsule, variant: .clear)
+                        stageButton("下一条作品", icon: "chevron.down") { moveWork(1) }
+                            .disabled(loadingNext || (index + 1 >= items.count && nextCursor == nil))
+                    }
+                    Spacer(minLength: 1)
+                    if fullStage {
+                        stageButton("退出全屏", icon: "arrow.down.right.and.arrow.up.left", action: toggleFullScreen)
+                    } else {
+                        stageButton("沉浸式刷库", icon: "play.rectangle.on.rectangle", action: openFeed)
+                            .disabled(summary == nil)
+                        Button {
+                            showInspector.toggle()
+                        } label: {
+                            Label("详情", systemImage: "sidebar.trailing")
+                                .padding(.horizontal, 8).vaultHitTarget()
+                        }
+                        .buttonStyle(.plain)
+                        .vaultGlass(in: .capsule, variant: .clear, interactive: true)
+                        .keyboardShortcut("i", modifiers: [.command, .option])
+                    }
                 }
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 7)
+        .padding(.horizontal, 14).padding(.vertical, 8)
         .background { VaultColors.overlayScrimTop.ignoresSafeArea(edges: .top).allowsHitTesting(false) }
+    }
+
+    private var compactOverflowMenu: some View {
+        Menu {
+            if summary != nil {
+                Button("沉浸式刷库", systemImage: "play.rectangle.on.rectangle", action: openFeed)
+            }
+            if let index {
+                Section {
+                    Button("上一条作品", systemImage: "chevron.up") { moveWork(-1) }
+                        .disabled(index == 0)
+                    Button("下一条作品", systemImage: "chevron.down") { moveWork(1) }
+                        .disabled(loadingNext || (index + 1 >= items.count && nextCursor == nil))
+                }
+            }
+            Section {
+                if pictureInPicture.active || pictureInPicture.possible {
+                    Button(pictureInPicture.active ? "退出画中画" : "画中画",
+                           systemImage: pictureInPicture.active ? "pip.exit" : "pip.enter") {
+                        pictureInPicture.toggle()
+                    }
+                }
+                if let link = summary?.trustedShareURL {
+                    Link(destination: link) { Label("在抖音打开", systemImage: "safari") }
+                }
+                if let awemeID = summary?.awemeID {
+                    Button("复制作品 ID", systemImage: "document.on.document") {
+                        copyWorkText(awemeID)
+                        workspace.router.notify("已复制作品 ID")
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .vaultHitTarget()
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .vaultGlass(in: .circle, variant: .clear, interactive: true)
+        .accessibilityLabel("更多操作")
+    }
+
+    private func closeDetail() {
+        // Pause immediately without tearing down AVPlayerLayer mid-transition; onDisappear releases cleanly.
+        pauseAudio()
+        router.closeWorkPresentation()
     }
 
     private var inspector: some View {

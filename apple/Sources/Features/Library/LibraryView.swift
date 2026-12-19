@@ -3,6 +3,7 @@ import SwiftUI
 
 struct LibraryView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let workspace: VaultWorkspace
     let destination: VaultDestination
     var collectionHeader: CollectionLibraryHeader?
@@ -23,6 +24,26 @@ struct LibraryView: View {
     @State private var shownFilter: WorksFilter?
     @State private var pendingRefresh = false
     @State private var nearBottom = false
+    @State private var showCompactFilters = false
+
+    private var compact: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    private var isCreatorPage: Bool {
+        if case .creator = destination { return true }
+        return false
+    }
+
+    private var hasCompactFilterActive: Bool {
+        filter.archiveStatus != nil
+            || filter.sort != destination.defaultWorksFilter.sort
+            || filter.advancedFilterCount(creatorPage: isCreatorPage) > 0
+    }
 
     private var router: VaultRouter { workspace.router }
     private var session: VaultSession { workspace.session }
@@ -59,8 +80,10 @@ struct LibraryView: View {
                         .padding(.bottom, 4)
                     }
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            GlobalBannersView(workspace: workspace)
+                        VStack(alignment: .leading, spacing: compact ? 10 : 14) {
+                            if !compact {
+                                GlobalBannersView(workspace: workspace)
+                            }
                             if let collectionHeader {
                                 collectionHeader.content(total: total, feedButton: feedButton).id("library-top")
                             } else if let creatorHeader {
@@ -71,7 +94,7 @@ struct LibraryView: View {
                             content(columns: gridColumns(geometry.size.width))
                         }
                         .padding(.horizontal, geometry.size.width < 600 ? 12 : 20)
-                        .padding(.vertical, 10)
+                        .padding(.vertical, compact ? 6 : 10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .scrollEdgeEffectStyle(.soft, for: .top)
@@ -100,6 +123,68 @@ struct LibraryView: View {
                 }
             }
         }
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(destination == .library ? .large : .inline)
+        .toolbar {
+            if compact {
+                if destination == .library && workspace.showAccountContext && filter.source != .localImport {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            workspace.router.sheet = .accounts
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: workspace.selectedAccount == nil ? "person.2" : "person.crop.circle.fill")
+                                Text(workspace.selectedAccount?.displayName ?? "全部账号")
+                                    .font(.subheadline)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .accessibilityLabel("切换账号视角")
+                    }
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        if let anchor = firstVisibleID ?? items.first?.id { openFeed(anchor) }
+                    } label: {
+                        Image(systemName: "play.rectangle.on.rectangle.fill")
+                    }
+                    .disabled(items.isEmpty || filter != shownFilter)
+                    .accessibilityLabel("沉浸式刷库")
+
+                    Button {
+                        showCompactFilters = true
+                    } label: {
+                        Image(systemName: hasCompactFilterActive
+                              ? "line.3.horizontal.decrease.circle.fill"
+                              : "line.3.horizontal.decrease")
+                    }
+                    .accessibilityLabel("筛选与排序")
+
+                    if destination == .library {
+                        Button {
+                            router.openIngest()
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .accessibilityLabel("单链归档")
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showCompactFilters) {
+            AdvancedFilterSheet(
+                filter: Binding(get: { filter }, set: router.updateLibraryFilter),
+                authorName: $router.libraryAuthorName,
+                creatorName: $router.libraryCreatorName,
+                workspace: workspace,
+                fixedCreator: isCreatorPage,
+                includeSortAndArchive: true,
+                destination: destination
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        #endif
         .task(id: LoadScope(filter: filter, destination: destination, epoch: session.authEpoch, revision: revision)) {
             await refresh()
         }
@@ -148,12 +233,39 @@ struct LibraryView: View {
         }
     }
 
-    private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack { summary; Spacer(); feedButton; archiveActions }.fixedSize(horizontal: true, vertical: false)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack { summary; Spacer(); feedButton }
-                archiveActions
+    @ViewBuilder private var header: some View {
+        if compact {
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    Text("\(total.formatted()) 条作品")
+                    if destination == .library, filter.availability == .all, filter.advancedFilterCount() == 0,
+                       filter.q == nil, filter.source == .all, filter.archiveStatus == nil, let stats = workspace.stats,
+                       stats.accountID == filter.accountID {
+                        Text("· " + VaultFormat.bytes(stats.totalSizeBytes))
+                    }
+                }
+                .vaultNumber(.footnote)
+                .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                if let stats = workspace.stats, let failed = stats.byArchiveStatus["failed"], failed > 0 {
+                    Button { changeArchive(.failed) } label: {
+                        Text("\(failed.formatted()) 失败")
+                            .vaultNumber(.caption2.weight(.semibold))
+                            .foregroundStyle(VaultColors.dangerText)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(VaultColors.dangerBg, in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 2)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack { summary; Spacer(); feedButton; archiveActions }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack { summary; Spacer(); feedButton }
+                    archiveActions
+                }
             }
         }
     }

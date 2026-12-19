@@ -78,9 +78,15 @@ private struct PlayerSurface: UIViewRepresentable {
     }
 
     func makeCoordinator() -> PlayerLayerObserver { PlayerLayerObserver() }
-    func makeUIView(context: Context) -> Surface { Surface() }
+    func makeUIView(context: Context) -> Surface {
+        let view = Surface()
+        view.backgroundColor = .black
+        view.isOpaque = true
+        return view
+    }
     func updateUIView(_ view: Surface, context: Context) {
         guard let layer = view.layer as? AVPlayerLayer else { return }
+        layer.backgroundColor = UIColor.black.cgColor
         layer.videoGravity = fillsFrame ? .resizeAspectFill : .resizeAspect
         context.coordinator.connect(layer, player: player, pictureInPicture: pictureInPicture, change: ready)
     }

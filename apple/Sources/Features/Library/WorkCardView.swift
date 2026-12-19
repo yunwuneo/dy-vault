@@ -19,8 +19,8 @@ struct WorkCardView: View {
 
     private var codec: String? {
         let name = work.primaryCodec?.lowercased() ?? ""
+        // Only badge VVC (H.266) on covers since it requires external playback; HEVC plays natively on Apple devices.
         if ["bytevc2", "vvc", "h266", "vvc1", "vvi1"].contains(name) { return "VVC" }
-        if work.isH265 || ["hevc", "h265", "bytevc1", "hvc1", "hev1"].contains(name) { return "HEVC" }
         return nil
     }
 
@@ -48,14 +48,16 @@ struct WorkCardView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .vaultCard(radius: 14)
-            .clipShape(.rect(cornerRadius: 14))
+            .clipShape(.rect(cornerRadius: 14, style: .continuous))
+            .contentShape(.rect(cornerRadius: 14, style: .continuous))
             .overlay {
                 if hovered {
-                    RoundedRectangle(cornerRadius: 14).strokeBorder(VaultColors.borderStrong, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(VaultColors.borderStrong, lineWidth: 1)
                 }
             }
         }
         .buttonStyle(.plain)
+        .contentShape(.rect(cornerRadius: 14, style: .continuous))
         .onHover { hovered = $0 }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([work.displayTitle, work.workType.presentation.title, mediaFacts?.text,
@@ -89,8 +91,11 @@ struct WorkCardView: View {
                         coverImage(.fill).scaleEffect(1.12).blur(radius: 18).brightness(-0.35)
                     }
                     coverImage(wide ? .fit : .fill)
-                }.clipped()
+                }
+                .clipped()
             }
+            .clipped()
+            .contentShape(.rect)
             .overlay(alignment: .top) {
                 HStack(alignment: .top, spacing: 2) {
                     if work.preserved {

@@ -300,3 +300,72 @@ import Testing
     #expect(Redactor.redact(["password": .object(["value": .string("private")]), "status": .integer(200)])
             == ["password": .string("[REDACTED]"), "status": .integer(200)])
 }
+
+@Test func eventFoldingFieldsAndErrorCatalogDecoding() throws {
+    let decoder = APICoding.decoder()
+
+    let foldedJSON = Data(#"""
+    {
+      "id": 42,
+      "account_id": 1,
+      "level": "warning",
+      "category": "sync",
+      "code": "UPSTREAM_ERROR",
+      "message": "Douyin could not complete the request",
+      "detail": {"occurrence_count": 7, "cooldown_minutes": 15, "upstream_code": "ARGUS_REJECTED"},
+      "occurrence_count": 12,
+      "first_seen_at": "2026-12-19T08:00:00Z",
+      "last_seen_at": "2026-12-19T12:30:00Z",
+      "created_at": "2026-12-19T12:30:00Z"
+    }
+    """#.utf8)
+    let folded = try decoder.decode(EventView.self, from: foldedJSON)
+    #expect(folded.occurrenceCount == 12)
+    #expect(folded.firstSeenAt != nil)
+    #expect(folded.lastSeenAt != nil)
+    #expect(folded.detail?["cooldown_minutes"]?.intValue == 15)
+
+    let detailFallbackJSON = Data(#"""
+    {
+      "id": 43,
+      "level": "warning",
+      "category": "sync",
+      "code": "UPSTREAM_RATE_LIMITED",
+      "message": "Rate limited",
+      "detail": {
+        "occurrence_count": 5,
+        "first_seen_at": "2026-12-19T09:00:00Z",
+        "last_seen_at": "2026-12-19T10:00:00Z"
+      },
+      "created_at": "2026-12-19T10:00:00Z"
+    }
+    """#.utf8)
+    let fallback = try decoder.decode(EventView.self, from: detailFallbackJSON)
+    #expect(fallback.occurrenceCount == 5)
+    #expect(fallback.firstSeenAt != nil)
+    #expect(fallback.lastSeenAt != nil)
+
+    let legacyJSON = Data(#"""
+    {
+      "id": 44,
+      "level": "error",
+      "category": "sync",
+      "code": "INTERNAL_ERROR",
+      "message": "Sync failed",
+      "created_at": "2026-12-19T10:00:00Z"
+    }
+    """#.utf8)
+    let legacy = try decoder.decode(EventView.self, from: legacyJSON)
+    #expect(legacy.occurrenceCount == 1)
+    #expect(legacy.firstSeenAt == nil)
+    #expect(legacy.lastSeenAt == nil)
+
+    for code in ["UPSTREAM_ERROR", "INTERNAL_ERROR", "ARGUS_REJECTED", "UPSTREAM_RATE_LIMITED", "DOWNLOAD_REFRESH_FAILED"] {
+        let localized = ErrorMessageCatalog.message(for: code, fallback: "RAW_FALLBACK")
+        #expect(localized != "RAW_FALLBACK")
+        #expect(!localized.isEmpty)
+    }
+    let unknown = ErrorMessageCatalog.message(for: "UNKNOWN_CODE_999", fallback: "Bearer secretTokenValue")
+    #expect(!unknown.contains("secretTokenValue"))
+    #expect(unknown.contains("[REDACTED]"))
+}

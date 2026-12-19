@@ -185,7 +185,7 @@ private struct ImmersiveDeck: View {
                 .onAppear { reader.scrollTo(position ?? seed.anchorWorkID, anchor: .center) }
             }
         }
-        .backgroundExtensionEffect()
+        .background(Color.black.ignoresSafeArea())
         .overlay {
             ImmersiveOverlayView(workspace: workspace, engine: engine, seed: seed, work: detail?.summary ?? current,
                                  detail: detail, controls: controls, close: close, inspect: { showInspector = true },
@@ -354,7 +354,8 @@ private struct ImmersiveDeck: View {
 
     private func closeForNavigation() {
         exited = true
-        engine.teardown()
+        // Pause immediately so dismissal animates smoothly without blanking or tearing down AVPlayerLayer mid-flight.
+        engine.setUserPaused(true)
         workspace.router.closeWorkPresentation()
     }
 }
