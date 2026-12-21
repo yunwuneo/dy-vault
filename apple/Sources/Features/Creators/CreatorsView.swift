@@ -39,19 +39,89 @@ struct CreatorsView: View {
         }
     }
 
+    private var compact: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    private var hasCompactFilter: Bool {
+        segment != .all || sort != .lastSyncDesc || groupByAccount
+    }
+
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    GlobalBannersView(workspace: workspace)
-                    heading
-                    filters
+                VStack(alignment: .leading, spacing: compact ? 10 : 14) {
+                    if !compact {
+                        GlobalBannersView(workspace: workspace)
+                        heading
+                        filters
+                    } else {
+                        compactSubtitle
+                    }
                     content(width: geometry.size.width)
                 }
-                .padding().frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, compact ? 12 : 16)
+                .padding(.vertical, compact ? 8 : 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .modifier(CreatorCompactSearchModifier(active: compact, text: $search))
             .refreshable { await load() }
         }
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(compact ? .large : .inline)
+        .toolbar {
+            if compact {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Menu {
+                        Picker("状态筛选", selection: $segment) {
+                            ForEach(Segment.allCases.filter { $0 != .removed || segment == .removed || items.contains(where: $0.matches) }, id: \.self) {
+                                Text($0.rawValue).tag($0)
+                            }
+                        }
+                        Picker("排序方式", selection: $sort) {
+                            ForEach(CreatorSort.allCases, id: \.self) { value in
+                                Text(sortTitle(value)).tag(value)
+                            }
+                        }
+                        if workspace.showAccountContext {
+                            Menu("账号视角：\(workspace.selectedAccount?.displayName ?? "全部账号")") {
+                                Button("全部账号") { workspace.chooseAccount(nil) }
+                                ForEach(workspace.accounts) { account in
+                                    Button(account.displayName) { workspace.chooseAccount(account.id) }
+                                }
+                            }
+                        }
+                        if accountID == nil && workspace.accounts.count > 1 {
+                            Toggle("按账号分组", systemImage: "rectangle.3.group", isOn: $groupByAccount)
+                        }
+                        Divider()
+                        let readyTargets = workspace.scopedAccounts.filter { workspace.creatorAccountIssue($0.id) == nil && workspace.canSync($0) }
+                        Button("增量同步全部博主", systemImage: "arrow.trianglehead.2.clockwise") {
+                            workspace.triggerCreatorsSync(readyTargets, mode: .incremental)
+                        }
+                        .disabled(workspace.mutationPending || workspace.writePause != nil || readyTargets.isEmpty)
+                    } label: {
+                        Image(systemName: hasCompactFilter
+                              ? "line.3.horizontal.decrease.circle.fill"
+                              : "line.3.horizontal.decrease")
+                    }
+                    .accessibilityLabel("筛选与同步博主")
+
+                    Button {
+                        workspace.router.sheet = .addCreator
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .disabled(!canAdd)
+                    .accessibilityLabel("添加博主")
+                }
+            }
+        }
+        #endif
         .task(id: LoadKey(accountID: accountID, sort: sort, epoch: workspace.session.authEpoch,
                           authorized: workspace.authorized)) {
             items = []
@@ -72,6 +142,21 @@ struct CreatorsView: View {
         let sort: CreatorSort
         let epoch: UInt64
         let authorized: Bool
+    }
+
+    private var compactSubtitle: some View {
+        HStack(spacing: 6) {
+            Text("\(visible.count.formatted()) 位博主")
+                .vaultNumber(.footnote)
+                .foregroundStyle(.secondary)
+            if segment != .all {
+                Text("· \(segment.rawValue)")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(VaultColors.accentText)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 2)
     }
 
     private var heading: some View {
@@ -218,6 +303,19 @@ struct CreatorsView: View {
             if !Task.isCancelled, loadToken == token, workspace.authorized, workspace.session.authEpoch == epoch {
                 issue = vaultErrorMessage(error)
             }
+        }
+    }
+}
+
+private struct CreatorCompactSearchModifier: ViewModifier {
+    let active: Bool
+    @Binding var text: String
+
+    func body(content: Content) -> some View {
+        if active {
+            content.searchable(text: $text, prompt: "搜索昵称或抖音号")
+        } else {
+            content
         }
     }
 }

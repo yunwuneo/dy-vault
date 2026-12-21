@@ -150,6 +150,18 @@ class AccountService:
         for _, pacer, _ in self._adapters.values():
             pacer.update_delays(config.request_delay_min_sec, config.request_delay_max_sec)
 
+    def reset_pacer_backoff(self, account_id: int) -> None:
+        if item := self._adapters.get(account_id):
+            item[1].reset_backoff()
+
+    async def close(self) -> None:
+        adapters = list(self._adapters.values())
+        self._adapters.clear()
+        for _, _, adapter in adapters:
+            aclose = getattr(adapter, "aclose", None)
+            if callable(aclose):
+                await aclose()
+
     async def get(self, account_id: int) -> Account:
         return account_by_id(await self.jobs.get(Account, account_id))
 
@@ -414,6 +426,8 @@ class AccountService:
                 fields.update(await self._probe(account, proposed, activate=True))
             updated = await self.update(account, **fields)
             await self._notify_probe_failure(updated)
+            if updated.auth_status == "active":
+                await self._on_account_recovered(updated.id)
             return updated
 
     async def _probe(
@@ -497,7 +511,21 @@ class AccountService:
                 account, **await self._probe(account, credentials, activate=resume)
             )
             await self._notify_probe_failure(updated)
+            if updated.auth_status == "active":
+                await self._on_account_recovered(updated.id)
             return updated
+
+    async def _on_account_recovered(self, account_id: int) -> None:
+        self.reset_pacer_backoff(account_id)
+        await self.jobs.acknowledge_matching_events(
+            account_id=account_id,
+            categories=("auth", "verification"),
+        )
+        await self.jobs.acknowledge_matching_events(
+            account_id=account_id,
+            categories=("sync",),
+            codes=("UPSTREAM_ERROR", "UPSTREAM_RATE_LIMITED", "INCOMPLETE_POST_PAGE"),
+        )
 
     async def pause(self, account_id: int) -> Account:
         async with self.lock(account_id):

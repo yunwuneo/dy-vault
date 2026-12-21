@@ -30,21 +30,70 @@ struct CollectionsView: View {
         }
     }
 
+    private var compact: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    private var hasCompactFilter: Bool {
+        scope != .all || groupsByAccount
+    }
+
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    GlobalBannersView(workspace: workspace)
-                    header
-                    filters
+                VStack(alignment: .leading, spacing: compact ? 10 : 14) {
+                    if !compact {
+                        GlobalBannersView(workspace: workspace)
+                        header
+                        filters
+                    } else {
+                        compactSubtitle
+                    }
                     content(columns: columns(for: geometry.size.width))
                 }
-                .padding(16)
+                .padding(.horizontal, compact ? 12 : 16)
+                .padding(.vertical, compact ? 8 : 16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .modifier(CompactSearchModifier(active: sizeClass == .compact, text: $search))
+            .modifier(CompactSearchModifier(active: compact, text: $search))
             .refreshable { await reload(workspace.session.selectedAccountID) }
         }
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(compact ? .large : .inline)
+        .toolbar {
+            if compact {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Menu {
+                        if workspace.showAccountContext {
+                            Menu("账号视角：\(workspace.selectedAccount?.displayName ?? "全部账号")") {
+                                Button("全部账号") { workspace.chooseAccount(nil) }
+                                ForEach(workspace.accounts) { account in
+                                    Button(account.displayName) { workspace.chooseAccount(account.id) }
+                                }
+                            }
+                        }
+                        Picker("收藏夹状态", selection: $scope) {
+                            ForEach(Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        if workspace.accounts.count > 1 && workspace.session.selectedAccountID == nil {
+                            Toggle("按账号分组", systemImage: "rectangle.3.group", isOn: $groupsByAccount)
+                        }
+                    } label: {
+                        Image(systemName: hasCompactFilter
+                              ? "line.3.horizontal.decrease.circle.fill"
+                              : "line.3.horizontal.decrease")
+                    }
+                    .accessibilityLabel("筛选收藏夹")
+
+                    CollectionSyncMenu(workspace: workspace, iconOnly: true)
+                }
+            }
+        }
+        #endif
         .task(id: workspace.session.selectedAccountID) {
             collections = workspace.collections.filter {
                 workspace.session.selectedAccountID == nil || workspace.session.selectedAccountID == $0.accountID
@@ -58,6 +107,22 @@ struct CollectionsView: View {
                 await reload(workspace.session.selectedAccountID)
             }
         }
+    }
+
+    private var compactSubtitle: some View {
+        HStack(spacing: 6) {
+            let readOnly = collections.filter { $0.isRemoved || $0.accountArchivedAt != nil }.count
+            Text("\(filtered.count.formatted()) 个收藏夹" + (readOnly > 0 ? " · \(readOnly.formatted()) 只读" : ""))
+                .vaultNumber(.footnote)
+                .foregroundStyle(.secondary)
+            if scope != .all {
+                Text("· \(scope.rawValue)")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(VaultColors.accentText)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 2)
     }
 
     private var header: some View {

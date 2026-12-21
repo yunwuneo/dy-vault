@@ -79,9 +79,32 @@ struct VaultToast: Identifiable, Equatable {
     let tone: StatusTone
 }
 
+enum VaultWorkPresentation: Identifiable {
+    case workDetail(id: RecordID, seed: FeedSeed?)
+    case immersive(seed: FeedSeed)
+
+    var id: String {
+        switch self {
+        case .workDetail(let id, _): "detail-\(id)"
+        case .immersive(let seed): "feed-\(seed.anchorWorkID)"
+        }
+    }
+
+    var sheet: VaultSheet {
+        switch self {
+        case .workDetail: .workDetail
+        case .immersive: .immersive
+        }
+    }
+}
+
 @MainActor @Observable
 final class VaultRouter {
+    #if os(iOS)
+    private(set) var destination: VaultDestination = .library
+    #else
     private(set) var destination: VaultDestination = .dashboard
+    #endif
     private(set) var libraryFilter = WorksFilter()
     var libraryAuthorName: String?
     var libraryCreatorName: String?
@@ -94,6 +117,7 @@ final class VaultRouter {
     var settingsRoute: SettingsRoute?
     var passwordLoginRequested = false
     var sheet: VaultSheet?
+    var workPresentation: VaultWorkPresentation?
     private var afterSheetDismissal: (() -> Void)?
     var workID: RecordID?
     var detailSeed: FeedSeed?
@@ -274,16 +298,19 @@ final class VaultRouter {
         workID = id
         detailSeed = seed
         sheet = .workDetail
+        workPresentation = .workDetail(id: id, seed: seed)
     }
 
     func showFeed(_ seed: FeedSeed) {
         feedSeed = seed
         feedReturn = nil
         sheet = .immersive
+        workPresentation = .immersive(seed: seed)
     }
 
     func closeWorkPresentation() {
         if sheet == .workDetail || sheet == .immersive { sheet = nil }
+        workPresentation = nil
         detailSeed = nil
         workID = nil
         feedSeed = nil
@@ -291,7 +318,7 @@ final class VaultRouter {
 
     func closeCurrentContent() {
         guard !sheetDismissDisabled, sheet != .servers else { return }
-        if sheet == .workDetail || sheet == .immersive {
+        if sheet == .workDetail || sheet == .immersive || workPresentation != nil {
             closeWorkPresentation()
         } else {
             sheet = nil
@@ -300,7 +327,11 @@ final class VaultRouter {
     }
 
     func reset() {
+        #if os(iOS)
+        destination = .library
+        #else
         destination = .dashboard
+        #endif
         libraryFilter = .init()
         libraryAuthorName = nil
         libraryCreatorName = nil
@@ -312,6 +343,7 @@ final class VaultRouter {
         passwordLoginRequested = false
         afterSheetDismissal = nil
         sheet = nil
+        workPresentation = nil
         workID = nil
         detailSeed = nil
         feedSeed = nil

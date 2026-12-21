@@ -73,19 +73,18 @@ struct JobsConsoleView: View {
     }
 
     private var picker: some View {
-        let count = workspace.stats?.unacknowledgedEvents ?? 0
-        return Picker("任务控制台", selection: $anchor) {
-            Text("队列与同步").tag(Anchor.queue)
+        Picker("任务控制台", selection: $anchor) {
+            Text("下载与同步").tag(Anchor.queue)
             Text("历史任务").tag(Anchor.history)
-            Text(VaultFormat.badge(count).map { "系统事件 \($0)" } ?? "系统事件").tag(Anchor.events)
         }
         .pickerStyle(.segmented)
-        .padding()
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     @ViewBuilder private var queue: some View {
         if compact {
-            TriggerSyncCard(workspace: workspace).id(Anchor.trigger)
+            CompactQuickSyncStrip(workspace: workspace).id(Anchor.trigger)
             DownloadQueuePanel(workspace: workspace, filter: $filter)
         } else {
             HStack(alignment: .top, spacing: VaultSpacing.lg) {

@@ -272,6 +272,9 @@ export interface EventView {
   code: string
   message: string
   detail: JsonObject | null
+  occurrence_count?: number
+  first_seen_at?: string | null
+  last_seen_at?: string | null
   acknowledged_at: string | null
   created_at: string
 }

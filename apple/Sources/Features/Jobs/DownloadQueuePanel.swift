@@ -30,18 +30,21 @@ struct DownloadQueuePanel: View {
 
     var body: some View {
         ConsolePanel(title: "下载队列") {
-            HStack {
-                retryAll
-                Spacer()
+            HStack(spacing: 10) {
+                Picker("下载状态", selection: $filter) {
+                    ForEach(DownloadQueueFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.menu)
+                Spacer(minLength: 0)
+                if filter == .attention || filter == .all {
+                    retryAll
+                        .font(.caption.weight(.medium))
+                }
                 Button("刷新下载", systemImage: "arrow.clockwise") { Task { await load() } }
                     .labelStyle(.iconOnly).vaultHitTarget().disabled(pages.loading)
             }
             if let pause = workspace.writePause {
                 Text(pause.message).font(.caption).foregroundStyle(VaultColors.warnText)
-            }
-            ViewThatFits(in: .horizontal) {
-                picker.pickerStyle(.segmented)
-                picker.pickerStyle(.menu)
             }
             ForEach(pages.items) { item in
                 Divider()

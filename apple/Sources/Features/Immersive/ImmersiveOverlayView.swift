@@ -3,6 +3,8 @@ import SwiftUI
 
 struct ImmersiveOverlayView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @AppStorage(ImmersivePreferences.fillKey) private var smartFill = false
     let workspace: VaultWorkspace
     let engine: ImmersiveFeedEngine
     let seed: FeedSeed
@@ -22,6 +24,14 @@ struct ImmersiveOverlayView: View {
     @State private var showMusic = false
     @Binding var captionBounds: CGRect?
     @Namespace private var glassNamespace
+
+    private var compact: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
 
     private var album: AlbumPresentation? { detail.map { LiveAlbumMatcher.build(from: $0.mediaAssets) } }
     private var slide: AlbumSlideItem? {
@@ -92,7 +102,7 @@ struct ImmersiveOverlayView: View {
 
     private var topBar: some View {
         VaultGlassGroup(spacing: 8) {
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 stageButton("返回作品库", icon: immersiveCloseIcon, action: close)
                 Spacer(minLength: 0)
                 if !clearScreen {
@@ -101,7 +111,8 @@ struct ImmersiveOverlayView: View {
                     } label: {
                         Text("\(scopeTitle) · \(engine.rawIndex + 1) / \(max(Int64(engine.items.count), engine.totalCount))")
                             .vaultNumber(.caption.weight(.semibold))
-                            .lineLimit(1).padding(.horizontal, 8).vaultHitTarget()
+                            .foregroundStyle(.white)
+                            .lineLimit(1).padding(.horizontal, 10).vaultHitTarget()
                     }
                     .buttonStyle(.plain).vaultGlass(in: .capsule, variant: .clear, interactive: true)
                     .popover(isPresented: $showScope) {
@@ -110,14 +121,39 @@ struct ImmersiveOverlayView: View {
                     Spacer(minLength: 0)
                     stageButton(controls.muted ? "取消全局静音" : "全局静音",
                                 icon: controls.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", action: controls.toggleMute)
-                    stageButton(autoAdvance ? "自动连播已开启" : "开启自动连播",
-                                icon: autoAdvance ? "play.circle.fill" : "repeat.circle") {
-                        autoAdvance.toggle()
-                    }.accessibilityAddTraits(autoAdvance ? [.isSelected] : [])
+                    if compact {
+                        Menu {
+                            Toggle("自动连播", systemImage: "play.circle", isOn: $autoAdvance)
+                            Toggle("智能铺满竖屏", systemImage: "arrow.up.left.and.arrow.down.right", isOn: $smartFill)
+                            Divider()
+                            Button("作品详情", systemImage: "info.circle", action: inspect)
+                            if let url = work.trustedShareURL {
+                                Link(destination: url) { Label("在抖音打开", systemImage: "safari") }
+                            }
+                            Button("复制作品 ID", systemImage: "document.on.document") {
+                                copyWorkText(work.awemeID)
+                                workspace.router.notify("已复制作品 ID")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .vaultHitTarget()
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .vaultGlass(in: .circle, variant: .clear, interactive: true)
+                        .accessibilityLabel("播放选项")
+                    } else {
+                        stageButton(autoAdvance ? "自动连播已开启" : "开启自动连播",
+                                    icon: autoAdvance ? "play.circle.fill" : "repeat.circle") {
+                            autoAdvance.toggle()
+                        }.accessibilityAddTraits(autoAdvance ? [.isSelected] : [])
+                    }
                 }
             }
         }
-        .padding(.horizontal, 12).padding(.top, 7)
+        .padding(.horizontal, 14).padding(.top, 8)
         .background { VaultColors.overlayScrimTop.ignoresSafeArea(edges: .top).allowsHitTesting(false) }
     }
 
@@ -146,7 +182,7 @@ struct ImmersiveOverlayView: View {
 
     private func actions(condensed: Bool) -> some View {
         VaultGlassGroup(spacing: 10) {
-            VStack(spacing: condensed ? 4 : 9) {
+            VStack(spacing: condensed ? 6 : 10) {
                 if let author = work.authorSecUID, !author.isEmpty {
                     Menu {
                         Button("查看该作者全部作品", systemImage: "person.crop.circle") {
@@ -155,13 +191,13 @@ struct ImmersiveOverlayView: View {
                         }
                         Button("在检视栏查看作者资料", systemImage: "sidebar.trailing", action: inspect)
                     } label: {
-                        WorkAvatarView(session: workspace.session, work: work, size: 40)
-                            .overlay(Circle().strokeBorder(.white.opacity(0.65), lineWidth: 1.5)).vaultHitTarget()
+                        WorkAvatarView(session: workspace.session, work: work, size: 42)
+                            .overlay(Circle().strokeBorder(.white.opacity(0.7), lineWidth: 1.5)).vaultHitTarget()
                     }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .accessibilityLabel("作者 \(work.displayAuthor)")
                 }
-                if let detail {
+                if !compact, let detail {
                     let metrics = WorkMetric.metrics(detail.statistics)
                     let capturedAt = detail.snapshots.first?.capturedAt ?? work.lastSeenAt
                     if condensed {

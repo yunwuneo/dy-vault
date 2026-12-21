@@ -72,10 +72,13 @@ private struct SessionShell: View {
     @State private var recoveryManagerPresented = false
     @State private var logoutPresented = false
     #if os(iOS)
-    @State private var morePath: [PhoneRoute] = []
+    @State private var activePhoneTab: PhoneTab = .library
+    @State private var hubPath: [PhoneHubRoute] = []
     @State private var creatorPath: [RecordID] = []
     @State private var collectionPath: [RecordID] = []
+    @State private var phoneSearchText = ""
     #endif
+    @State private var lastToastByKey: [String: Date] = [:]
     let app: VaultAppState
 
     init(app: VaultAppState, workspace: VaultWorkspace) {
@@ -92,7 +95,7 @@ private struct SessionShell: View {
         workspace.authorized
     }
     private var presentsWork: Bool {
-        authorized && (router.sheet == .workDetail || router.sheet == .immersive)
+        authorized && (router.workPresentation != nil || router.sheet == .workDetail || router.sheet == .immersive)
     }
     private var usesWorkOverlay: Bool {
         #if os(macOS)
@@ -215,6 +218,7 @@ private struct SessionShell: View {
         #if os(iOS)
         .onChange(of: router.destination) { _, destination in
             guard compact else { return }
+            activePhoneTab = PhoneTab(destination)
             switch destination {
             case .collection(let id): collectionPath = [id]
             default: collectionPath.removeAll()
@@ -225,23 +229,31 @@ private struct SessionShell: View {
             default: break
             }
             switch destination {
-            case .jobs: morePath = [.jobs]
-            case .unavailable: morePath = [.unavailable]
-            case .imports: morePath = [.imports]
+            case .jobs:
+                hubPath = [router.jobRoute == .events ? .events : .jobs]
+            case .unavailable: hubPath = [.unavailable]
+            case .imports: hubPath = [.imports]
             case .settings: break
-            default: morePath.removeAll()
+            case .dashboard: hubPath.removeAll()
+            default: hubPath.removeAll()
             }
+        }
+        .onChange(of: router.jobRequest) {
+            guard compact, router.destination == .jobs else { return }
+            activePhoneTab = .hub
+            hubPath = [router.jobRoute == .events ? .events : .jobs]
         }
         .onChange(of: router.settingsRequest, initial: true) {
             guard compact, let route = router.settingsRoute else { return }
-            let phoneRoute = PhoneRoute.settings(route.section)
-            if morePath.last != phoneRoute { morePath = [phoneRoute] }
+            activePhoneTab = .hub
+            let target = PhoneHubRoute.settings(route.section)
+            if hubPath.last != target { hubPath = [target] }
             if route.section != .accounts && route.section != .storage { router.settingsRoute = nil }
         }
         #endif
         .overlay {
-            if usesWorkOverlay, presentsWork, let sheet = router.sheet {
-                workPresentation(sheet).transition(.opacity)
+            if usesWorkOverlay, authorized, let presentation = router.workPresentation {
+                workPresentationView(presentation).transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.18), value: usesWorkOverlay && presentsWork)
@@ -249,7 +261,7 @@ private struct SessionShell: View {
         .toolbarVisibility(presentsWork ? .hidden : .automatic, for: .windowToolbar)
         #endif
         .overlay(alignment: compact ? .top : .bottomTrailing) {
-            if router.sheet == nil && (router.settingsRoute == nil || router.settingsRoute?.section == .storage) {
+            if router.sheet == nil && router.workPresentation == nil && (router.settingsRoute == nil || router.settingsRoute?.section == .storage) {
                 ToastOverlay(router: router)
             }
         }
@@ -258,13 +270,8 @@ private struct SessionShell: View {
                 .overlay(alignment: compact ? .top : .bottomTrailing) { ToastOverlay(router: router) }
         }
         #if os(iOS)
-        .fullScreenCover(isPresented: Binding(
-            get: { !usesWorkOverlay && presentsWork },
-            set: { if !$0 { router.closeWorkPresentation() } }
-        )) {
-            if let sheet = router.sheet {
-                workPresentation(sheet)
-            }
+        .fullScreenCover(item: presentedWorkCover) { presentation in
+            workPresentationView(presentation)
         }
         #endif
         #if os(macOS)
@@ -272,14 +279,31 @@ private struct SessionShell: View {
         #endif
     }
 
-    private func workPresentation(_ sheet: VaultSheet) -> some View {
-        sheetContent(sheet)
-            .id(sheet)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(VaultColors.immersiveCanvas.ignoresSafeArea())
-            .overlay(alignment: compact ? .top : .bottomTrailing) {
-                if sheet == .workDetail { ToastOverlay(router: router).padding(.top, compact ? 50 : 0) }
+    #if os(iOS)
+    private var presentedWorkCover: Binding<VaultWorkPresentation?> {
+        Binding(
+            get: { (!usesWorkOverlay && authorized) ? router.workPresentation : nil },
+            set: { if $0 == nil { router.closeWorkPresentation() } }
+        )
+    }
+    #endif
+
+    private func workPresentationView(_ presentation: VaultWorkPresentation) -> some View {
+        Group {
+            switch presentation {
+            case .workDetail(let id, let seed):
+                WorkDetailView(workspace: workspace, workID: id, seed: seed).id(id)
+            case .immersive(let seed):
+                ImmersiveFeedView(workspace: workspace, seed: seed).id(seed.anchorWorkID)
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
+        .overlay(alignment: compact ? .top : .bottomTrailing) {
+            if case .workDetail = presentation {
+                ToastOverlay(router: router).padding(.top, compact ? 52 : 0)
+            }
+        }
     }
 
     private struct SessionScope: Hashable {
@@ -372,49 +396,76 @@ private struct SessionShell: View {
 
     #if os(iOS)
     private enum PhoneTab: String, CaseIterable, Identifiable {
-        case dashboard, library, collections, creators, more
+        case library, collections, creators, hub, search
         var id: Self { self }
 
         init(_ destination: VaultDestination) {
             switch destination {
-            case .dashboard: self = .dashboard
             case .library: self = .library
-            case .unavailable, .imports, .settings, .jobs: self = .more
             case .collections, .collection: self = .collections
             case .creators, .creator: self = .creators
+            case .dashboard, .unavailable, .imports, .settings, .jobs: self = .hub
             }
         }
 
         var destination: VaultDestination {
             switch self {
-            case .dashboard: .dashboard
-            case .library: .library
+            case .library, .search: .library
             case .collections: .collections
             case .creators: .creators
-            case .more: .settings
+            case .hub: .dashboard
             }
         }
 
-        var title: String { self == .more ? "更多" : destination.title }
-    }
+        var title: String {
+            switch self {
+            case .library: "作品库"
+            case .collections: "收藏夹"
+            case .creators: "博主"
+            case .hub: "档案"
+            case .search: "搜索"
+            }
+        }
 
-    private enum PhoneRoute: Hashable {
-        case jobs, unavailable, imports, settings(SettingsSection)
+        var icon: String {
+            switch self {
+            case .library: "play.square.stack.fill"
+            case .collections: "folder.fill"
+            case .creators: "person.crop.rectangle.stack.fill"
+            case .hub: "tray.full.fill"
+            case .search: "magnifyingglass"
+            }
+        }
     }
 
     @ViewBuilder private var phoneTabs: some View {
         let selection = Binding(
-            get: { PhoneTab(router.destination) },
+            get: { activePhoneTab },
             set: selectPhoneTab
         )
         let tabs = TabView(selection: selection) {
-            ForEach(PhoneTab.allCases) { tab in
-                Tab(tab.title, systemImage: tab == .more ? "ellipsis.circle" : tab.destination.icon, value: tab) {
-                    phonePage(tab)
+            Tab(PhoneTab.library.title, systemImage: PhoneTab.library.icon, value: PhoneTab.library) {
+                phonePage(.library)
+            }
+            Tab(PhoneTab.collections.title, systemImage: PhoneTab.collections.icon, value: PhoneTab.collections) {
+                phonePage(.collections)
+            }
+            Tab(PhoneTab.creators.title, systemImage: PhoneTab.creators.icon, value: PhoneTab.creators) {
+                phonePage(.creators)
+            }
+            Tab(PhoneTab.hub.title, systemImage: PhoneTab.hub.icon, value: PhoneTab.hub) {
+                phonePage(.hub)
+            }
+            .badge(hubCriticalBadge.map { Text($0) })
+
+            Tab(value: PhoneTab.search, role: .search) {
+                NavigationStack {
+                    LibrarySearchTabView(workspace: workspace, queryText: $phoneSearchText)
                 }
-                .badge(tabBadge(tab).map { Text($0) })
+                .searchable(text: $phoneSearchText, prompt: "搜索文案、作者、话题或编号")
             }
         }
+        .tabViewSearchActivation(.searchTabSelection)
         .tabBarMinimizeBehavior(.onScrollDown)
 
         Group {
@@ -435,7 +486,7 @@ private struct SessionShell: View {
     }
 
     private var hasStorageAccessory: Bool {
-        workspace.storageOperationActive && !(router.destination == .settings && morePath.last == .settings(.storage))
+        workspace.storageOperationActive && !(router.destination == .settings && hubPath.last == .settings(.storage))
     }
 
     private var hasSyncAccessory: Bool {
@@ -471,138 +522,106 @@ private struct SessionShell: View {
     }
 
     private func selectPhoneTab(_ tab: PhoneTab) {
-        if tab == .more, PhoneTab(router.destination) == .more {
+        if tab == .search {
+            activePhoneTab = .search
+            return
+        }
+        if tab == .hub, activePhoneTab == .hub {
             router.allowLeavingImport {
-                morePath.removeAll()
+                hubPath.removeAll()
                 router.settingsRoute = nil
-                router.navigate(.settings)
+                router.navigate(.dashboard)
             }
-        } else if tab == .creators, PhoneTab(router.destination) == .creators {
+        } else if tab == .creators, activePhoneTab == .creators {
             creatorPath.removeAll()
             router.navigate(.creators)
+        } else if tab == .collections, activePhoneTab == .collections {
+            collectionPath.removeAll()
+            router.navigate(.collections)
         } else {
+            activePhoneTab = tab
             router.navigate(tab.destination)
         }
     }
 
     @ViewBuilder private func phonePage(_ tab: PhoneTab) -> some View {
         switch tab {
-        case .more:
-            NavigationStack(path: phoneMorePath) {
-                moreRoot
-                    .navigationDestination(for: PhoneRoute.self) { route in
-                        phoneMoreDestination(route)
-                    }
+        case .hub:
+            NavigationStack(path: phoneHubPath) {
+                VaultHubView(
+                    workspace: workspace,
+                    serverName: serverName,
+                    openServers: openServers,
+                    accountIndicator: accountSettingsIndicator,
+                    storageIndicator: storageSettingsIndicator
+                )
+                .navigationDestination(for: PhoneHubRoute.self) { route in
+                    phoneHubDestination(route)
+                }
             }
-            .toolbar { toolbar(compact: true) }
         case .collections:
             NavigationStack(path: Binding(get: { collectionPath }, set: { path in
                 collectionPath = path
                 if path.isEmpty, case .collection = router.destination { router.navigate(.collections) }
             })) {
-                phonePageContent(.collections)
+                mainPage(.collections)
                     .navigationDestination(for: RecordID.self) { id in
-                        phonePageContent(.collection(id))
+                        mainPage(.collection(id))
                     }
             }
-            .toolbar { toolbar(compact: true) }
         case .creators:
             NavigationStack(path: Binding(get: { creatorPath }, set: { path in
                 creatorPath = path
                 if path.isEmpty, case .creator = router.destination { router.navigate(.creators) }
             })) {
-                phonePageContent(.creators)
-                    .navigationDestination(for: RecordID.self) { id in phonePageContent(.creator(id)) }
+                mainPage(.creators)
+                    .navigationDestination(for: RecordID.self) { id in mainPage(.creator(id)) }
             }
-            .toolbar { toolbar(compact: true) }
         default:
-            NavigationStack { phonePageContent(tab.destination) }
-                .toolbar { toolbar(compact: true) }
+            NavigationStack {
+                mainPage(.library)
+            }
         }
     }
 
-    private var phoneMorePath: Binding<[PhoneRoute]> {
-        Binding(get: { morePath }, set: { path in
-            if morePath.last == .imports && path.isEmpty {
+    private var phoneHubPath: Binding<[PhoneHubRoute]> {
+        Binding(get: { hubPath }, set: { path in
+            if hubPath.last == .imports && path.isEmpty {
                 router.allowLeavingImport {
-                    morePath = path
-                    router.navigate(.settings)
+                    hubPath = path
+                    router.navigate(.dashboard)
                 }
             } else {
-                morePath = path
+                hubPath = path
                 switch path.last {
-                case .jobs: router.navigate(.jobs)
+                case .jobs: router.openJobs(.overview)
+                case .events: router.openEvents(unreadOnly: router.unreadEventsOnly)
                 case .unavailable: router.navigate(.unavailable)
                 case .imports: router.navigate(.imports)
+                case .analytics: break
                 case .settings(let section):
                     if router.settingsRoute?.section != section { router.settingsRoute = nil }
-                    if PhoneTab(router.destination) == .more { router.navigate(.settings) }
+                    if PhoneTab(router.destination) == .hub { router.navigate(.settings) }
                 case nil:
                     router.settingsRoute = nil
-                    if PhoneTab(router.destination) == .more { router.navigate(.settings) }
+                    if PhoneTab(router.destination) == .hub { router.navigate(.dashboard) }
                 }
             }
         })
     }
 
-    @ViewBuilder private func phoneMoreDestination(_ route: PhoneRoute) -> some View {
+    @ViewBuilder private func phoneHubDestination(_ route: PhoneHubRoute) -> some View {
         switch route {
-        case .jobs: phonePageContent(.jobs)
-        case .unavailable: phonePageContent(.unavailable)
-        case .imports: phonePageContent(.imports)
+        case .jobs: mainPage(.jobs)
+        case .events:
+            EventsFeedPanel(workspace: workspace, standaloneList: true)
+                .navigationTitle("系统事件")
+                .navigationBarTitleDisplayMode(.inline)
+        case .unavailable: mainPage(.unavailable)
+        case .imports: mainPage(.imports)
+        case .analytics: ArchiveAnalyticsView(workspace: workspace)
         case .settings(let section): phoneSettings(section)
         }
-    }
-
-    private var moreRoot: some View {
-        List {
-            GlobalBannersView(workspace: workspace).listRow
-            Section {
-                NavigationLink(value: PhoneRoute.jobs) { navRow(.jobs, includeEvents: false) }
-                NavigationLink(value: PhoneRoute.unavailable) {
-                    navRow(.unavailable, title: "已失效专区")
-                }
-                NavigationLink(value: PhoneRoute.imports) { navRow(.imports) }
-                Button { router.openEvents() } label: {
-                    HStack {
-                        Label("系统事件中心", systemImage: "bell")
-                        Spacer(minLength: 0)
-                        eventBadge
-                    }
-                }
-            }
-            Section("账号与设置") {
-                ForEach(SettingsSection.allCases, id: \.self) { section in
-                    NavigationLink(value: PhoneRoute.settings(section)) {
-                        HStack {
-                            Label(section.rawValue, systemImage: section.icon)
-                            Spacer(minLength: 0)
-                            if section == .accounts { settingsBadge(accountSettingsIndicator) }
-                            if section == .storage { settingsBadge(storageSettingsIndicator) }
-                        }
-                    }
-                }
-                Button("管理服务器", systemImage: "server.rack") { openServers() }
-            }
-        }
-        .navigationTitle("更多")
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-    }
-
-    private func phonePageContent(_ destination: VaultDestination) -> some View {
-        @Bindable var router = router
-        return Group {
-            if isLibrary(destination) {
-                mainPage(destination)
-                    .modifier(VaultSearchModifier(text: $router.searchText, presented: $searchPresented,
-                                                  inlineChanges: true, placement: .navigationBarDrawer,
-                                                  submit: router.applySearch))
-            } else {
-                mainPage(destination)
-            }
-        }
-        .navigationBarTitleDisplayMode(destination == .dashboard ? .large : .inline)
     }
 
     private func phoneSettings(_ section: SettingsSection) -> some View {
@@ -612,12 +631,16 @@ private struct SessionShell: View {
             .navigationTitle(section.rawValue)
     }
 
-    private func tabBadge(_ tab: PhoneTab) -> String? {
-        switch tab {
-        case .dashboard: workspace.overviewWarning ? "•" : nil
-        case .more: VaultFormat.badge(workspace.stats?.unacknowledgedEvents ?? 0) ?? ((workspace.activeImportStatus != nil || settingsIndicator != nil || !workspace.scopedJobs.isEmpty) ? "•" : nil)
-        default: nil
+    /// Only surface a red badge on the tab bar for genuinely critical issues requiring manual user action.
+    private var hubCriticalBadge: String? {
+        if workspace.storageOffline || workspace.writePause == .storageUnavailable(readOnly: true) {
+            return "!"
         }
+        let criticalAccounts = workspace.accounts.filter { !$0.isArchived && $0.authStatus.severity >= 3 }.count
+        if criticalAccounts > 0 {
+            return criticalAccounts.formatted()
+        }
+        return nil
     }
     #endif
 
@@ -969,9 +992,16 @@ private struct SessionShell: View {
             if case .event(.eventCreated(let event)) = update, event.level != .info,
                event.acknowledgedAt == nil,
                session.selectedAccountID == nil || event.accountID == session.selectedAccountID || event.accountID == nil {
+                let key = "\(event.accountID.map(String.init) ?? "global")|\(event.category.rawValue)|\(event.code)"
+                let now = Date.now
+                if let last = lastToastByKey[key], now.timeIntervalSince(last) < 60 {
+                    continue
+                }
+                lastToastByKey[key] = now
                 let prefix = session.selectedAccountID == nil && workspace.showAccountContext
                     ? workspace.account(event.accountID).map { "\($0.displayName) · " } ?? "" : ""
-                router.notify(prefix + Redactor.redact(event.message), tone: event.level.presentation.tone)
+                let localized = ErrorMessageCatalog.message(for: event.code, fallback: event.message)
+                router.notify(prefix + localized, tone: event.level.presentation.tone)
             }
         }
     }

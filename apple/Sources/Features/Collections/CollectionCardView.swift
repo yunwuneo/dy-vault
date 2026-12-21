@@ -2,9 +2,23 @@ import DyVaultCore
 import SwiftUI
 
 struct CollectionCardView: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let workspace: VaultWorkspace
     let collection: CollectionView
     let showsAccount: Bool
+
+    private var compact: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    private var accountDisplayName: String? {
+        guard showsAccount else { return nil }
+        return workspace.account(collection.accountID)?.displayName ?? collection.accountNickname ?? collection.accountLabel
+    }
 
     var body: some View {
         Button {
@@ -19,19 +33,33 @@ struct CollectionCardView: View {
                     }
                     .overlay(alignment: .top) { badges.padding(7) }
                     .clipped()
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(collection.name).font(.headline).lineLimit(1)
-                    if showsAccount { CollectionAccountBadge(workspace: workspace, collection: collection) }
-                    CollectionCoverage(collection: collection)
-                    timeLabel.font(.caption2).foregroundStyle(.secondary)
+                    .contentShape(.rect)
+                VStack(alignment: .leading, spacing: compact ? 4 : 6) {
+                    Text(collection.name)
+                        .font(compact ? .subheadline.weight(.semibold) : .headline)
+                        .lineLimit(1)
+                    if compact {
+                        let countText = "\(collection.archivedWorks.formatted()) / \(collection.reportedItemCount?.formatted() ?? "—") 已归档"
+                        let meta = [countText, accountDisplayName].compactMap { $0 }.joined(separator: " · ")
+                        Text(meta)
+                            .vaultNumber(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        if showsAccount { CollectionAccountBadge(workspace: workspace, collection: collection) }
+                        CollectionCoverage(collection: collection)
+                        timeLabel.font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .clipShape(.rect(cornerRadius: VaultRadius.xl))
-            .vaultCard()
+            .clipShape(.rect(cornerRadius: VaultRadius.lg, style: .continuous))
+            .contentShape(.rect(cornerRadius: VaultRadius.lg, style: .continuous))
+            .vaultCard(radius: VaultRadius.lg)
         }
         .buttonStyle(.plain)
+        .contentShape(.rect(cornerRadius: VaultRadius.lg, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 

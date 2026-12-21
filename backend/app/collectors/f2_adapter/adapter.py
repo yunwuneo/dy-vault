@@ -243,8 +243,21 @@ class F2DouyinAdapter:
             raise ValueError("Argus rejection threshold must be a positive integer")
         self.pacer = pacer if pacer is not None else RequestPacer()
         self._transport = transport
+        self._client: httpx.AsyncClient | None = None
         self._argus_threshold = argus_threshold
         self._argus_streaks: OrderedDict[bytes, int] = OrderedDict()
+
+    async def aclose(self) -> None:
+        client, self._client = self._client, None
+        if client is not None:
+            await client.aclose()
+
+    def _get_or_create_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = url_guard.build_guarded_async_client(
+                connect_timeout=15.0, read_timeout=15.0
+            )
+        return self._client
 
     def _get_signed_request(
         self,
@@ -297,8 +310,12 @@ class F2DouyinAdapter:
             "Cookie": credentials.cookie_header,
             "User-Agent": user_agent,
             "Referer": MEDIA_REFERER,
-            "Accept": "application/json",
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "zh-CN,zh;q=0.9",
             "Accept-Encoding": "identity",
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Dest": "empty",
         }
         uifid = cookies.get("uifid") or cookies.get("uifid_temp")
         if uifid:
@@ -312,20 +329,27 @@ class F2DouyinAdapter:
                         allowed_domains=url_guard.DOUYIN_ALLOWED_DOMAINS,
                         upgrade_http=False,
                     )
-                    client = url_guard.build_guarded_async_client(
-                        connect_timeout=15.0, read_timeout=15.0
-                    )
-                else:
-                    client = httpx.AsyncClient(
-                        transport=self._transport,
-                        follow_redirects=False,
-                        trust_env=False,
-                        timeout=15.0,
-                    )
-                async with client, client.stream(
+                    client = self._get_or_create_client()
+                    async with client.stream(
                         method, endpoint, headers=headers, json=data if method == "POST" else None
-                ) as response:
-                    body_text = await _read_response_text(response)
+                    ) as response:
+                        body_text = await _read_response_text(response)
+                else:
+                    async with (
+                        httpx.AsyncClient(
+                            transport=self._transport,
+                            follow_redirects=False,
+                            trust_env=False,
+                            timeout=15.0,
+                        ) as client,
+                        client.stream(
+                            method,
+                            endpoint,
+                            headers=headers,
+                            json=data if method == "POST" else None,
+                        ) as response,
+                    ):
+                        body_text = await _read_response_text(response)
             except AppError as error:
                 self._argus_streaks.pop(session_key, None)
                 raise CollectorError("Douyin destination was blocked", code=error.code) from None
@@ -334,6 +358,7 @@ class F2DouyinAdapter:
                 raise
             except (httpx.RequestError, httpx.InvalidURL, UnicodeError):
                 self._argus_streaks.pop(session_key, None)
+                self.pacer.record_throttle(1.3)
                 raise CollectorError(
                     "Douyin request failed before a response was received",
                     code="UPSTREAM_NETWORK_ERROR",
@@ -348,6 +373,7 @@ class F2DouyinAdapter:
                     expect_work_detail=expect_work_detail,
                 )
             except RateLimitedError as error:
+                self.pacer.record_throttle(1.6)
                 if error.code == "ARGUS_REJECTED":
                     streak = previous + 1
                     self._argus_streaks[session_key] = streak
@@ -361,6 +387,11 @@ class F2DouyinAdapter:
                             upstream_status_code=error.upstream_status_code,
                         ) from None
                 raise
+            except CollectorError as error:
+                if error.code in {"UPSTREAM_HTTP_ERROR", "UPSTREAM_STATUS_ERROR", "INVALID_RESPONSE"}:
+                    self.pacer.record_throttle(1.4)
+                raise
+            self.pacer.record_success()
             return payload, user_agent
 
     async def check_session(self, credentials: AccountCredentials) -> SessionHealth:

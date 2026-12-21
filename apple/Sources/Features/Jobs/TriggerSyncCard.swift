@@ -1,6 +1,74 @@
 import DyVaultCore
 import SwiftUI
 
+struct CompactQuickSyncStrip: View {
+    let workspace: VaultWorkspace
+    @State private var showCustomSync = false
+
+    private var availableAccounts: [AccountView] {
+        workspace.scopedAccounts.filter { !$0.isArchived }
+    }
+    private var readyAccounts: [AccountView] {
+        availableAccounts.filter(workspace.canSync)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let pause = workspace.writePause {
+                StorageMessage(message: pause.message, tone: .warn, icon: "externaldrive.badge.exclamationmark")
+            }
+            HStack(spacing: 10) {
+                Button {
+                    workspace.sync(readyAccounts)
+                } label: {
+                    Label(readyAccounts.count > 1 ? "立即同步全部" : "立即增量同步",
+                          systemImage: "arrow.trianglehead.2.clockwise")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(workspace.mutationPending || workspace.writePause != nil || readyAccounts.isEmpty)
+
+                Button {
+                    showCustomSync = true
+                } label: {
+                    Label("自定义", systemImage: "slider.horizontal.3")
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .vaultCard(radius: VaultRadius.lg)
+        .sheet(isPresented: $showCustomSync) {
+            NavigationStack {
+                ScrollView {
+                    TriggerSyncCard(workspace: workspace)
+                        .padding()
+                }
+                .background(VaultColors.vaultCanvas.ignoresSafeArea())
+                .navigationTitle("自定义同步")
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { showCustomSync = false }
+                    }
+                }
+            }
+            #if os(iOS)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            #endif
+        }
+        .onChange(of: workspace.router.jobRequest) {
+            if case .triggerCreator = workspace.router.jobRoute {
+                showCustomSync = true
+            }
+        }
+    }
+}
+
 struct TriggerSyncCard: View {
     let workspace: VaultWorkspace
     @State private var target: RecordID?

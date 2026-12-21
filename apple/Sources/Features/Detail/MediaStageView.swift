@@ -20,6 +20,7 @@ struct MediaStageControls {
 
 struct MediaStageView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let workspace: VaultWorkspace
     let summary: WorkSummary?
     let detail: WorkDetail?
@@ -35,6 +36,14 @@ struct MediaStageView: View {
     @State private var chromeVisible = true
     @State private var chromeRevision = 0
     @State private var seeking = false
+
+    private var compact: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
 
     private var album: AlbumPresentation? { detail.map { LiveAlbumMatcher.build(from: $0.mediaAssets) } }
 
@@ -138,7 +147,7 @@ struct MediaStageView: View {
     }
 
     private func videoControls(slot: AVPlayerSlot, work: WorkSummary, asset: AssetView) -> some View {
-        VStack(spacing: 3) {
+        VStack(spacing: compact ? 8 : 3) {
             PlayerSeekBar(player: slot.player, editingChanged: { value in
                 seeking = value
                 revealChrome()
@@ -153,25 +162,49 @@ struct MediaStageView: View {
                         controls.toggleMute()
                         revealChrome()
                     }
+                    Spacer(minLength: 0)
                     Menu {
                         ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 2], id: \.self) { rate in
-                            Button(rate.formatted() + "×") { slot.setPlaybackRate(rate); revealChrome() }
+                            Button {
+                                slot.setPlaybackRate(rate)
+                                revealChrome()
+                            } label: {
+                                if slot.playbackRate == rate {
+                                    Label(rate.formatted() + "×", systemImage: "checkmark")
+                                } else {
+                                    Text(rate.formatted() + "×")
+                                }
+                            }
                         }
                     } label: {
-                        Text(slot.playbackRate.formatted() + "×").vaultNumber(.caption).padding(.horizontal, 7).vaultHitTarget()
-                    }.menuStyle(.borderlessButton).fixedSize().vaultGlass(in: .capsule, variant: .clear, interactive: true)
-                    Spacer(minLength: 0)
-                    if let pip = controls.pictureInPicture, pip.active || pip.possible {
-                        stageButton(pip.active ? "退出画中画" : "画中画",
-                                    icon: pip.active ? "pip.exit" : "pip.enter", action: pip.toggle)
+                        Text(slot.playbackRate.formatted() + "×")
+                            .vaultNumber(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .vaultHitTarget()
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .vaultGlass(in: .capsule, variant: .clear, interactive: true)
+                    if !compact {
+                        if let pip = controls.pictureInPicture, pip.active || pip.possible {
+                            stageButton(pip.active ? "退出画中画" : "画中画",
+                                        icon: pip.active ? "pip.exit" : "pip.enter", action: pip.toggle)
+                        }
                     }
                     OriginalFileExporter(session: workspace.session, asset: asset, awemeID: work.awemeID, iconOnly: true)
                         .buttonStyle(.plain)
+                        .foregroundStyle(.white)
                         .vaultGlass(in: .circle, variant: .clear, interactive: true)
-                    stageButton("切换全屏", icon: "arrow.up.left.and.arrow.down.right", action: controls.fullScreen)
+                    if !compact {
+                        stageButton("切换全屏", icon: "arrow.up.left.and.arrow.down.right", action: controls.fullScreen)
+                    }
                 }
             }
-        }.padding(12)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, compact ? 14 : 12)
     }
 
     private func fallbackCover(_ work: WorkSummary) -> some View {

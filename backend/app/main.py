@@ -26,7 +26,11 @@ from app.db.migrations import upgrade_database
 from app.db.session import DatabaseManager
 from app.importers.service import ImportService
 from app.repositories.auth_repo import SqlApiKeyStore, SqlSessionStore
-from app.repositories.jobs_repo import JobsRepository, recover_interrupted_tasks_on_startup
+from app.repositories.jobs_repo import (
+    JobsRepository,
+    compact_duplicate_unacknowledged_events,
+    recover_interrupted_tasks_on_startup,
+)
 from app.repositories.works_repo import WorksRepository
 from app.security.auth import compute_password_fingerprint, hash_password, require_authenticated
 from app.security.crypto import CredentialCipher, load_or_create_master_key
@@ -96,6 +100,9 @@ async def _lifespan(app: FastAPI):
         await database.initialize()
         await run_file_io(upgrade_database, database.db_path)
         await recover_interrupted_tasks_on_startup(database)
+        compacted_events = await compact_duplicate_unacknowledged_events(database)
+        if compacted_events:
+            logger.info("Compacted %s duplicate unread system events", compacted_events)
         sessions = SqlSessionStore(database, ttl_days=settings.session_ttl_days)
         await sessions.purge_expired()
         app.state.db_manager = database
@@ -174,6 +181,22 @@ async def _lifespan(app: FastAPI):
                     )
                     health_notifications.add(task)
                     task.add_done_callback(health_notification_done)
+                elif not health_notifications_closed and manager.health_status == "online":
+                    jobs_repo = getattr(state, "jobs", None)
+                    if jobs_repo is not None:
+                        task = asyncio.create_task(
+                            jobs_repo.acknowledge_matching_events(
+                                match_global=True,
+                                categories=("system",),
+                                codes=(
+                                    "STORAGE_OFFLINE",
+                                    "STORAGE_READ_ONLY",
+                                    "STORAGE_VOLUME_DETACHED",
+                                ),
+                            )
+                        )
+                        health_notifications.add(task)
+                        task.add_done_callback(health_notification_done)
 
             works = state.works = WorksRepository(database, storage)
             jobs = state.jobs = JobsRepository(database, works)
@@ -204,6 +227,7 @@ async def _lifespan(app: FastAPI):
                 event_bus,
                 notifier,
             )
+            cleanup.push_async_callback(accounts.close)
             downloader = state.downloader = MediaDownloader(
                 jobs,
                 works,
