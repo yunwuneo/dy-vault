@@ -39,13 +39,17 @@ Thumbs.db
 # Apple project generation, build products, and local signing
 /apple/DyVault.xcodeproj/
 /apple/Config/Local.xcconfig
+/apple/Config/TestFlight.local.env
+/apple/Config/ExportOptions.local.plist
 /apple/.build/
 /apple/Packages/DyVaultCore/.build/
 /apple/Packages/DyVaultCore/.swiftpm/
 xcuserdata/
 *.xcuserstate
 *.p12
+*.p8
 *.mobileprovision
 *.cer
 *.ipa
+*.xcarchive/
 DerivedData/
