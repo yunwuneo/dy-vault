@@ -93,6 +93,7 @@ extension WorkSort {
         case .disappearedDesc: "最近失效"
         case .sizeDesc: "体积最大"
         case .sourceOrder: "源列表顺序"
+        case .random: "随机推荐"
         }
     }
 }

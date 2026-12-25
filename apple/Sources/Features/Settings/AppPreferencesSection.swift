@@ -6,6 +6,7 @@ enum ImmersivePreferences {
     static let advanceKey = "dy_vault_feed_default_advance"
     static let fillKey = "dy_vault_feed_smart_fill"
     static let playbackRateKey = "dy_vault_feed_playback_rate"
+    static let rootFeedOrderKey = "dy_vault_feed_order"
 }
 
 struct AppPreferencesSection: View {
@@ -14,6 +15,7 @@ struct AppPreferencesSection: View {
     @AppStorage(ImmersivePreferences.mutedKey) private var muted = false
     @AppStorage(ImmersivePreferences.advanceKey) private var advance = false
     @AppStorage(ImmersivePreferences.fillKey) private var smartFill = false
+    @AppStorage(ImmersivePreferences.rootFeedOrderKey) private var rootFeedOrder = RootFeedOrder.random.rawValue
     @State private var cacheSize: Int64?
     @State private var clearing = false
     @State private var confirmClear = false
@@ -31,6 +33,10 @@ struct AppPreferencesSection: View {
                 }.pickerStyle(.segmented)
             }
             Section("播放与刷库") {
+                Picker("首页排序", selection: $rootFeedOrder) {
+                    Text("随机推荐").tag(RootFeedOrder.random.rawValue)
+                    Text("最近发现").tag(RootFeedOrder.latest.rawValue)
+                }
                 Toggle("进入刷库时静音", isOn: $muted)
                 Toggle("视频播完自动连播下一条", isOn: $advance)
                 Picker("竖屏视频", selection: $smartFill) {

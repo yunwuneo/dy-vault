@@ -14,7 +14,7 @@ export type DownloadStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'ur
 export type EventLevel = 'info' | 'warning' | 'error'
 export type EventCategory = 'auth' | 'verification' | 'sync' | 'download' | 'availability' | 'system' | 'import'
 export type SyncScope = 'like' | 'bookmark' | 'collections' | 'creators'
-export type Sort = 'first_seen_desc' | 'published_desc' | 'published_asc' | 'disappeared_desc' | 'size_desc' | 'source_order'
+export type Sort = 'first_seen_desc' | 'published_desc' | 'published_asc' | 'disappeared_desc' | 'size_desc' | 'source_order' | 'random'
 export type RawVariant = 'initial' | 'latest' | 'tombstone' | 'import_source'
 export type CookieFormat = 'auto' | 'header' | 'cookie_editor_json' | 'storage_state_json' | 'netscape_txt'
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
@@ -455,6 +455,7 @@ export interface WorkFilters {
   published_from?: string
   published_to?: string
   sort?: Sort
+  seed?: number
 }
 export type WorksQuery = WorkFilters & { page_size?: number } & (
   | { page?: number; cursor?: never }

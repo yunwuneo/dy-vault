@@ -105,7 +105,8 @@
 - `codec`：`all` / `h264` / `hevc` / `other`（`other` 仅匹配 `primary_codec IS NOT NULL AND primary_codec NOT IN ('h264', 'hevc')`，排除无视频编码的图文作品；注：`ffprobe` 可能将 `bytevc2` 报为 `vvc`）
 - `author_sec_uid`：按作者过滤
 - `published_from` / `published_to`：发布时间范围（ISO-8601）
-- `sort`：`first_seen_desc`（默认，按 `works.first_seen_at DESC, works.id DESC`）/ `published_desc` / `published_asc` / `disappeared_desc` / `size_desc` / `source_order`（按关系表 `sort_position ASC`，仅在指定单个非 `all` `source` 或单个 `collection_id` 时允许，否则返回 `422 VALIDATION_ERROR`）
+- `sort`：`first_seen_desc`（默认，按 `works.first_seen_at DESC, works.id DESC`）/ `published_desc` / `published_asc` / `disappeared_desc` / `size_desc` / `source_order`（按关系表 `sort_position ASC`，仅在指定单个非 `all` `source` 或单个 `collection_id` 时允许，否则返回 `422 VALIDATION_ERROR`）/ `random`（可播优先分层 + 按作者循环偏移分层的确定性随机推荐序）
+- `seed`：`int`（`1..9007199254740991`，仅在 `sort=random` 时允许，否则返回 `422 VALIDATION_ERROR`；省略时服务端自动生成随机种子并写入 `next_cursor`，翻页传入不匹配的 `seed` 与 `cursor` 返回 `422 VALIDATION_ERROR`）
 - `page` / `page_size` / `cursor`（`page` 与 `cursor` 互斥）
 
 > **安全护栏**：MVP 刻意**不提供**删除已归档作品磁盘文件的批量接口，贯彻「防误删不可变档案库」定位；如未来需要清理误存内容，将在后续版本设计带回收站与二次确认的显式流程。

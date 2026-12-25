@@ -146,6 +146,7 @@ public enum WorkSort: String, Codable, Sendable, CaseIterable {
     case disappearedDesc = "disappeared_desc"
     case sizeDesc = "size_desc"
     case sourceOrder = "source_order"
+    case random
 }
 
 public enum WorksCodecFilter: String, Codable, Sendable, CaseIterable {

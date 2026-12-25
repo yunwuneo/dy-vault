@@ -195,3 +195,41 @@ private actor MockFeed: FeedDataSource {
     #expect(Set(await source.asks.dropFirst(2)) == Set([11, 12, 13, 14, 15, 16]))
     engine.teardown()
 }
+
+@Test func randomSortQuerySerializationAndValidation() throws {
+    #expect(WorkSort.random.rawValue == "random")
+
+    var filter = WorksFilter()
+    filter.sort = .random
+    filter.randomSeed = 42
+    let query = try filter.validatedQuery(allAccountsCount: 1)
+    #expect(query.queryItems.first { $0.name == "sort" }?.value == "random")
+    #expect(query.queryItems.first { $0.name == "seed" }?.value == "42")
+
+    // Switching sort away from .random clears randomSeed automatically.
+    filter.sort = .firstSeenDesc
+    #expect(filter.randomSeed == nil)
+
+    // Explicit invalid seed / sort combinations throw validation error.
+    var badSort = WorksFilter()
+    badSort.sort = .firstSeenDesc
+    badSort.randomSeed = 42
+    #expect(throws: DyVaultError.self) {
+        _ = try badSort.validatedQuery(allAccountsCount: 1)
+    }
+
+    for invalidSeed: Int64 in [0, -1, 9_007_199_254_740_992] {
+        var badSeed = WorksFilter()
+        badSeed.sort = .random
+        badSeed.randomSeed = invalidSeed
+        #expect(throws: DyVaultError.self) {
+            _ = try badSeed.validatedQuery(allAccountsCount: 1)
+        }
+    }
+
+    for _ in 0..<20 {
+        let generated = WorksFilter.generateRandomSeed(excluding: 123)
+        #expect((1...2_147_483_647).contains(generated))
+        #expect(generated != 123)
+    }
+}

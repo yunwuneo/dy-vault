@@ -199,6 +199,64 @@ async def test_local_validation_credentials_limit_and_contract(tmp_path):
         assert "JobView" in spec["components"]["schemas"]
 
 
+async def test_works_random_feed_api(tmp_path):
+    (tmp_path / "library").mkdir(exist_ok=True)
+    app = create_app(
+        Settings(
+            data_dir=tmp_path / "data",
+            library_dir=tmp_path / "library",
+            scheduler_enabled=False,
+        )
+    )
+    async with client_for(app) as client:
+        for index in range(10):
+            work = await app.state.works.upsert_work(
+                aweme_id=str(910001 + index),
+                payload={
+                    "aweme_id": str(910001 + index),
+                    "author": {"sec_uid": f"sec-{index % 3}", "nickname": f"Author {index % 3}"},
+                },
+            )
+            async with app.state.db_manager.write_transaction() as session:
+                row = await session.get(type(work), work.id)
+                row.archive_status = "archived" if index < 7 else "pending"
+
+        # Auto-seed cursor traversal.
+        seen_auto = []
+        cursor = None
+        while True:
+            params = {"sort": "random", "page_size": 3}
+            if cursor is not None:
+                params["cursor"] = cursor
+            resp = await client.get(f"{API}/works", params=params)
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["total"] == 10
+            seen_auto.extend(item["id"] for item in body["items"])
+            cursor = body["next_cursor"]
+            if cursor is None:
+                break
+        assert len(seen_auto) == 10 and len(set(seen_auto)) == 10
+
+        # Explicit seed repeatability.
+        r1 = await client.get(f"{API}/works", params={"sort": "random", "seed": 42, "page_size": 4})
+        r2 = await client.get(f"{API}/works", params={"sort": "random", "seed": 42, "page_size": 4})
+        assert r1.status_code == 200 and r2.status_code == 200
+        assert [i["id"] for i in r1.json()["items"]] == [i["id"] for i in r2.json()["items"]]
+        next_cursor = r1.json()["next_cursor"]
+        assert next_cursor is not None
+
+        # Validation errors -> 422 VALIDATION_ERROR.
+        for bad_params in (
+            {"sort": "first_seen_desc", "seed": 42},
+            {"sort": "random", "seed": 0},
+            {"sort": "random", "seed": 43, "cursor": next_cursor},
+        ):
+            bad = await client.get(f"{API}/works", params=bad_params)
+            assert bad.status_code == 422, bad_params
+            assert bad.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
 async def test_expired_sessions_are_purged_on_startup_and_scheduler_tick(tmp_path):
     settings = Settings(
         data_dir=tmp_path / "data",

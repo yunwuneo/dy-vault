@@ -1,15 +1,19 @@
-import { ChevronLeft, CircleDot, Ellipsis, Info, Music2, Volume2, VolumeX } from 'lucide-react'
+import { ChevronLeft, CircleDot, Clock, Ellipsis, Info, Music2, RefreshCw, Shuffle, Volume2, VolumeX } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { WorkDetail, WorkSummary } from '../../api/types'
 import { formatCompact } from '../../utils/format'
 import { mediaUrl } from '../../utils/safety'
 
 export type FeedScopeTab = 'all' | 'like' | 'bookmark'
+export type FeedOrderMode = 'random' | 'latest'
 
 export function FeedTopBar({
   mode,
   activeTab,
   onTabChange,
+  orderMode,
+  onToggleOrderMode,
+  onReshuffle,
   onBack,
   contextTitle,
   position,
@@ -17,6 +21,9 @@ export function FeedTopBar({
   mode: 'root' | 'overlay'
   activeTab?: FeedScopeTab
   onTabChange?: (tab: FeedScopeTab) => void
+  orderMode?: FeedOrderMode
+  onToggleOrderMode?: () => void
+  onReshuffle?: () => void
   onBack?: () => void
   contextTitle?: string
   position?: string
@@ -38,19 +45,50 @@ export function FeedTopBar({
     { id: 'bookmark', label: '收藏' },
   ]
   return (
-    <header className="feed-topbar">
-      <div className="feed-topbar-center" role="group" aria-label="刷库频道">
+    <header className="feed-topbar is-root">
+      <div className="feed-topbar-leading">
+        {orderMode === 'random' && onReshuffle && (
+          <button
+            type="button"
+            className="feed-reshuffle-btn"
+            aria-label="换一批随机"
+            title="换一批随机 (R)"
+            onClick={(e) => { e.stopPropagation(); onReshuffle() }}
+          >
+            <RefreshCw size={17} />
+          </button>
+        )}
+      </div>
+      <div className="feed-topbar-center" role="group" aria-label="首页频道">
         {tabs.map(({ id, label }) => (
           <button
             key={id}
             type="button"
             className="feed-tab-btn"
             aria-pressed={activeTab === id}
-            onClick={(e) => { e.stopPropagation(); onTabChange?.(id) }}
+            onClick={(e) => {
+              e.stopPropagation()
+              if (activeTab === id) onReshuffle?.()
+              else onTabChange?.(id)
+            }}
           >
             {label}
           </button>
         ))}
+      </div>
+      <div className="feed-topbar-trailing">
+        {orderMode && onToggleOrderMode && (
+          <button
+            type="button"
+            className="feed-order-btn"
+            aria-pressed={orderMode === 'random'}
+            aria-label={orderMode === 'random' ? '当前随机推荐，点击切换为最新' : '当前最近发现，点击切换为随机'}
+            title={orderMode === 'random' ? '切换为最新发现' : '切换为随机推荐'}
+            onClick={(e) => { e.stopPropagation(); onToggleOrderMode() }}
+          >
+            {orderMode === 'random' ? <><Shuffle size={15} /><span>随机</span></> : <><Clock size={15} /><span>最新</span></>}
+          </button>
+        )}
       </div>
     </header>
   )

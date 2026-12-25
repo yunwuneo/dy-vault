@@ -25,6 +25,9 @@ struct ImmersiveBottomSheet: View {
     @Binding var smartFill: Bool
     @Binding var clearScreen: Bool
     @Binding var playbackRate: Double
+    var rootOrder: RootFeedOrder? = nil
+    var onToggleRootOrder: (() -> Void)? = nil
+    var onReshuffleRootFeed: (() -> Void)? = nil
     let closeSheet: () -> Void
     let openAuthor: () -> Void
     let retryDetail: () -> Void
@@ -265,6 +268,31 @@ struct ImmersiveBottomSheet: View {
 
     private var actionList: some View {
         VStack(spacing: 0) {
+            if let rootOrder, let onToggleRootOrder {
+                Button {
+                    closeSheet()
+                    onToggleRootOrder()
+                } label: {
+                    sheetRowContent(
+                        title: rootOrder == .random ? "切换为最近发现" : "切换为随机推荐",
+                        icon: rootOrder == .random ? "clock" : "shuffle",
+                        trailing: nil
+                    )
+                }
+                .buttonStyle(.plain)
+                rowDivider
+                if rootOrder == .random, let onReshuffleRootFeed {
+                    Button {
+                        closeSheet()
+                        onReshuffleRootFeed()
+                    } label: {
+                        sheetRowContent(title: "换一批随机", icon: "arrow.clockwise", trailing: nil)
+                    }
+                    .buttonStyle(.plain)
+                    rowDivider
+                }
+            }
+
             if let exportAsset {
                 OriginalFileExporter(
                     session: workspace.session,

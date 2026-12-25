@@ -309,6 +309,9 @@ final class VaultRouter {
         if destination == .unavailable && [.all, .active].contains(filter.availability) {
             filter.availability = .unavailable
         }
+        if filter.sort != .random {
+            filter.randomSeed = nil
+        }
         libraryFilter = filter
         if filter.creatorID == nil { libraryCreatorName = nil }
         if filter.authorSecUID == nil { libraryAuthorName = nil }
