@@ -120,7 +120,7 @@ class WebhookConfig(ChannelConfig):
 class BarkConfig(ChannelConfig):
     device_key: Annotated[SecretStr, _pattern(r"[A-Za-z0-9_-]{1,256}")]
     server_url: BaseEndpoint = SecretStr("https://api.day.app")
-    group: Annotated[SecretStr, Field(max_length=64)] = SecretStr("dy-vault")
+    group: Annotated[SecretStr, Field(max_length=64)] = SecretStr("ReDou")
     sound: Annotated[SecretStr, Field(max_length=64)] | None = None
     icon: Annotated[Endpoint, _pattern(r"https://.+")] | None = None
     level: Annotated[SecretStr, _pattern(r"active|timeSensitive|passive|critical")] | None = None
@@ -217,7 +217,7 @@ def _endpoint(base: str, suffix: str) -> str:
 
 
 def _event_text(event: dict) -> str:
-    prefix = f"[dy-vault] {event['level'].upper()} · {event['code']}"
+    prefix = f"[ReDou] {event['level'].upper()} · {event['code']}"
     if account := event.get("account_label"):
         prefix += f" · {account}"
     return f"{prefix}\n{event['message']}"
@@ -251,7 +251,7 @@ def _request_parts(
             }
         case "bark":
             url = _endpoint(config["server_url"], "/push")
-            payload = {"title": "dy-vault", "body": text + merged}
+            payload = {"title": "ReDou", "body": text + merged}
             payload.update(
                 {
                     key: config[key]
@@ -731,7 +731,7 @@ class NotificationDispatcher:
                     "level": "info",
                     "category": "system",
                     "code": "NOTIFICATION_TEST",
-                    "message": "Test notification from dy-vault",
+                    "message": "Test notification from ReDou",
                     "detail": None,
                     "acknowledged_at": None,
                     "created_at": utc_now(),

@@ -1,4 +1,4 @@
-# UI_DESIGN.md — dy-vault v0.1 MVP Web UI 视觉与交互设计规范
+# UI_DESIGN.md — ReDou v0.1 MVP Web UI 视觉与交互设计规范
 
 > **状态**：v0.1 MVP 设计基线（供 M4 React + TypeScript + Tailwind CSS v4 编码落地与 UI 走查验收）  
 > **技术基座**：React 19 · TypeScript 5.9 · Vite 8 · Tailwind CSS v4（`@tailwindcss/vite`）  
@@ -22,7 +22,7 @@
 
 ### 1.1 气质定位：「静谧档案室（Quiet Archival Vault）」
 
-参考 **Immich / Apple Photos** 的无干扰媒体画廊节奏与 **Linear / Raycast** 的精细桌面工具质感，突出 `dy-vault` 的核心心智——**「防失效个人本地档案库」**：
+参考 **Immich / Apple Photos** 的无干扰媒体画廊节奏与 **Linear / Raycast** 的精细桌面工具质感，突出 `ReDou` 的核心心智——**「防失效个人本地档案库」**：
 
 - **界面退后，内容在前**：抖音作品封面本身色彩饱和度极高；UI 外壳采用克制的中性灰阶与 `1px` 细线（hairline）边界，明暗双主题同等打磨，不抢夺媒体主体视线。
 - **信任感优于焦虑感**：「上游已失效但本地已完整留存」是本产品最核心的价值时刻，采用**暖琥珀金护盾色**（`已失效·已留存`）表达“已被妥善抢救”，**严禁**使用代表系统报错或数据丢失的警示红。
@@ -408,7 +408,7 @@
 | 220px Sidebar        | 1040px Main Column                                                        |
 | --bg-canvas          | --bg-surface                                                              |
 |                      | +-----------------------------------------------------------------------+ |
-| [◆] dy-vault  v0.1.0 | | [🔍 搜索文案、作者、话题、BGM 或 aweme_id…      /]  [● 18m前 ↻] [+单链归档] | | 56px TopBar
+| [◆] ReDou  v0.1.0 | | [🔍 搜索文案、作者、话题、BGM 或 aweme_id…      /]  [● 18m前 ↻] [+单链归档] | | 56px TopBar
 |                      | +-----------------------------------------------------------------------+ |
 | ▸ 作品库        412  | [可选：全局置顶告警 / 熔断 Banner — 正常本机态不占高度]                          |
 |   🛡 已失效专区   19  |                                                                           |
@@ -453,7 +453,7 @@
 ### 2.3 侧边栏与顶栏元素细则
 
 - **侧边栏（`Sidebar.tsx`）**：
-  - 顶部品牌区：极简几何盾形播放框 SVG 标识（`24×24`）+ `dy-vault` 字标 + 只读版本号微标（取自 `GET /api/v1/system/health` 的 `version`，加载前留空占位不写死假版本号）。
+  - 顶部品牌区：极简几何盾形播放框 SVG 标识（`24×24`）+ `ReDou` 字标 + 只读版本号微标（取自 `GET /api/v1/system/health` 的 `version`，加载前留空占位不写死假版本号）。
   - 主导航 5 项（当前项使用 `--bg-surface-elevated` 背景 + `--border-subtle` 细框 + `--shadow-xs` + `--text-primary` 字重 `500`）：
     1. `作品库` → `/`（右侧显示 `stats.total`）
     2. `已失效专区` → `/?availability=unavailable`（仅当 `stats.unavailable > 0` 时右侧显示琥珀金胶囊计数；与 `/` 筛选态双向高亮同步）
@@ -663,7 +663,7 @@ Banner 置于顶栏正下方、页面滚动区上方；**绝不使用全屏阻�
      1. *预检提示*：对 `is_h265 === true` 或 `video_codec` 非 `h264` 的视频，通过 `video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')` / `hev1.1.6.L93.B0` 检测；若两者均返回 `""` 展示降级卡并提供次要按钮`仍尝试浏览器播放`。
      2. *错误事件*：监听 `onError`，捕获 `MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED` 或 `MEDIA_ERR_DECODE` 立即切换至降级卡。
      3. *有声黑屏兜底*：`onLoadedMetadata` 触发后，若 `el.videoWidth === 0` 且资产元数据 `width > 0`（典型 HEVC + AAC 仅音频解码表现），在舞台顶部弹出清晰降级提示条或切换降级卡。
-     - **降级卡内容**：暗化模糊封面衬底之上居中展示精致暗色卡片——`FileVideo` 图标、标题`当前浏览器无法直接解码此视频编码`、说明`dy-vault 已完整保留原始无水印文件，v0.1 不做在线转码。请下载后使用 VLC、IINA、PotPlayer 或系统播放器观看。`、等宽参数行（`{codec} · {w}×{h} · {fps} fps · {bitrate} · {size} · {gear_name}`）、主按钮`下载原文件`（`/api/v1/media/{video_primary.id}/download`）。
+     - **降级卡内容**：暗化模糊封面衬底之上居中展示精致暗色卡片——`FileVideo` 图标、标题`当前浏览器无法直接解码此视频编码`、说明`ReDou 已完整保留原始无水印文件，v0.1 不做在线转码。请下载后使用 VLC、IINA、PotPlayer 或系统播放器观看。`、等宽参数行（`{codec} · {w}×{h} · {fps} fps · {bitrate} · {size} · {gear_name}`）、主按钮`下载原文件`（`/api/v1/media/{video_primary.id}/download`）。
    - **非 `ready` 状态**：`pending`/`downloading` 展示封面 + 状态与 SSE 实时进度条；`failed` 展示脱敏 `last_error` + `重试下载`按钮；`unavailable` / `is_stub=1` 展示档案存根铭牌 + 快捷按钮`查看失效存根 JSON`。
 2. **图文 / 实况图（`image_album` / `live_album`）**：
    - **严格按 `sort_order` 配对实况视频**：建立 `Map<sort_order, MediaAsset>` 映射 `live_photo_video` 与同序号 `image_slide`（严禁按数组下标配对，严格遵守 [DATA_MODEL.md](./DATA_MODEL.md) §2.7）。
@@ -928,7 +928,7 @@ Banner 置于顶栏正下方、页面滚动区上方；**绝不使用全屏阻�
 
 #### 登录页（`/login`，仅 `password` 模式）
 - 极简居中卡片（`w-[min(380px,calc(100vw-32px))]`）置于 `--bg-canvas` 纯净底面上，右上角保留三态主题切换按钮。
-- 卡片元素：`36×36` 品牌盾形几何标识、`dy-vault` 标题 + `个人抖音防失效档案库` 副标、单个管理员口令输入框（`type="password"` + 显示/隐藏眼标、`autoComplete="current-password"`、`autoFocus`）、全宽主按钮 **`登录`**、底部版本号微标（来自 `GET /api/v1/system/health`）与一行运维备注`忘记口令请更新环境变量 DY_VAULT_ADMIN_PASSWORD_HASH 并重启容器`。
+- 卡片元素：`36×36` 品牌盾形几何标识、`ReDou` 标题 + `个人抖音防失效档案库` 副标、单个管理员口令输入框（`type="password"` + 显示/隐藏眼标、`autoComplete="current-password"`、`autoFocus`）、全宽主按钮 **`登录`**、底部版本号微标（来自 `GET /api/v1/system/health`）与一行运维备注`忘记口令请更新环境变量 DY_VAULT_ADMIN_PASSWORD_HASH 并重启容器`。
 - **错误提示**：
   - `401 UNAUTHORIZED`：`管理员口令错误，请重试。`（清空输入并重新聚焦）。
   - `429 AUTH_RATE_LIMITED`：琥珀提示`登录失败次数过多，请稍后再试。`

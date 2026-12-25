@@ -1,8 +1,8 @@
-# APPLE_UI_DESIGN.md — dy-vault iOS 26 & macOS 26 原生 UI/UX 设计规范
+# APPLE_UI_DESIGN.md — ReDou iOS 26 & macOS 26 原生 UI/UX 设计规范
 
 > **状态**：设计基线（供实现子代理直接照图编码落地与 UI 走查验收）  
 > **目标平台**：iOS 26.0+（iPhone / iPad）· macOS 26.0+（SwiftUI Multiplatform App）  
-> **设计语言**：Apple 原生 **Liquid Glass**（遵循 iOS 26 / macOS 26 HIG）× `dy-vault`「静谧档案室（Quiet Archival Vault）」品牌语义  
+> **设计语言**：Apple 原生 **Liquid Glass**（遵循 iOS 26 / macOS 26 HIG）× `ReDou`「静谧档案室（Quiet Archival Vault）」品牌语义  
 > **功能基线**：1:1 复刻现有 Web 端全部 7 大导航模块（含作品详情共 8 组视图规范），并新增原生 **「上下滑沉浸式刷库」** 模式与 **多服务器管理**  
 > **源码依据**：[tokens.css](../frontend/src/styles/tokens.css) · [base.css](../frontend/src/styles/base.css) · [AppShell.tsx](../frontend/src/components/Layout/AppShell.tsx) · [GlobalBanners.tsx](../frontend/src/components/Layout/GlobalBanners.tsx) · [types.ts](../frontend/src/api/types.ts) · [labels.ts](../frontend/src/utils/labels.ts) · [auth.py](../backend/app/security/auth.py) · [API.md](./API.md)  
 > **配套文档**：[ARCHITECTURE.md](../ARCHITECTURE.md) · [DATA_MODEL.md](./DATA_MODEL.md) · [UI_DESIGN.md](./UI_DESIGN.md) · [AGENTS.md](../AGENTS.md)
@@ -11,7 +11,7 @@
 
 ## 目录
 
-1. [Apple Liquid Glass 设计原则与 dy-vault 品牌融合](#1-apple-liquid-glass-设计原则与-dy-vault-品牌融合)
+1. [Apple Liquid Glass 设计原则与 ReDou 品牌融合](#1-apple-liquid-glass-设计原则与-redou-品牌融合)
 2. [多端信息架构与导航系统（iPhone / iPad / macOS）](#2-多端信息架构与导航系统iphone--ipad--macos)
 3. [服务器连接引导与三模式登录体验](#3-服务器连接引导与三模式登录体验)
 4. [全部 7 大 Web 复刻模块的原生界面与交互规范](#4-全部-7-大-web-复刻模块的原生界面与交互规范)
@@ -21,11 +21,11 @@
 
 ---
 
-## 1. Apple Liquid Glass 设计原则与 dy-vault 品牌融合
+## 1. Apple Liquid Glass 设计原则与 ReDou 品牌融合
 
 ### 1.1 品牌气质与核心底线
 
-`dy-vault` 的核心心智是 **「防失效个人本地档案库」**，不是社交娱乐信息流：
+`ReDou` 的核心心智是 **「防失效个人本地档案库」**，不是社交娱乐信息流：
 
 1. **界面退后，内容在前**：抖音封面与视频画面色彩饱和度极高。导航与悬浮控制退入折射环境的 Liquid Glass，内容工作区保持克制的中性底色与 hairline 细线，明暗双主题同等打磨。
 2. **信任感优于焦虑感**：「上游已失效但本地已完整留存（`availability != active` 且 `archive_status ∈ {archived, partial}`）」是产品最高价值时刻，统一采用 **暖琥珀金护盾色（`preserved`）** 表达“已被妥善抢救”，**严禁**使用代表报错或数据丢失的警示红。
@@ -335,7 +335,7 @@ enum VaultDestination: Hashable, Identifiable {
 ┌───────────────────┬─────────────────────────────────────────────────────────┐
 │ ● ● ●             │ [🔍 搜索文案、作者、话题或编号…  ⌘K]  ╭● 38分钟前│↻▾╮[🔔3][+ 单链归档]│
 │ ┌───────────────┐ ├─────────────────────────────────────────────────────────┤
-│ │ 🛡 dy-vault   │ │ ⚠ 磁盘可用空间低于预留阈值 · 媒体库卷 812 MB   [存储设置][×]│
+│ │ 🛡 ReDou      │ │ ⚠ 磁盘可用空间低于预留阈值 · 媒体库卷 812 MB   [存储设置][×]│
 │ │ v0.1.0 · 主NAS▾│ ├─────────────────────────────────────────────────────────┤
 │ └───────────────┘ │ 作品库  412 条 · 18.4 GB    [● 2 项处理中▾]   [▷ 沉浸式刷库] │
 │ ┌───────────────┐ │ ╭[全部][点赞][收藏][手动][导入][🛡已失效]╮ [状态▾][排序▾][筛选]│
@@ -363,7 +363,7 @@ enum VaultDestination: Hashable, Identifiable {
 ```
 
 **Sidebar 自上而下结构**：
-1. **品牌与服务器切换卡**：`shield.checkered` 盾牌标志（`accentSoft` 底 + `accentText` 图标）+ `dy-vault` + 当前服务器备注名与在线点（`vX.Y.Z` 副文），点击弹出 **多服务器管理 Sheet**。
+1. **品牌与服务器切换卡**：`shield.checkered` 盾牌标志（`accentSoft` 底 + `accentText` 图标）+ `ReDou` + 当前服务器备注名与在线点（`vX.Y.Z` 副文），点击弹出 **多服务器管理 Sheet**。
 2. **账号视角切换器**（仅 `showAccountContext == true` 显示）：当前选中账号 `AccountBadge`（或 `person.2` `全部账号`）+ 副文（单账号显示状态/已归档；全部显示 `X 正常 · Y 异常`），点击弹出 `.popover`（宽 `272pt`，最大高 `min(65%, 500pt)`）：
    - 当 `allAccounts.count >= 6` 显示顶部搜索框（匹配 `label` 与 `nickname`）。
    - `全部账号` → 非归档账号列表（异常账号右侧带快捷 `处理` 链接）→ 可折叠 `已归档账号 (N)`（搜索、选中归档账号或无非归档账号时默认展开）。
@@ -386,7 +386,7 @@ enum VaultDestination: Hashable, Identifiable {
 ### 2.5 macOS 菜单栏命令与全局键盘快捷键表
 
 **macOS 菜单栏 `Commands` 分组**：
-- **`dy-vault`（App 菜单）**：关于 dy-vault、偏好设置（`⌘,`）、切换服务器…（`⇧⌘S`）、退出登录 / 断开连接（`password` 模式）、退出（`⌘Q`）。
+- **`ReDou`（App 菜单）**：关于 ReDou、偏好设置（`⌘,`）、切换服务器…（`⇧⌘S`）、退出登录 / 断开连接（`password` 模式）、退出（`⌘Q`）。
 - **`文件`**：新建单链归档…（`⌘N`）、本地离线导入…（`⌘I`）、刷新当前视图（`⌘R`）、导出当前作品原文件…（`⌘E`，详情/刷库聚焦时启用）、关闭当前覆盖层（`Esc` / `⌘W`）。
 - **`编辑`**：系统标准撤销/复制/粘贴 + 全局搜索作品（`⌘K`）、页内 JSON 搜索（`⌘F`，展开 JSON 检视器时）。
 - **`显示`**菜单按侧栏顺序提供概览（`⌘1`）、作品库（`⌘2`）、已失效（`⌘3`）、收藏夹（`⌘4`）、博主（`⌘5`）、本地导入（`⌘6`）、同步任务（`⌘7`）和设置（`⌘8`）。菜单还提供沉浸式刷库（`⇧⌘P`）、侧边栏切换（`⌃⌘S`）和外观选择。
@@ -433,7 +433,7 @@ enum VaultDestination: Hashable, Identifiable {
 ```text
 ┌────────────────────────────────────────────┐
 │                [🛡]                        │
-│              dy-vault                      │
+│              ReDou                         │
 │          个人抖音归档库                     │
 │                                            │
 │  服务器地址                                 │
@@ -478,7 +478,7 @@ enum VaultDestination: Hashable, Identifiable {
 |---|---|---|---|
 | 无法解析域名 / 拒绝连接 / 超时 | `danger` | `无法连接到该服务器，请检查地址、端口与网络连通性。` | 展示脱敏底层错误原因 + `重试检测` |
 | TLS / 证书不受信任 | `danger` | `HTTPS 安全连接建立失败，请检查服务器证书配置。` | 提示局域网可检查受信任根证书或改用 VPN / 有效证书 |
-| HTTP 404 或响应体缺少 `status`/`auth_mode` | `danger` | `该地址不是有效的 dy-vault 服务。` | 提示核对反向代理路径（需指向根路径，而非子 API 路径） |
+| HTTP 404 或响应体缺少 `status`/`auth_mode` | `danger` | `该地址不是有效的 ReDou 服务。` | 提示核对反向代理路径（需指向根路径，而非子 API 路径） |
 | HTTP 401（口令登录） | `danger` | `管理员口令错误，请重试。` | 自动清空口令并重新聚焦输入框 |
 | HTTP 401（API Key） | `danger` | `API Key 无效或已被吊销，请核对后重试。` | 保留输入框方便替换 |
 | HTTP 429（`AUTH_RATE_LIMITED`） | `warn` | `登录失败次数过多，请稍后再试。` | — |
@@ -779,7 +779,7 @@ enum VaultDestination: Hashable, Identifiable {
 - 通道卡片（`已启用 X/Y`）：类型图标 + 名称 + 类型名、启停 Toggle、规则摘要（级别 · 类别 · 账号范围 · 冷却秒数 · 未配置目标警告）、最近状态（成功点/失败胶囊 + 相对时间）、`测试推送`（处理 5s 限流 `NOTIFICATION_TEST_RATE_LIMITED`）、`编辑`、`删除`（二次确认）、折叠 `查看最近推送错误`（含 `连续失败 N 次`）。
 - **5 种通道配置 Sheet（`NotificationChannelSheet`）**（所有敏感字段默认掩码 + 眼形显隐，编辑态已保存项展示 `已保存 ••••••••` 胶囊、留空保持不变；触发 `CHANNEL_CONFIG_CORRUPT` 自动进入修复模式强制重填必填项；切换通道类型或关闭 Sheet 立即清空敏感草稿）：
   - `Webhook`（`network`）：`Webhook URL`\*、`签名密钥`（可勾选清除）、`Authorization 请求头`（可勾选清除）。
-  - `Bark`（`bell.badge`）：`设备密钥`\*、`服务地址`（占位 `https://api.day.app`）；进阶：`分组`（`dy-vault`）、`提示音`、`图标 URL`、`通知优先级`（`active` 普通 / `timeSensitive` 时效性 / `passive` 被动 / `critical` 重要）。
+  - `Bark`（`bell.badge`）：`设备密钥`\*、`服务地址`（占位 `https://api.day.app`）；进阶：`分组`（`ReDou`）、`提示音`、`图标 URL`、`通知优先级`（`active` 普通 / `timeSensitive` 时效性 / `passive` 被动 / `critical` 重要）。
   - `Telegram`（`paperplane`）：`Bot Token`\*、`聊天 ID`\*；进阶：`API 服务地址`（占位 `https://api.telegram.org`）、`话题 ID`（正 `Int64` 整数，编辑态可勾选清除）、`静默推送`（保持/默认/开启/关闭）。
   - `飞书`（`bubble.left.and.text.bubble.right`）：`Webhook URL`\*、`签名密钥`（可勾选清除）。
   - `企业微信`（`ellipsis.bubble`）：`Webhook URL`\*。

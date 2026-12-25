@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本项目（`dy-vault`）是一个面向个人备份与归档的抖音视频收藏库工具（规划中：自动定时抓取本人点赞与收藏作品、完整保存媒体与元数据，MVP 提供 Web UI，远期扩展 iOS / macOS / Windows / Android 客户端）。
+本项目（`ReDou`）是一个面向个人备份与归档的抖音视频收藏库工具（规划中：自动定时抓取本人点赞与收藏作品、完整保存媒体与元数据，MVP 提供 Web UI，远期扩展 iOS / macOS / Windows / Android 客户端）。
 
 > 注：完整架构设计、数据模型、API 契约与分期路线见 [ARCHITECTURE.md](./ARCHITECTURE.md)、[docs/DATA_MODEL.md](./docs/DATA_MODEL.md)、[docs/API.md](./docs/API.md) 与 [ROADMAP.md](./ROADMAP.md)。
 
@@ -56,7 +56,7 @@
   - 不可变归档底线：上游删除、私密化或深扫未命中时仅更新状态与 `raw_tombstone.json`，**绝不删除已落盘媒体，也不覆写 `raw_initial.json` 或有效 `raw_latest.json`**；增量早停与中断任务禁止标记作品/关系消失。
   - 许可证红线：禁止直接嵌入 `GPL-3.0`（如 `TikTokDownloader`）、非商用协议（如 `MediaCrawler`）或无 License 仓库的源码。
 - **架构与模块边界**：
-  - 项目名 **`dy-vault`**，协议 **`Apache-2.0`**（见 [LICENSE](./LICENSE)），核心文档索引：[ARCHITECTURE.md](./ARCHITECTURE.md)、[docs/DATA_MODEL.md](./docs/DATA_MODEL.md)、[docs/API.md](./docs/API.md)、[ROADMAP.md](./ROADMAP.md)。
+  - 项目名 **`ReDou`**，协议 **`Apache-2.0`**（见 [LICENSE](./LICENSE)），核心文档索引：[ARCHITECTURE.md](./ARCHITECTURE.md)、[docs/DATA_MODEL.md](./docs/DATA_MODEL.md)、[docs/API.md](./docs/API.md)、[ROADMAP.md](./ROADMAP.md)。
   - `backend/app/collectors/f2_adapter/` 是全仓唯一允许 `import f2` 的目录（首次延迟导入 `f2` 后须再次调用 `install_log_redaction()` 覆盖其独立 handler）；服务层仅依赖 `CollectorAdapter` 协议。
   - 所有临时下载 `.part` 文件与上传暂存文件必须位于 `/library/.tmp/`（与 `/library/works/` 同卷），确保 `os.replace()` / `os.link()` 原子落盘；所有远端采集路径必须严格校验 `aweme_id` 正则（`^[0-9]{1,32}$`），本地离线导入归档目录读写允许双轨校验 `^(?:[0-9]{1,32}|local_[0-9a-f]{16})$` 并限制在归档根目录内（`local_*` 禁止流入任何抖音上游接口）。
 - **已确认技术栈**：

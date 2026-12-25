@@ -61,7 +61,7 @@ struct AppPreferencesSection: View {
                     workspace.router.allowLeavingImport(serverChange: true) { workspace.router.sheet = .servers }
                 }
             }
-            Section("关于 dy-vault") {
+            Section("关于 ReDou") {
                 LabeledContent("应用版本") { Text(version).font(.body.monospaced()) }
                 LabeledContent("服务器版本") {
                     Text(session.health?.version ?? "—").font(.body.monospaced())

@@ -12,7 +12,7 @@ import { Disclosure } from './Disclosure'
 export function Brand({ version, compact = false }: { version?: string; compact?: boolean }) {
   return <div className={`brand ${compact ? 'brand-compact' : ''}`}>
     <span className="brand-mark"><ShieldCheck size={22} /></span>
-    {!compact && <><strong>dy-vault</strong>{version && <small>v{version}</small>}</>}
+    {!compact && <><strong>ReDou</strong>{version && <small>v{version}</small>}</>}
   </div>
 }
 

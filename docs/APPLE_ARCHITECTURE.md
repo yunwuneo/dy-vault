@@ -1,7 +1,7 @@
-# APPLE_ARCHITECTURE.md — dy-vault 原生 iOS & macOS（Liquid Glass）客户端技术架构
+# APPLE_ARCHITECTURE.md — ReDou 原生 iOS & macOS（Liquid Glass）客户端技术架构
 
 > **状态**：架构设计定稿（待按分期实施）  
-> **对齐后端版本**：`dy-vault v0.1.0`（`/api/v1`，零后端改动）  
+> **对齐后端版本**：`ReDou v0.1.0`（`/api/v1`，零后端改动）  
 > **最低系统版本**：`iOS 26.0+`（iPhone & iPad）/ `macOS 26.0+`（Apple Silicon & Intel 视 Xcode 27 SDK 支持为准）  
 > **参考工具链基线**：Xcode `27.2` · iOS `27.2` / macOS `27.2` SDK · XcodeGen `2.46.0` · Swift 6 严格并发模式  
 > **开源协议**：`Apache-2.0`（见 [LICENSE](../LICENSE)）  
@@ -16,7 +16,7 @@
 1. **后端零改动，100% 贴合源码契约**：所有能力严格建立在当前 `backend/app/api/v1/` 已公开的 **11 个路由模块 / 63 个端点**之上，不新增接口、不放宽 CSRF/Cookie 安全策略、不引入 URL query token。
 2. **单一 Multiplatform 工程 + 纯净共享核心**：根目录新增 `apple/`，由 `apple/project.yml`（XcodeGen）生成 `DyVault.xcodeproj`；所有模型、鉴权、网络、SSE、媒体策略、缓存与状态编排收敛至无 UIKit/AppKit 强耦合的本地 Swift Package `apple/Packages/DyVaultCore`。
 3. **100% 原生 Liquid Glass，零旧版兼容包袱**：直接面向 `iOS 26.0+` / `macOS 26.0+`，采用原生 `NavigationSplitView`、`TabView`（iPhone 紧凑宽度配合 `.tabBarMinimizeBehavior(.onScrollDown)` 与 `.search` 角色）、`.glassEffect(...)` 与 `GlassEffectContainer`、Swift Charts 及原生 `AVFoundation` / `ImageIO`；`DyVaultCore` 与 App 目标默认**零第三方依赖**。
-4. **多服务器管理与三模式鉴权等价性**：支持配置并切换多台自托管 `dy-vault` 实例，支持 `local` 免密直连、`password` 管理员密码登录（Session Cookie，与 Web 端 100% 等价管理权）及 `password` API Key（`Authorization: Bearer dyv_...`，对仅限 Session 的管理端点显式降级为只读提示）。
+4. **多服务器管理与三模式鉴权等价性**：支持配置并切换多台自托管 `ReDou` 实例，支持 `local` 免密直连、`password` 管理员密码登录（Session Cookie，与 Web 端 100% 等价管理权）及 `password` API Key（`Authorization: Bearer dyv_...`，对仅限 Session 的管理端点显式降级为只读提示）。
 5. **不可变归档与合规安全底线**（遵守 [AGENTS.md](../AGENTS.md) §6）：
    - 客户端**绝不提供删除已归档作品的入口或逻辑**（后端亦无 `DELETE /api/v1/works/{work_id}`）。注：保留与 Web 一致的「删除无任何关联记录的抖音账号（`can_delete == true`）」与「删除本地导入暂存批次（仅删 staging/batch 记录，不影响已入库作品）」，并在确认弹窗中明确说明语义边界。
    - 会话 Cookie 与 API Key **必须仅存于 Keychain**（设备本地、不同步）；严禁写入 `UserDefaults`、普通 JSON 文件、`HTTPCookieStorage.shared`（防明文 `.binarycookies` 落盘）、日志、崩溃上下文或 Git。
@@ -180,7 +180,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-        INFOPLIST_KEY_CFBundleDisplayName: dy-vault
+        INFOPLIST_KEY_CFBundleDisplayName: ReDou
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         SWIFT_EMIT_LOC_STRINGS: YES
         CODE_SIGN_STYLE: Automatic
@@ -324,13 +324,13 @@ let package = Package(
 
 **关键 `Info.plist` 权限文案**：
 - `Info-iOS.plist`：
-  - `NSLocalNetworkUsageDescription`（**必填**，缺失会导致 iOS 静默拒绝连接 `192.168.x.x` / `*.local`）：“用于连接您局域网内自托管的 dy-vault 服务器以同步与浏览个人归档媒体。”
+  - `NSLocalNetworkUsageDescription`（**必填**，缺失会导致 iOS 静默拒绝连接 `192.168.x.x` / `*.local`）：“用于连接您局域网内自托管的 ReDou 服务器以同步与浏览个人归档媒体。”
   - `NSPhotoLibraryAddUsageDescription`（仅添加权限，不申请全库读取）：“用于将您选择的已归档图片或视频原文件保存到系统相册。”
   - `UISupportedInterfaceOrientations`（iPhone）：`Portrait`、`LandscapeLeft`、`LandscapeRight`（便于横屏播放视频）；iPad（`~ipad`）支持全部 4 个方向。
 
 ### 1.5 ATS（App Transport Security）与自托管 HTTP 策略
 
-`dy-vault` 默认部署在 `127.0.0.1:8080`，常见自托管接入形态包括：① 本机回环；② 局域网 RFC 1918 / ULA / `.local`；③ Tailscale CGNAT（`100.64.0.0/10`）或内网私有 DNS（`*.home.arpa`、`*.lan`、`*.ts.net`）；④ 公网反代 HTTPS。
+`ReDou` 默认部署在 `127.0.0.1:8080`，常见自托管接入形态包括：① 本机回环；② 局域网 RFC 1918 / ULA / `.local`；③ Tailscale CGNAT（`100.64.0.0/10`）或内网私有 DNS（`*.home.arpa`、`*.lan`、`*.ts.net`）；④ 公网反代 HTTPS。
 
 1. **仓库默认 ATS 基线（`Info-iOS.plist` 与 `Info-macOS.plist`）**：
    ```xml
@@ -491,7 +491,7 @@ public struct StoredSessionCookie: Codable, Equatable, Sendable {
   - `kSecAttrSynchronizable`: `kCFBooleanFalse`
   - `kSecUseDataProtectionKeychain`: `kCFBooleanTrue`（**macOS 26.0+ 必填**，使其使用与 iOS 一致的现代 Data Protection Keychain，遵循 `kSecAttrAccessible` 且消除旧版 login keychain 在重新签名后的反复密码弹窗；需配合 §1.4 的 `keychain-access-groups` entitlement。在无签名的 `swift test` 环境中，通过依赖注入切换为 `InMemorySecretStore`）
   - 写入使用「先 `SecItemUpdate`，命中 `errSecItemNotFound` 再 `SecItemAdd`」的幂等语义；删除将 `errSecItemNotFound` 视为成功。
-- **不持久化明文管理员密码的决策依据**：`dy-vault` 密码模式使用 Argon2id/scrypt 校验并签发可独立撤销、默认 14 天有效的 `dy_vault_session`。放弃在 Keychain 缓存明文密码可显著缩小单机暴露面，且避免密码修改后客户端在后台反复撞触发服务端 `LoginLimiter`（每 IP 每 60 秒 5 次，`429 AUTH_RATE_LIMITED`）。
+- **不持久化明文管理员密码的决策依据**：`ReDou` 密码模式使用 Argon2id/scrypt 校验并签发可独立撤销、默认 14 天有效的 `dy_vault_session`。放弃在 Keychain 缓存明文密码可显著缩小单机暴露面，且避免密码修改后客户端在后台反复撞触发服务端 `LoginLimiter`（每 IP 每 60 秒 5 次，`429 AUTH_RATE_LIMITED`）。
 
 ### 3.2 三模式鉴权矩阵与能力位推导
 
@@ -638,7 +638,7 @@ public struct CanonicalOrigin: Codable, Hashable, Sendable {
 ### 3.5 重定向防线、并发 `401` 去重与生命周期清理
 
 - **重定向凭据隔离（`RedirectGuardDelegate`）**：
-  - `dy-vault` 的 `/api/v1/*`（含 `/media/*` 与 `/events/stream`）自身不签发 3xx 重定向。
+  - `ReDou` 的 `/api/v1/*`（含 `/media/*` 与 `/events/stream`）自身不签发 3xx 重定向。
   - `api` 与 `sse` 与 `mediaTransfer` 均默认采用 `.denyRedirect`（在 `urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)` 中回调 `completionHandler(nil)` 并将其映射为 `APIError.unexpectedRedirect(statusCode:locationHost:)`，彻底杜绝反向代理/SSO 跳转或 `http -> https` 跳转时把 `Cookie` / `Authorization` / `Origin` 泄漏到第三方域或不同端口）。
 - **并发 `401` 去重与 `429` 登录限流**：
   - 仅当 `status == 401` 且请求路径**不是** `/api/v1/auth/login` 与 `/api/v1/auth/me` 时，调用 `await authCoordinator.handleUnauthorized(requestEpoch: epoch, source: source)`。
@@ -1334,7 +1334,7 @@ flowchart LR
    ```
 6. **签名真机/本机冒烟清单（需配置个人 `apple/Config/Local.xcconfig`）**：
    - 验证 macOS Data Protection Keychain 读写与重编译后无 legacy keychain 重复弹窗。
-   - 分别针对 `local`、`password + session`、`password + bearer` 三种运行模式联调真实 Docker `dy-vault` 实例：确认 `local` 导入成功、`password + session` 推送通道/API Key CRUD 正常、`password + bearer` 写入口正确降级只读、`http://` + `DY_VAULT_COOKIE_SECURE=true` 给出准确诊断。
+   - 分别针对 `local`、`password + session`、`password + bearer` 三种运行模式联调真实 Docker `ReDou` 实例：确认 `local` 导入成功、`password + session` 推送通道/API Key CRUD 正常、`password + bearer` 写入口正确降级只读、`http://` + `DY_VAULT_COOKIE_SECURE=true` 给出准确诊断。
    - 验证局域网 IP / `.local` 下 iOS 本地网络权限弹窗、`AVURLAsset` `Range` 拖动播放、`bytevc2` 原文件下载与系统分享、`live_album` 与 BGM 静音互斥、SSE 断网/重启恢复、以及沉浸式刷库连续滑动 50 条的内存稳定性（Instruments Allocations / Leaks）。
 
 ### 8.4 推荐实施分期（供任务拆解参考）

@@ -332,7 +332,7 @@ export const importBatchLabels: Record<ImportBatchStatus, string> = {
   succeeded: '已完成', partial_succeeded: '部分成功', failed: '失败', canceled: '已取消', expired: '已过期',
 }
 export const importFormatLabels: Record<ImportFormat, string> = {
-  dy_vault: 'dy-vault 归档', douyin_raw: '抖音原始 JSON', ytdlp_info: 'yt-dlp 元数据', flat_json: '通用 JSON',
+  dy_vault: 'ReDou 归档', douyin_raw: '抖音原始 JSON', ytdlp_info: 'yt-dlp 元数据', flat_json: '通用 JSON',
   nfo_xml: 'NFO 元数据', sidecar_txt: '文本元数据', pure_media: '纯媒体', unknown: '未知格式',
 }
 export const importMatchLabels: Record<ImportMatchStatus, string> = {

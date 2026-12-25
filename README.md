@@ -1,14 +1,15 @@
 > [!WARNING]
-> **个人本地备份与合规声明**：`dy-vault` 仅面向用户个人归档与备份**本人通过合法登录态可访问的**抖音点赞、收藏与手动提交作品。请尊重平台服务条款与原作者版权，切勿将归档媒体用于未授权再分发或商业用途。遇到登录态过期、滑块或平台安全验证时，系统将**立即熔断暂停并等待人工处理**，不提供任何自动化验证码破解或风控绕过功能。
+> **个人本地备份与合规声明**：`ReDou` 仅面向用户个人归档与备份**本人通过合法登录态可访问的**抖音点赞、收藏与手动提交作品。请尊重平台服务条款与原作者版权，切勿将归档媒体用于未授权再分发或商业用途。遇到登录态过期、滑块或平台安全验证时，系统将**立即熔断暂停并等待人工处理**，不提供任何自动化验证码破解或风控绕过功能。
 
 <div align="center">
-<h1>dy-vault</h1>
+<h1>ReDou</h1>
 <p><strong>防失效的个人抖音视频与图文收藏归档库</strong></p>
-<p>Python 3.12 · FastAPI · SQLite (WAL / FTS5) · React · TypeScript · Tailwind CSS · Docker Compose</p>
+<p>Python 3.12 · FastAPI · SQLite (WAL / FTS5) · React 19 · TypeScript · SwiftUI (iOS / macOS 26) · Docker Compose</p>
 <p>
   <img src="https://img.shields.io/badge/version-v0.1.0-3b5bdb?style=flat-square" alt="Version v0.1.0" />
-  <img src="https://img.shields.io/badge/runtime-Python%203.12--FastAPI-0d9488?style=flat-square" alt="Python 3.12 FastAPI" />
-  <img src="https://img.shields.io/badge/deploy-Docker--Compose-2563eb?style=flat-square" alt="Docker Compose" />
+  <img src="https://img.shields.io/badge/backend-Python%203.12--FastAPI-0d9488?style=flat-square" alt="Python 3.12 FastAPI" />
+  <img src="https://img.shields.io/badge/clients-Web%20--%20iOS%2026%20--%20macOS%2026-2563eb?style=flat-square" alt="Web, iOS 26, macOS 26" />
+  <img src="https://img.shields.io/badge/deploy-Docker--Compose-4f46e5?style=flat-square" alt="Docker Compose" />
   <img src="https://img.shields.io/badge/license-Apache--2.0-687082?style=flat-square" alt="Apache-2.0 License" />
 </p>
 <p>
@@ -23,7 +24,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/screenshots/hero-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="./docs/screenshots/hero-light.png" />
-  <img src="./docs/screenshots/hero-dark.png" alt="dy-vault 作品库主界面（支持明暗自适应）" width="100%" />
+  <img src="./docs/screenshots/hero-dark.png" alt="ReDou Web 作品库主界面（支持明暗自适应）" width="100%" />
 </picture>
 </div>
 
@@ -33,107 +34,141 @@
   <tr>
     <td width="33.3%" valign="top">
       <strong>防失效不可变归档</strong><br />
-      按 <code>aweme_id</code> 唯一去重；上游删除、私密化或深扫未命中时仅标记状态与 <code>raw_tombstone.json</code>，绝不删除本地已落盘媒体或覆盖原始快照。
+      按 <code>aweme_id</code> 严格去重，完整保留无水印原视频、图文多图 + BGM、实况片段与 <code>raw_initial.json</code> / <code>raw_latest.json</code>；上游删除或私密化时仅写入状态与 <code>raw_tombstone.json</code>，绝不删改本地媒体。
     </td>
     <td width="33.3%" valign="top">
-      <strong>全量媒体与原始 JSON</strong><br />
-      保存最高可用无水印原视频、图文多图 + BGM、实况图动态片段、封面缩略图、作者头像，以及永不覆盖的 <code>raw_initial.json</code> 与最新 <code>raw_latest.json</code>。
+      <strong>多账号、博主订阅与免打扰</strong><br />
+      支持多账号独立凭据与同步策略、自定义收藏夹两级对账、关注博主增量订阅与单链口令入库；内置保守限速抖动、最多 3 段夜间免打扰时段，触发验证立即熔断暂停。
     </td>
     <td width="33.3%" valign="top">
-      <strong>两级收藏夹与单链入库</strong><br />
-      支持定时增量同步与低频深扫对账「点赞、默认收藏、自定义收藏夹及归属关系」，并支持粘贴抖音分享口令立即单链归档。
+      <strong>沉浸刷库与原生 Apple 客户端</strong><br />
+      Web 与原生 iOS / macOS 26 客户端均提供 OLED 深色沉浸式上下滑「首页」刷库（支持随机 / 最新切换），Apple 端采用 Liquid Glass 界面、Keychain 隔离与多服务器切换。
     </td>
   </tr>
   <tr>
     <td width="33.3%" valign="top">
-      <strong>低风控调度与即时熔断</strong><br />
-      单账号串行、随机请求抖动、低并发按页流水线下载与增量早停；触发登录过期或安全验证立即暂停任务并推送告警等待人工介入。
+      <strong>本地历史归档智能导入</strong><br />
+      内置上传与只读目录扫描工作台，自动识别 ReDou、抖音原始 JSON、<code>yt-dlp</code>、通用 JSON、NFO/XML、文本侧车与纯媒体，支持按目录匹配博主、合并补全与断点取消。
     </td>
     <td width="33.3%" valign="top">
-      <strong>中文检索与离线可读目录</strong><br />
-      内置 SQLite WAL + <code>FTS5 trigram</code> 检索（自动兼容 1–2 字中文回退），磁盘目录人类可读且附离线 <code>meta.json</code>，支持 <code>.part</code> 同卷原子落盘与 SHA-256 校验。
+      <strong>外置存储挂载与在线迁移</strong><br />
+      支持将归档目录挂载至大容量外置盘，提供存储健康探针、可写性校验与带进度/失败明细的在线无损迁移流程，切换前校验卷标识与可用空间预留。
     </td>
     <td width="33.3%" valign="top">
-      <strong>Server-First 面向多端演进</strong><br />
-      单容器自托管，统一提供版本化 <code>/api/v1</code> REST、HTTP <code>Range</code> 流式播放、SSE 实时进度与独立访问鉴权，为远期 iOS / macOS / Windows / Android 客户端铺路。
+      <strong>中文检索、告警推送与安全鉴权</strong><br />
+      基于 SQLite WAL + <code>FTS5 trigram</code> 检索（自动兼容 1–2 字回退），提供 Webhook、Bark、Telegram、飞书、企业微信 5 类告警通道、<code>local</code> / <code>password</code> 双模式鉴权与全链路日志脱敏。
     </td>
   </tr>
 </table>
 
 ## 界面预览
 
+### Web 端管理台
+
 <table>
   <tr>
     <td width="50%" valign="top" align="center">
-      <img src="./docs/screenshots/work-detail.png" alt="作品详情与防失效保护检视" width="100%" /><br />
-      <strong>作品详情、播放器与原始 JSON 检视</strong><br />
-      <sub>支持 Range 播放、HEVC 兼容降级下载、图文实况轮播、失效保护卡片与原始 JSON 树</sub>
+      <img src="./docs/screenshots/dashboard.png" alt="ReDou 归档总览仪表盘" width="100%" /><br />
+      <strong>归档总览与 14 天趋势</strong><br />
+      <sub>汇总完成率、下载重试、存储水位、编码分布、来源构成与账号健康状态</sub>
     </td>
     <td width="50%" valign="top" align="center">
-      <img src="./docs/screenshots/collections.png" alt="自定义收藏夹四宫格视图" width="100%" /><br />
-      <strong>自定义收藏夹四宫格归类</strong><br />
-      <sub>保留多对多收藏夹归属、本地归档覆盖率、失效保护计数与源夹移除只读快照</sub>
+      <img src="./docs/screenshots/work-detail.png" alt="ReDou 作品详情与失效留存保护" width="100%" /><br />
+      <strong>作品详情与防失效留存检视</strong><br />
+      <sub>HTTP Range 播放、HEVC 兼容提示、失效留存卡片、作者关联与原始 JSON 快照</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top" align="center">
-      <img src="./docs/screenshots/jobs-console.png" alt="同步与下载任务控制台" width="100%" /><br />
-      <strong>同步控制台、实时下载与事件告警</strong><br />
-      <sub>支持增量 / 深扫手动触发、SSE 实时进度条、失败一键重试与结构化告警确认</sub>
+      <img src="./docs/screenshots/collections.png" alt="ReDou 自定义收藏夹四宫格视图" width="100%" /><br />
+      <strong>自定义收藏夹四宫格归类</strong><br />
+      <sub>保留多对多归属关系、归档覆盖率进度条、失效留存角标与同步时间戳</sub>
     </td>
     <td width="50%" valign="top" align="center">
-      <img src="./docs/screenshots/settings.png" alt="账号健康检测与限速设置" width="100%" /><br />
-      <strong>账号健康状态与保守限速配置</strong><br />
-      <sub>AES-256-GCM 静态加密多格式 Cookie 导入、推荐键完整度检测与低风控周期参数</sub>
+      <img src="./docs/screenshots/jobs-console.png" alt="ReDou 同步与下载任务控制台" width="100%" /><br />
+      <strong>同步控制台与下载队列</strong><br />
+      <sub>手动触发增量 / 深扫、游标进度管理、SSE 实时下载队列与历史任务明细</sub>
+    </td>
+  </tr>
+</table>
+
+### iOS 原生客户端（Liquid Glass）
+
+<table>
+  <tr>
+    <td width="33.3%" align="center" valign="top">
+      <img src="./docs/screenshots/ios-feed.png" alt="ReDou iOS 首页沉浸式刷库" width="250" /><br />
+      <strong>首页沉浸式刷库</strong><br />
+      <sub>OLED 竖屏连播、全部 / 喜欢 / 收藏与随机 / 最新排序</sub>
+    </td>
+    <td width="33.3%" align="center" valign="top">
+      <img src="./docs/screenshots/ios-creators.png" alt="ReDou iOS 博主订阅列表" width="250" /><br />
+      <strong>博主订阅与状态追踪</strong><br />
+      <sub>在线订阅与本地归档进度、已留存作品数一览</sub>
+    </td>
+    <td width="33.3%" align="center" valign="top">
+      <img src="./docs/screenshots/ios-profile.png" alt="ReDou iOS 我的档案库" width="250" /><br />
+      <strong>我的档案库</strong><br />
+      <sub>多维分栏筛选、三列封面网格与快捷同步入口</sub>
     </td>
   </tr>
 </table>
 
 ## 快速开始
 
-使用 Docker Compose 单容器部署（默认仅监听本机回环 `127.0.0.1:8080`）：
+| 端侧 | 运行方式 | 当前状态 |
+|---|---|---|
+| **服务端 + Web UI** | Docker Compose 单容器部署（推荐） | ✅ 开箱即用（`v0.1.0`） |
+| **Apple 原生端（iOS / macOS）** | `apple/project.yml` + XcodeGen 源码构建（需 iOS / macOS 26.0+） | ✅ 已支持源码构建与本地 TestFlight 脚本 |
+
+使用 Docker Compose 一键部署服务端与 Web UI（默认仅绑定本机回环 `127.0.0.1:8080`）：
 
 ```bash
-git clone <your-repo-url> dy-vault && cd dy-vault
+git clone https://github.com/yunwuneo/ReDou.git && cd ReDou
 cp .env.example .env
 docker compose up -d --build
 ```
 
-启动后在浏览器访问 `http://127.0.0.1:8080`，进入「账号与设置」创建默认账号并导入你本人的抖音 Cookie（支持原始 Header、Cookie-Editor JSON、Playwright `storageState.json` 与 Netscape `cookies.txt`）。
+启动后访问 `http://127.0.0.1:8080`，进入「设置」创建账号并导入你本人的抖音 Cookie（支持原始 Header、Cookie-Editor JSON、Playwright `storageState.json` 与 Netscape `cookies.txt`）。
 
 > [!NOTE]
-> - **卷与文件系统要求**：`/data` 存放 SQLite WAL 数据库与 `0600` 权限主密钥 `secret.key`，**必须位于本地 POSIX 文件系统或 Docker 命名卷，严禁挂载在 NFS / SMB 网络共享上**；`/library` 可位于大容量 NAS 存储，但 `.tmp/` 与 `works/` 须处于同一挂载点以保证原子落盘。
-> - **局域网 / 公网 / Tailscale 暴露安全**：默认 `DY_VAULT_AUTH_MODE=local` 仅适用于本机 `127.0.0.1` 访问。如需经局域网、Tailscale 或反向代理暴露，请务必在 `.env` 中切换 `DY_VAULT_AUTH_MODE=password` 并配置 `DY_VAULT_ADMIN_PASSWORD_HASH`（或 `DY_VAULT_ADMIN_PASSWORD`）与 `DY_VAULT_TRUSTED_PROXIES`。
-> - **权限配置**：支持通过 `PUID` / `PGID` / `UMASK` 环境变量非 root 运行（默认 `1000:1000`），且启动脚本不会递归修改 `/library/works` 归属。
+> - **向后兼容说明**：为避免影响现有部署与持久化数据，后端环境变量前缀（`DY_VAULT_*`）、Docker Compose 服务名（`dy-vault`）、数据库文件名（`dy_vault.db`）、API Key 前缀（`dyv_`）及 Apple 工程标识（`DyVault` / `DyVaultCore`）继续保持原有名称不变。
+> - **卷与文件系统要求**：`/data` 存放 SQLite WAL 数据库与 `0600` 权限主密钥 `secret.key`，**必须位于本地 POSIX 文件系统或 Docker 命名卷，严禁挂载在 NFS / SMB 网络共享上**；`/library` 可挂至大容量存储，但 `.tmp/` 与 `works/` 须位于同一挂载点以保证原子落盘。
+> - **非本机暴露安全**：默认 `DY_VAULT_AUTH_MODE=local` 仅限本机 `127.0.0.1` 使用。经局域网、Tailscale 或反向代理暴露时，请务必在 `.env` 中切换 `DY_VAULT_AUTH_MODE=password`，配置 `DY_VAULT_ADMIN_PASSWORD_HASH`（或 `DY_VAULT_ADMIN_PASSWORD`）与 `DY_VAULT_TRUSTED_PROXIES`。
+> - **非 root 运行权限**：可通过 `PUID` / `PGID` / `UMASK` 环境变量调整容器运行身份（默认 `1000:1000`），启动脚本不会递归修改 `/library/works` 已有归属。
 
 ## 能力与边界
 
 | 能力维度 | `v0.1.0`（当前） | 说明与已知限制 |
 |---|---|---|
-| 采集来源 | ✅ 点赞、默认收藏、自定义收藏夹、手动单链 / 分享口令 | 默认适配器锁定 `Johnserf-Seed/f2` (`v0.0.1.8-pw3`)；上游接口与签名变化可能需随版本更新 |
-| 媒体与元数据 | ✅ 无水印视频（含 HEVC）、图文多图 + BGM、实况图、封面、头像、`raw_*.json`、`meta.json` | 原始文件零转码保存；不支持原生硬解 HEVC 的浏览器将显示编码提示与一键原文件下载 |
-| 上游失效保护 | ✅ `deleted_upstream` / `private_upstream` / `story_25_filtered` / `missing_from_source` | 深扫前含空结果与游标环路保护；首次即失效或 Story25 受限作品仅记录状态与残余载荷 |
-| 登录与风控恢复 | ✅ Web UI 多格式导入 Cookie、健康探测、过期 / 验证自动熔断暂停 | 需人工更新 Cookie 后点击「验证并恢复」；可选 noVNC 扫码容器规划于 `v0.2` |
-| 安全与鉴权 | ✅ `local` / `password` 双模式、持久化会话、CSRF 三元组校验、API Key、SSRF 防护、日志脱敏 | `password` 模式下默认关闭 `/api/docs`；全仓禁通过 URL Query 传递凭据 |
-| 远期演进 | ⏳ 规划中 | `v0.2`：noVNC 辅助登录、多账号、Webhook/Bark/Telegram 通知、标签备注、评论快照；`v0.3`：增量游标同步、HEVC→H.264 按需转码、完整性巡检；`v1.0+`：iOS / macOS / Windows / Android 客户端（详见 [ROADMAP.md](./ROADMAP.md)） |
+| 采集与订阅 | ✅ 点赞、默认收藏、自定义收藏夹、博主订阅与关注列表导入、手动单链 / 分享口令 | 默认适配器锁定 `Johnserf-Seed/f2`（`v0.0.1.8-pw3` 提交 `f6be8c0f`）；上游接口变动可能需随版本适配 |
+| 媒体与元数据 | ✅ 无水印原视频（含 HEVC）、图文多图 + BGM、实况图动态片段、封面、头像、`raw_*.json`、`meta.json` | 原始文件零转码落盘；不支持原生硬解 HEVC 的浏览器会显示编码提示并提供原文件下载 |
+| 上游失效保护 | ✅ `deleted_upstream` / `private_upstream` / `story_25_filtered` / `missing_from_source` | 深扫前含空结果与游标环路保护；绝不删除本地已落盘媒体，不覆写 `raw_initial.json` 或有效 `raw_latest.json` |
+| 多账号与调度 | ✅ 多账号独立凭据/策略、自动重试失败下载、最多 3 段夜间免打扰时段、随机抖动限速 | 登录态过期或触发验证时立即熔断暂停，需人工更新 Cookie 后恢复；暂不包含 noVNC 扫码辅助容器 |
+| 本地导入与存储 | ✅ 文件上传 / 只读目录扫描、多格式元数据解析、智能博主归类、外置存储挂载与在线无损迁移 | 本地离线作品采用 `local_<hex16>` 隔离标识，禁止流入任何抖音上游接口；`/import` 默认只读挂载 |
+| 告警与安全鉴权 | ✅ 应用内事件聚合 + Webhook / Bark / Telegram / 飞书 / 企业微信；`local` / `password`、API Key、CSRF 三元组校验、SSRF 防护、日志脱敏 | `password` 模式下默认关闭 `/api/docs`；全仓严禁通过 URL Query 传递会话或 API Key |
+| Apple 原生客户端 | ✅ Multiplatform（iOS / macOS 26.0+），共享无依赖 `DyVaultCore`、多服务器切换、沉浸刷库、博主、导入与存储管理 | 需 Xcode 27 + XcodeGen 从源码构建；当前不提供公开 App Store 下载 |
+| 远期演进 | ⏳ 规划中 | noVNC 辅助登录、个人标签/备注/评论快照、增量变更同步 API、HEVC→H.264 按需代理转码、SHA-256 巡检与 Windows / Android 客户端（详见 [ROADMAP.md](./ROADMAP.md)） |
 
 ## 开发与构建
 
 <details>
 <summary>目录结构与架构文档索引</summary>
 
-- 架构与存储规范：[ARCHITECTURE.md](./ARCHITECTURE.md)
+- 架构设计与存储规范：[ARCHITECTURE.md](./ARCHITECTURE.md)
 - SQLite 数据模型与 FTS5 约定：[docs/DATA_MODEL.md](./docs/DATA_MODEL.md)
 - `/api/v1` REST / Range / SSE 契约：[docs/API.md](./docs/API.md)
-- Web UI 视觉与交互设计规范：[docs/UI_DESIGN.md](./docs/UI_DESIGN.md)
+- Web UI 视觉与交互规范：[docs/UI_DESIGN.md](./docs/UI_DESIGN.md)
+- Apple 原生端技术架构：[docs/APPLE_ARCHITECTURE.md](./docs/APPLE_ARCHITECTURE.md)
+- Apple 原生端 Liquid Glass 设计规范：[docs/APPLE_UI_DESIGN.md](./docs/APPLE_UI_DESIGN.md)
 - 版本演进路线图：[ROADMAP.md](./ROADMAP.md)
 
 </details>
 
 <details>
-<summary>本地前端与后端检查 / 测试命令</summary>
+<summary>后端与 Web 前端本地检查与测试</summary>
 
-需要 Node.js 22（`npm`）与 Python 3.12（`uv` + `ffmpeg` / `ffprobe`）：
+需要 Node.js 22（`npm`）与 Python 3.12（`uv` + 含 `libwebp` 编码器的 `ffmpeg` / `ffprobe`）：
 
 ```bash
 # 前端类型检查、Lint 与生产构建
@@ -141,15 +176,36 @@ cd frontend
 npm ci
 npm run typecheck && npm run lint && npm run build
 
-# 后端静态检查与全部 478 项离线单元 / 集成测试（Python 3.12 + uv 环境）
+# 后端静态检查与离线单元 / 集成测试（共 1028 项测试，建议在 Linux / 容器内完整运行）
 cd ../backend
 uv sync --locked --no-install-project
 uv run --no-sync ruff check --no-cache
 uv run --no-sync pytest -p no:cacheprovider
 
-# 容器入口脚本与 Compose 校验
+# 容器入口脚本与 Compose 配置校验
 cd ..
 sh -n docker/entrypoint.sh && docker compose config --quiet
+```
+
+</details>
+
+<details>
+<summary>Apple 原生端（iOS / macOS 26+）构建与测试</summary>
+
+需要 macOS、Xcode（含 iOS / macOS 26+ SDK）与 XcodeGen：
+
+```bash
+# 运行共享核心包 DyVaultCore 全部 79 项单元测试
+swift test --package-path apple/Packages/DyVaultCore
+
+# 配置个人签名后生成 Xcode 工程并打开
+cp apple/Config/Local.xcconfig.example apple/Config/Local.xcconfig
+cd apple && xcodegen generate && open DyVault.xcodeproj
+
+# 可选：TestFlight 发布脚本语法检查与本地归档流程
+cp apple/Config/TestFlight.local.env.example apple/Config/TestFlight.local.env
+sh -n apple/scripts/release-testflight.sh
+./apple/scripts/release-testflight.sh --dry-run --test
 ```
 
 </details>

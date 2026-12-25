@@ -989,7 +989,7 @@ private struct SessionShell: View {
                     .frame(width: 36, height: 36)
                     .background(VaultColors.accentSoft, in: .rect(cornerRadius: VaultRadius.md))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("dy-vault").font(.headline)
+                    Text("ReDou").font(.headline)
                     HStack(spacing: 4) {
                         Text(serverName).lineLimit(1)
                         Text("v\(session.health?.version ?? session.profile.lastKnownServerVersion ?? Bundle.main.vaultVersion)")

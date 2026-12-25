@@ -34,7 +34,7 @@ export function LoginPage({ onLogin, version }: { onLogin: (auth: AuthView) => v
     <div className="login-theme"><ThemeControl /></div>
     <section className="panel login-card glass-elevated">
       <Brand compact />
-      <h1>dy-vault</h1>
+      <h1>ReDou</h1>
       <p className="muted">个人抖音归档库</p>
       <form className="stack" onSubmit={(event) => { event.preventDefault(); void submit() }}>
         <label className="field">管理员口令

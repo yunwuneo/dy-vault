@@ -123,7 +123,7 @@ async def _lifespan(app: FastAPI):
             app.state.password_fingerprint = compute_password_fingerprint(effective_hash)
 
         logger.info(
-            "dy-vault %s started with Python %s, SQLite %s and auth_mode=%s",
+            "ReDou %s started with Python %s, SQLite %s and auth_mode=%s",
             __version__,
             platform.python_version(),
             sqlite3.sqlite_version,
@@ -318,14 +318,14 @@ def _install_docs(app: FastAPI, settings: Settings) -> None:
     @app.get("/api/docs", include_in_schema=False, dependencies=dependencies)
     async def swagger(request: Request) -> Response:
         openapi_url = request.scope.get("root_path", "").rstrip("/") + "/api/openapi.json"
-        response = get_swagger_ui_html(openapi_url=openapi_url, title="dy-vault API")
+        response = get_swagger_ui_html(openapi_url=openapi_url, title="ReDou API")
         response.headers.update(cache_control)
         return response
 
     @app.get("/api/redoc", include_in_schema=False, dependencies=dependencies)
     async def redoc(request: Request) -> Response:
         openapi_url = request.scope.get("root_path", "").rstrip("/") + "/api/openapi.json"
-        response = get_redoc_html(openapi_url=openapi_url, title="dy-vault API")
+        response = get_redoc_html(openapi_url=openapi_url, title="ReDou API")
         response.headers.update(cache_control)
         return response
 
@@ -384,7 +384,7 @@ def create_app(
 ) -> FastAPI:
     settings = settings if settings is not None else Settings()
     app = FastAPI(
-        title="dy-vault",
+        title="ReDou",
         version=__version__,
         lifespan=_lifespan,
         openapi_url=None,

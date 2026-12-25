@@ -119,7 +119,7 @@ struct OnboardingConnectView: View {
                 .padding(VaultSpacing.xxl)
                 .vaultCard(radius: VaultRadius.xxl, fill: VaultColors.surfaceElevated)
                 .frame(maxWidth: 440)
-                Text("dy-vault · v\(Bundle.main.vaultVersion)")
+                Text("ReDou · v\(Bundle.main.vaultVersion)")
                     .font(.caption.monospaced())
                     .foregroundStyle(VaultColors.textTertiary)
             }
@@ -164,7 +164,7 @@ struct OnboardingConnectView: View {
                 .frame(width: 56, height: 56)
                 .background(VaultColors.accentSoft, in: .rect(cornerRadius: VaultRadius.lg))
                 .accessibilityHidden(true)
-            Text(reauthenticating ? "重新验证服务器连接" : "dy-vault")
+            Text(reauthenticating ? "重新验证服务器连接" : "ReDou")
                 .font(.title.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             Text(reauthenticating ? "验证后继续浏览当前档案。" : "个人抖音归档库")

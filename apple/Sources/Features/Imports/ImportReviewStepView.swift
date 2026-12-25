@@ -428,7 +428,7 @@ extension ImportMatch {
 extension ImportFormat {
     var importTitle: String {
         switch self {
-        case .dyVault: "dy-vault 归档"
+        case .dyVault: "ReDou 归档"
         case .douyinRaw: "抖音原始 JSON"
         case .ytdlpInfo: "yt-dlp 信息"
         case .flatJson: "平面 JSON"

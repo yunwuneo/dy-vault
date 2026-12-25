@@ -8,7 +8,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>用于连接您局域网内自托管的 dy-vault 服务器以同步与浏览个人归档媒体。</string>
+	<string>用于连接您局域网内自托管的 ReDou 服务器以同步与浏览个人归档媒体。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>用于将您选择的已归档图片或视频原文件保存到系统相册。</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>

@@ -62,7 +62,7 @@ function Navigation({ collapsed = false, close, toggle, confirmLeaveImport }: {
       extra: status !== 'active' && <span className={`status-dot tone-${statusTone(status)}`} title={accountLabels[status]} /> },
   ]
   return <>
-    <Link className="sidebar-brand" to={scoped('/dashboard')} onClick={close} aria-label="dy-vault 概览"><Brand version={version} compact={collapsed} /></Link>
+    <Link className="sidebar-brand" to={scoped('/dashboard')} onClick={close} aria-label="ReDou 概览"><Brand version={version} compact={collapsed} /></Link>
     {showAccountContext && <AccountSwitcher collapsed={collapsed} inline={Boolean(close)} close={close} confirmLeaveImport={confirmLeaveImport} />}
     <nav className="nav-primary" aria-label="主导航">
       {items.map(({ to, title, icon: Icon, active, extra }) => {

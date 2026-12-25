@@ -1,7 +1,7 @@
-# ARCHITECTURE.md — dy-vault 架构设计
+# ARCHITECTURE.md — ReDou 架构设计
 
 > **状态**：`v0.1.0` MVP 已完成交付（M0–M5 全量通过）  
-> **项目名**：`dy-vault`  
+> **项目名**：`ReDou`  
 > **开源协议**：`Apache-2.0`（见 [LICENSE](./LICENSE)）  
 > **配套文档**：[DATA_MODEL.md](./docs/DATA_MODEL.md) · [API.md](./docs/API.md) · [ROADMAP.md](./ROADMAP.md) · [AGENTS.md](./AGENTS.md)
 
@@ -52,7 +52,7 @@ flowchart TB
         FutureApp["远期客户端 (iOS/macOS/Windows/Android)"]
     end
 
-    subgraph Server["dy-vault 单进程后端 (FastAPI, uvicorn --workers 1)"]
+    subgraph Server["ReDou 单进程后端 (FastAPI, uvicorn --workers 1)"]
         API["API 路由层 (/api/v1/*)"]
         Auth["访问鉴权中间件 (local / password + API Key)"]
         SSE["事件总线 & SSE 推送 (/api/v1/events/stream)"]

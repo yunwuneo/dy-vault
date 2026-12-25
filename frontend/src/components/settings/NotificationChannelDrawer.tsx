@@ -199,7 +199,7 @@ export function NotificationChannelDrawer({ channel, close, onSaved }: {
           {field({ name: 'device_key', label: '设备密钥', required: true, maxLength: 256 })}
           {field({ name: 'server_url', label: '服务地址', maxLength: 1024, placeholder: 'https://api.day.app' })}
           <details className="inline-details"><summary>进阶设置</summary><div className="stack">
-            {field({ name: 'group', label: '分组', placeholder: 'dy-vault' })}
+            {field({ name: 'group', label: '分组', placeholder: 'ReDou' })}
             {field({ name: 'sound', label: '提示音' })}
             {field({ name: 'icon', label: '图标 URL', maxLength: 2048 })}
             <label className="field">通知优先级<select value={config.level ?? ''} onChange={(event) =>

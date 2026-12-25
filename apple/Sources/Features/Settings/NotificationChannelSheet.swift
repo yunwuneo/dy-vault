@@ -136,7 +136,7 @@ struct NotificationChannelSheet: View {
             secretField("设备密钥", key: "device_key")
             optionalField("服务地址（默认 api.day.app）", key: "server_url")
             DisclosureGroup("高级选项") {
-                optionalField("分组（默认 dy-vault）", key: "group")
+                optionalField("分组（默认 ReDou）", key: "group")
                 optionalField("提示音", key: "sound")
                 optionalField("图标 HTTPS URL", key: "icon")
                 Picker("通知优先级", selection: $barkLevel) {

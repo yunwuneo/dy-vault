@@ -91,7 +91,7 @@ struct ConnectionIssue {
             title = "服务器返回了重定向。"
             detail = "请填写最终访问地址，并确认反向代理直接转发 /api/v1 请求。"
         case DyVaultError.api(404, _, _, _, _) where probe, DyVaultError.decoding where probe:
-            title = "该地址不是有效的 dy-vault 服务。"
+            title = "该地址不是有效的 ReDou 服务。"
             detail = "请核对反向代理路径，并使用服务器地址而非 API 端点。"
         case DyVaultError.api(401, _, _, _, _) where !probe:
             title = method == .apiKey ? "API Key 无效或已被吊销，请核对后重试。" : "管理员口令错误，请重试。"

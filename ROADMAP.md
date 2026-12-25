@@ -1,4 +1,4 @@
-# ROADMAP.md — dy-vault 演进路线图与 MVP 实施计划
+# ROADMAP.md — ReDou 演进路线图与 MVP 实施计划
 
 > **配套文档**：[ARCHITECTURE.md](./ARCHITECTURE.md) · [DATA_MODEL.md](./docs/DATA_MODEL.md) · [API.md](./docs/API.md) · [AGENTS.md](./AGENTS.md)  
 > 下列阶段遵循 [AGENTS.md](./AGENTS.md) §3 开发工作流：设计先行 → 编码实现 → 测试与排错 → 独立代码 Review / UI 走查 → 汇总验收。
