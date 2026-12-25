@@ -10,32 +10,85 @@ let immersiveCloseIcon = {
     #if os(macOS)
     "xmark"
     #else
-    "chevron.down"
+    "chevron.left"
     #endif
 }()
 
 struct ImmersiveFeedView: View {
     let workspace: VaultWorkspace
     let seed: FeedSeed
+    var isRootTab = false
+    var rootSource: Binding<RootFeedSource>? = nil
+    var isActive = true
+    var externalClearScreen: Binding<Bool>? = nil
+    var contextTitle: String? = nil
+    var hasStaleUpdate = false
+    var onRefreshRootFeed: (() -> Void)? = nil
+    var activeWorkID: Binding<RecordID?>? = nil
+    var onSaveSeed: ((FeedSeed) -> Void)? = nil
+    var onClose: (() -> Void)? = nil
+    var onOpenCreator: ((RecordID) -> Void)? = nil
+    var onOpenAuthor: ((AuthorRoute) -> Void)? = nil
+
     @AppStorage(ImmersivePreferences.mutedKey) private var muted = false
-    @AppStorage(ImmersivePreferences.advanceKey) private var advance = false
     @State private var engine: ImmersiveFeedEngine?
+    @State private var resumeSeed: FeedSeed?
     @State private var issue: String?
     @State private var revision = 0
+
+    private var effectiveSeed: FeedSeed {
+        if let resumeSeed, resumeSeed.filter == seed.filter {
+            return resumeSeed
+        }
+        return seed
+    }
 
     var body: some View {
         Group {
             if let engine {
-                ImmersiveDeck(workspace: workspace, seed: seed, engine: engine, initiallyAdvances: advance)
+                ImmersiveDeck(
+                    workspace: workspace,
+                    seed: effectiveSeed,
+                    engine: engine,
+                    isRootTab: isRootTab,
+                    rootSource: rootSource,
+                    isActive: isActive,
+                    externalClearScreen: externalClearScreen,
+                    contextTitle: contextTitle,
+                    hasStaleUpdate: hasStaleUpdate,
+                    onRefreshRootFeed: onRefreshRootFeed,
+                    activeWorkID: activeWorkID,
+                    onSaveSeed: { saved in
+                        resumeSeed = saved
+                        onSaveSeed?(saved)
+                    },
+                    onClose: onClose,
+                    onOpenCreator: onOpenCreator,
+                    onOpenAuthor: onOpenAuthor
+                )
             } else if let issue {
                 VaultEmptyState(title: "无法打开沉浸式刷库", icon: "play.rectangle.on.rectangle", description: issue) {
                     Button("重试") { revision += 1 }
-                    Button("返回") { workspace.router.closeWorkPresentation() }
+                    if !isRootTab {
+                        Button("返回") { (onClose ?? workspace.router.closeWorkPresentation)() }
+                    }
                 }
             } else {
                 ProgressView("正在打开刷库…")
+                    .tint(.white)
                     .overlay(alignment: .topLeading) {
-                        stageButton("返回作品库", icon: immersiveCloseIcon, action: workspace.router.closeWorkPresentation)
+                        if !isRootTab {
+                            Button(action: { (onClose ?? workspace.router.closeWorkPresentation)() }) {
+                                Image(systemName: immersiveCloseIcon)
+                                    .font(.system(size: 19, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .vaultHitTarget()
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 8)
+                            .accessibilityLabel("返回")
+                        }
                     }
             }
         }
@@ -45,11 +98,18 @@ struct ImmersiveFeedView: View {
         .task(id: revision) {
             issue = nil
             do {
-                let result = try await workspace.session.makeFeed(seed: seed, initiallyMuted: muted)
+                let targetSeed = effectiveSeed
+                let result = try await workspace.session.makeFeed(seed: targetSeed, initiallyMuted: muted)
                 guard !Task.isCancelled else { result.teardown(); return }
+                result.setBackgrounded(!isActive)
                 engine = result
             } catch {
                 if !Task.isCancelled { issue = vaultErrorMessage(error) }
+            }
+        }
+        .onChange(of: isActive) { _, active in
+            if active, engine?.isStopped == true {
+                revision += 1
             }
         }
         .onDisappear { engine?.teardown(); engine = nil }
@@ -60,34 +120,97 @@ private struct ImmersiveDeck: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(ImmersivePreferences.fillKey) private var smartFill = false
+    @AppStorage(ImmersivePreferences.advanceKey) private var autoAdvance = false
+    @AppStorage(ImmersivePreferences.playbackRateKey) private var playbackRate: Double = 1.0
     @FocusState private var focused: Bool
+
     let workspace: VaultWorkspace
     let seed: FeedSeed
     let engine: ImmersiveFeedEngine
+    let isRootTab: Bool
+    var rootSource: Binding<RootFeedSource>?
+    let isActive: Bool
+    var externalClearScreen: Binding<Bool>?
+    let contextTitle: String?
+    let hasStaleUpdate: Bool
+    let onRefreshRootFeed: (() -> Void)?
+    var activeWorkID: Binding<RecordID?>?
+    let onSaveSeed: (FeedSeed) -> Void
+    var onClose: (() -> Void)?
+    var onOpenCreator: ((RecordID) -> Void)?
+    var onOpenAuthor: ((AuthorRoute) -> Void)?
+
     @State private var position: RecordID?
     @State private var zoom: CGFloat = 1
-    @State private var autoAdvance: Bool
-    @State private var clearScreen = false
+    @State private var internalClearScreen = false
+    @State private var activeSheet: ImmersiveSheetTab?
     @State private var showInspector = false
-    @State private var tab: WorkInspectorTab = .overview
+    @State private var inspectorTab: WorkInspectorTab = .overview
     @State private var rawExpanded = false
     @State private var rawVariant: RawVariant = .latest
     @State private var attempts: Set<RecordID> = []
     @State private var exited = false
+    @State private var hasReportedInitial = false
     @State private var captionBounds: CGRect?
 
-    init(workspace: VaultWorkspace, seed: FeedSeed, engine: ImmersiveFeedEngine, initiallyAdvances: Bool) {
+    init(
+        workspace: VaultWorkspace,
+        seed: FeedSeed,
+        engine: ImmersiveFeedEngine,
+        isRootTab: Bool,
+        rootSource: Binding<RootFeedSource>?,
+        isActive: Bool,
+        externalClearScreen: Binding<Bool>?,
+        contextTitle: String?,
+        hasStaleUpdate: Bool,
+        onRefreshRootFeed: (() -> Void)?,
+        activeWorkID: Binding<RecordID?>?,
+        onSaveSeed: @escaping (FeedSeed) -> Void,
+        onClose: (() -> Void)?,
+        onOpenCreator: ((RecordID) -> Void)?,
+        onOpenAuthor: ((AuthorRoute) -> Void)?
+    ) {
         self.workspace = workspace
         self.seed = seed
         self.engine = engine
+        self.isRootTab = isRootTab
+        self.rootSource = rootSource
+        self.isActive = isActive
+        self.externalClearScreen = externalClearScreen
+        self.contextTitle = contextTitle
+        self.hasStaleUpdate = hasStaleUpdate
+        self.onRefreshRootFeed = onRefreshRootFeed
+        self.activeWorkID = activeWorkID
+        self.onSaveSeed = onSaveSeed
+        self.onClose = onClose
+        self.onOpenCreator = onOpenCreator
+        self.onOpenAuthor = onOpenAuthor
         _position = State(initialValue: seed.anchorWorkID)
-        _autoAdvance = State(initialValue: initiallyAdvances)
+    }
+
+    private var clearScreenBinding: Binding<Bool> {
+        externalClearScreen ?? $internalClearScreen
+    }
+
+    private var clearScreen: Bool {
+        clearScreenBinding.wrappedValue
     }
 
     private var current: WorkSummary { engine.items[engine.rawIndex] }
     private var settled: Bool { engine.rawIndex == engine.settledIndex }
     private var detail: WorkDetail? { engine.details[current.id] }
     private var slot: AVPlayerSlot? { settled ? engine.playerSlot(for: current.id) as? AVPlayerSlot : nil }
+    private var album: AlbumPresentation? { detail.map { LiveAlbumMatcher.build(from: $0.mediaAssets) } }
+    private var exportAsset: AssetView? {
+        if current.workType == .video {
+            return detail?.mediaAssets.first { $0.role == .videoPrimary && $0.status == .ready }
+        }
+        if let album, album.slides.indices.contains(engine.slideIndex), album.slides[engine.slideIndex].image.status == .ready {
+            return album.slides[engine.slideIndex].image
+        }
+        return nil
+    }
     private var compact: Bool {
         #if os(iOS)
         return sizeClass == .compact
@@ -100,11 +223,38 @@ private struct ImmersiveDeck: View {
         Group {
             if compact {
                 deck
-                    .sheet(isPresented: $showInspector) {
-                        inspector
-                            .presentationDetents([.fraction(0.55), .large])
-                            .presentationDragIndicator(.visible)
-                            .presentationBackgroundInteraction(.enabled(upThrough: .fraction(0.55)))
+                    .sheet(item: $activeSheet) { tab in
+                        let tabBinding = Binding(
+                            get: { activeSheet ?? tab },
+                            set: { activeSheet = $0 }
+                        )
+                        ImmersiveBottomSheet(
+                            workspace: workspace,
+                            work: detail?.summary ?? current,
+                            detail: detail,
+                            failedDetail: engine.failedDetails.contains(current.id),
+                            controls: controls,
+                            album: album,
+                            exportAsset: exportAsset,
+                            selectedTab: tabBinding,
+                            inspectorTab: $inspectorTab,
+                            rawExpanded: $rawExpanded,
+                            rawVariant: $rawVariant,
+                            autoAdvance: $autoAdvance,
+                            smartFill: $smartFill,
+                            clearScreen: clearScreenBinding,
+                            playbackRate: $playbackRate,
+                            closeSheet: { activeSheet = nil },
+                            openAuthor: {
+                                activeSheet = nil
+                                openAuthorProfile()
+                            },
+                            retryDetail: { engine.invalidate(workID: current.id) },
+                            navigateAway: {
+                                activeSheet = nil
+                                closeForNavigation()
+                            }
+                        )
                     }
             } else {
                 deck.inspector(isPresented: $showInspector) {
@@ -126,16 +276,33 @@ private struct ImmersiveDeck: View {
             zoom = 1
             rawExpanded = false
             rawVariant = .latest
-            tab = .overview
+            inspectorTab = .overview
+            activeWorkID?.wrappedValue = current.id
+        }
+        .onAppear {
+            if !hasReportedInitial {
+                hasReportedInitial = true
+                if activeWorkID?.wrappedValue == nil {
+                    activeWorkID?.wrappedValue = current.id
+                }
+            }
         }
         .onChange(of: PlaybackKey(slot: slot.map(ObjectIdentifier.init), workID: current.id,
                                   assetID: detail?.mediaAssets.first(where: { $0.role == .videoPrimary })?.id,
                                   epoch: engine.authEpoch), initial: true) {
             wireAutoAdvance()
+            if current.workType == .video, let slot {
+                slot.setPlaybackRate(Float(playbackRate))
+            }
         }
-        .onChange(of: phase) { _, phase in
-            if phase == .background { engine.setBackgrounded(true) }
-            if phase == .active { engine.setBackgrounded(false) }
+        .onChange(of: playbackRate) { _, newRate in
+            if current.workType == .video, let slot {
+                slot.setPlaybackRate(Float(newRate))
+            }
+        }
+        .onChange(of: phase == .active && isActive, initial: true) { _, active in
+            guard !exited else { return }
+            engine.setBackgrounded(!active)
         }
         .onChange(of: engine.authEpoch) { attempts = [] }
         #if os(iOS)
@@ -146,34 +313,45 @@ private struct ImmersiveDeck: View {
         .sensoryFeedback(.impact(flexibility: .soft), trigger: engine.settledIndex)
         #endif
         .onDisappear {
-            if !exited, workspace.router.feedSeed?.anchorWorkID == seed.anchorWorkID,
-               workspace.session.authState == .authenticated { rememberPosition() }
+            saveCurrentSnapshot()
+            if !exited, !isRootTab, workspace.router.feedSeed?.anchorWorkID == seed.anchorWorkID,
+               workspace.session.authState == .authenticated {
+                rememberPosition()
+            }
             engine.teardown()
         }
         .accessibilityAction(named: "上一条作品") { _ = step(-1) }
         .accessibilityAction(named: "下一条作品") { _ = step(1) }
         .accessibilityAction(named: "播放或暂停") { togglePlayback() }
         .accessibilityAction(named: "静音或取消静音") { engine.setGlobalMuted(!engine.audio.globalMuted) }
-        .accessibilityAction(named: "展开作品详情") { showInspector = true }
-        .accessibilityAction(named: "切换清屏模式") { clearScreen.toggle() }
+        .accessibilityAction(named: "展开作品详情") { openDetail() }
+        .accessibilityAction(named: "切换清屏模式") { clearScreenBinding.wrappedValue.toggle() }
     }
 
     private var deck: some View {
+        // Inner media stage ignores safe area for 100% edge-to-edge OLED playback with zero jump on clearScreen.
         GeometryReader { geometry in
             ScrollViewReader { reader in
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 0) {
                         ForEach(engine.items) { work in
                             let active = work.id == current.id && settled
-                            ImmersiveItemView(workspace: workspace, work: engine.details[work.id]?.summary ?? work,
-                                              detail: active ? engine.details[work.id] : nil, active: active,
-                                              failed: engine.failedDetails.contains(work.id),
-                                              slide: active ? slideBinding : .constant(0), zoom: active ? $zoom : .constant(1),
-                                              controls: active ? controls : .init(), showRaw: showRaw,
-                                              tap: { if active { clearScreen.toggle() } },
-                                              retry: { engine.invalidate(workID: work.id) })
-                                .frame(width: geometry.size.width, height: geometry.size.height)
-                                .id(work.id)
+                            ImmersiveItemView(
+                                workspace: workspace,
+                                work: engine.details[work.id]?.summary ?? work,
+                                detail: active ? engine.details[work.id] : nil,
+                                active: active,
+                                failed: engine.failedDetails.contains(work.id),
+                                slide: active ? slideBinding : .constant(0),
+                                zoom: active ? $zoom : .constant(1),
+                                controls: active ? controls : .init(),
+                                showRaw: showRaw,
+                                tap: { handleStageTap() },
+                                onSwipePastEnd: { openAuthorProfile() },
+                                retry: { engine.invalidate(workID: work.id) }
+                            )
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .id(work.id)
                         }
                     }
                     .scrollTargetLayout()
@@ -182,17 +360,43 @@ private struct ImmersiveDeck: View {
                 .scrollPosition(id: $position, anchor: .center)
                 .scrollDisabled(zoom > 1.05)
                 .scrollIndicators(.hidden)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 24)
+                        .onEnded { value in
+                            handleHorizontalSwipe(value)
+                        }
+                )
                 .onAppear { reader.scrollTo(position ?? seed.anchorWorkID, anchor: .center) }
             }
         }
+        .ignoresSafeArea()
         .background(Color.black.ignoresSafeArea())
         .overlay {
-            ImmersiveOverlayView(workspace: workspace, engine: engine, seed: seed, work: detail?.summary ?? current,
-                                 detail: detail, controls: controls, close: close, inspect: { showInspector = true },
-                                 showRaw: showRaw, navigate: closeForNavigation, step: step,
-                                 autoAdvance: $autoAdvance, clearScreen: $clearScreen,
-                                 captionBounds: $captionBounds)
-                .id(current.id)
+            // Outer overlay respects safe area so chrome stays rock steady when Tab Bar hides/shows.
+            ImmersiveOverlayView(
+                workspace: workspace,
+                engine: engine,
+                seed: seed,
+                work: detail?.summary ?? current,
+                detail: detail,
+                controls: controls,
+                isRootTab: isRootTab,
+                rootSource: rootSource,
+                contextTitle: contextTitle,
+                hasStaleUpdate: hasStaleUpdate,
+                onRefreshRootFeed: onRefreshRootFeed,
+                close: close,
+                openDetailSheet: openDetail,
+                openActionsSheet: openActions,
+                openAuthorProfile: openAuthorProfile,
+                step: step,
+                clearScreen: clearScreenBinding,
+                captionBounds: $captionBounds,
+                autoAdvance: $autoAdvance,
+                smartFill: $smartFill,
+                playbackRate: $playbackRate
+            )
+            .id(current.id)
         }
         #if os(macOS)
         .coordinateSpace(name: "immersiveDeck")
@@ -200,7 +404,77 @@ private struct ImmersiveDeck: View {
             FeedWheelMonitor(enabled: zoom <= 1.05, excluded: captionBounds) { _ = step($0) }
         }
         #endif
-        .overlay(alignment: .top) { ToastOverlay(router: workspace.router).padding(.top, 45) }
+        .overlay(alignment: .top) { ToastOverlay(router: workspace.router).padding(.top, 52) }
+    }
+
+    private func handleStageTap() {
+        if clearScreen {
+            withAnimation(reduceMotion ? nil : VaultMotion.feedback) {
+                clearScreenBinding.wrappedValue = false
+            }
+        } else {
+            togglePlayback()
+        }
+    }
+
+    private func handleHorizontalSwipe(_ value: DragGesture.Value) {
+        let dx = value.translation.width
+        let dy = value.translation.height
+        // Left-edge right swipe fallback to close non-root pushed feed when zoom transition isn't available.
+        if !isRootTab, value.startLocation.x < 28, dx > 64, abs(dx) > abs(dy) * 1.4, zoom <= 1.05 {
+            close()
+            return
+        }
+        // Album horizontal swipes (including past the last slide) are handled by AlbumStageView.
+        if current.workType == .imageAlbum || current.workType == .liveAlbum { return }
+        guard dx < -64, abs(dx) > abs(dy) * 1.6, zoom <= 1.05 else { return }
+        openAuthorProfile()
+    }
+
+    private func openDetail() {
+        if compact {
+            inspectorTab = .overview
+            activeSheet = .detail
+        } else {
+            inspectorTab = .overview
+            showInspector = true
+        }
+    }
+
+    private func openActions() {
+        if compact {
+            activeSheet = .actions
+        } else {
+            inspectorTab = .files
+            showInspector = true
+        }
+    }
+
+    private func openAuthorProfile() {
+        let work = detail?.summary ?? current
+        saveCurrentSnapshot()
+        if let creatorID = detail?.creators.first(where: { $0.state == .present })?.creatorID
+            ?? detail?.creators.first?.creatorID {
+            if let onOpenCreator {
+                engine.setUserPaused(true)
+                onOpenCreator(creatorID)
+            } else {
+                closeForNavigation()
+                workspace.router.openCreator(creatorID)
+            }
+            return
+        }
+        if let author = AuthorRoute(work: work, detail: detail) {
+            if let onOpenAuthor {
+                engine.setUserPaused(true)
+                onOpenAuthor(author)
+            } else {
+                closeForNavigation()
+                workspace.router.openLibrary(author: author.secUID, authorName: author.nickname)
+            }
+        } else {
+            workspace.router.notify("暂无作者主页信息", tone: .neutral)
+        }
     }
 
     private var inspector: some View {
@@ -212,7 +486,7 @@ private struct ImmersiveDeck: View {
                     .labelStyle(.iconOnly).buttonStyle(.plain).vaultHitTarget()
             }.padding(10)
             if let detail {
-                WorkInspectorView(workspace: workspace, detail: detail, tab: $tab, rawExpanded: $rawExpanded,
+                WorkInspectorView(workspace: workspace, detail: detail, tab: $inspectorTab, rawExpanded: $rawExpanded,
                                   rawVariant: $rawVariant, onNavigate: closeForNavigation).id(detail.id)
             } else if engine.failedDetails.contains(current.id) {
                 Button("重新加载") { engine.invalidate(workID: current.id) }
@@ -246,7 +520,7 @@ private struct ImmersiveDeck: View {
     }
 
     private var audible: Bool {
-        guard phase == .active, settled, !engine.isUserPaused, !engine.audio.globalMuted else { return false }
+        guard phase == .active, isActive, settled, !engine.isUserPaused, !engine.audio.globalMuted else { return false }
         let hasMusic = engine.audio.bgmAudible && engine.bgmSlot != nil && (engine.bgmSlot as? AVPlayerSlot)?.failure == nil
         let hasVideo = slot != nil && slot?.failure == nil && (current.workType == .video || engine.audio.liveAudible)
         return hasMusic || hasVideo
@@ -260,7 +534,7 @@ private struct ImmersiveDeck: View {
         }
         zoom = 1
         engine.select(index: index)
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) { position = engine.items[index].id }
+        withAnimation(reduceMotion ? nil : VaultMotion.snap) { position = engine.items[index].id }
         return true
     }
 
@@ -282,7 +556,7 @@ private struct ImmersiveDeck: View {
             let next = feed.rawIndex + 1
             guard feed.items.indices.contains(next) else { feed.loadNextPage(); return false }
             feed.select(index: next)
-            withAnimation(motion ? nil : .easeInOut(duration: 0.24)) {
+            withAnimation(motion ? nil : VaultMotion.snap) {
                 nextPosition.wrappedValue = feed.items[next].id
             }
             return true
@@ -320,15 +594,17 @@ private struct ImmersiveDeck: View {
                     controls.setLive(live)
                 }
             }
-        case "i": showInspector.toggle()
+        case "i": openDetail()
         case "f":
             #if os(macOS)
             NSApp.keyWindow?.toggleFullScreen(nil)
             #else
-            clearScreen.toggle()
+            clearScreenBinding.wrappedValue.toggle()
             #endif
         case .escape:
-            if showInspector { showInspector = false } else { close() }
+            if activeSheet != nil { activeSheet = nil }
+            else if showInspector { showInspector = false }
+            else if !isRootTab { close() }
         default: return .ignored
         }
         return .handled
@@ -337,8 +613,23 @@ private struct ImmersiveDeck: View {
     private func showRaw(_ variant: RawVariant) {
         rawVariant = variant
         rawExpanded = true
-        tab = .files
-        showInspector = true
+        inspectorTab = .files
+        if compact { activeSheet = .detail }
+        else { showInspector = true }
+    }
+
+    private func saveCurrentSnapshot() {
+        guard engine.items.indices.contains(engine.rawIndex) else { return }
+        let snapshot = FeedSeed(
+            filter: seed.filter,
+            initialItems: engine.items,
+            anchorWorkID: engine.items[engine.rawIndex].id,
+            nextCursor: engine.nextCursor,
+            totalCount: engine.totalCount,
+            allAccountsCount: seed.allAccountsCount
+        )
+        activeWorkID?.wrappedValue = snapshot.anchorWorkID
+        onSaveSeed(snapshot)
     }
 
     private func rememberPosition() {
@@ -348,15 +639,21 @@ private struct ImmersiveDeck: View {
     }
 
     private func close() {
-        rememberPosition()
+        if !isRootTab { rememberPosition() }
         closeForNavigation()
     }
 
     private func closeForNavigation() {
+        if isRootTab {
+            saveCurrentSnapshot()
+            engine.setUserPaused(true)
+            return
+        }
         exited = true
         // Pause immediately so dismissal animates smoothly without blanking or tearing down AVPlayerLayer mid-flight.
         engine.setUserPaused(true)
-        workspace.router.closeWorkPresentation()
+        if let onClose { onClose() }
+        else { workspace.router.closeWorkPresentation() }
     }
 }
 

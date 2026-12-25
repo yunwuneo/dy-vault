@@ -323,7 +323,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dialog.ingest-dialog[open], .dialog.drawer:is(.cookie-drawer, .notification-drawer)[open], .pulse { animation: none; }
+  .dialog.ingest-dialog[open], .dialog.drawer:is(.cookie-drawer, .notification-drawer)[open] { animation: none; }
   .file-drop, .quiet-hours-item, .quiet-hours-list { transition: none; }
 }
 

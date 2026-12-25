@@ -168,13 +168,39 @@ struct WorkAvatarView: View {
                 AuthenticatedImageView(session: session, path: path)
             } else {
                 Text(work.displayAuthor.prefix(1))
-                    .font(.system(size: size * 0.48, weight: .semibold)).foregroundStyle(VaultColors.accentText)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(VaultColors.accentSoft)
+                    .font(.system(size: size * 0.48, weight: .semibold)).foregroundStyle(VaultColors.textPrimary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(VaultColors.surfaceElevated)
             }
         }
         .frame(width: size, height: size)
         .clipShape(.circle)
         .accessibilityHidden(true)
+    }
+}
+
+struct WorkRetryMenu: View {
+    let workspace: VaultWorkspace
+    let work: WorkSummary
+    var title = "重试作品失败资产"
+
+    var body: some View {
+        let owners = Set(work.accounts.map(\.id))
+        let accounts = workspace.accounts.filter { !$0.isArchived && (owners.isEmpty || owners.contains($0.id)) }
+        if work.canRetryMedia {
+            if accounts.count > 1 {
+                Menu(title, systemImage: "arrow.clockwise") {
+                    ForEach(accounts) { account in
+                        Button(account.displayName) { workspace.retry(work, accountID: account.id) }
+                            .disabled(!workspace.canRetry(account))
+                    }
+                }.disabled(workspace.mutationPending || workspace.writePause != nil)
+            } else {
+                Button(title, systemImage: "arrow.clockwise") {
+                    workspace.retry(work, accountID: accounts.first?.id)
+                }
+                .disabled(workspace.mutationPending || workspace.writePause != nil || accounts.first.map(workspace.canRetry) != true)
+            }
+        }
     }
 }
 

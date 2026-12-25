@@ -12,6 +12,7 @@ struct AlbumStageView: View {
     @Binding var zoom: CGFloat
     let controls: MediaStageControls
     let tap: (() -> Void)?
+    var onSwipePastEnd: (() -> Void)? = nil
     @GestureState private var magnification: CGFloat = 1
     @GestureState private var dragging: CGSize = .zero
     @State private var pan: CGSize = .zero
@@ -84,8 +85,16 @@ struct AlbumStageView: View {
                 }
                 .onEnded { value in
                     if zoom > 1.05 { pan = limitPan(pan + value.translation, in: size) }
+                    else if immersive && value.startLocation.x < 28 && value.translation.width > 0 {
+                        // Reserve left-edge right swipe for popping the pushed feed cleanly.
+                        return
+                    }
                     else if abs(value.translation.width) > max(48, abs(value.translation.height) * 1.6) {
-                        step(value.translation.width > 0 ? -1 : 1)
+                        if value.translation.width < 0 && index >= max(0, album.slides.count - 1) {
+                            onSwipePastEnd?()
+                        } else {
+                            step(value.translation.width > 0 ? -1 : 1)
+                        }
                     }
                 })
             .onTapGesture(count: 2) {

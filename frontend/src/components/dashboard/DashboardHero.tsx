@@ -98,7 +98,7 @@ function LiveProgress({ runningDownloads }: { runningDownloads: number }) {
 
   return <div className="dashboard-live glass-pill">
     <div className="spread wrap">
-      <span className="row"><i className="status-dot pulse" aria-hidden="true" />
+      <span className="row"><i className="status-dot" aria-hidden="true" />
         {count ? `正在下载 ${formatNumber(count)} 个媒体` : job && formatJobSummary(job)}
       </span>
       {active.count > 0 && <small>{formatBytes(active.bytesDownloaded)}{active.bytesTotal != null && ` / ${formatBytes(active.bytesTotal)}`}

@@ -36,7 +36,7 @@ export function StorageCard({ storage, codecs, minFreeMb, location, migration }:
       {location?.external && <Pill tone="progress">外部存储</Pill>}
       {unavailable && <Link className={`pill tone-${healthTone}`} to="/settings#storage">{storageHealthLabels[health]}</Link>}
       {migration && <Link className={`pill tone-${migration.stopping ? 'warn' : 'progress'} tabular-nums`} to="/settings#storage">
-        <i className={`status-dot${migration.stopping ? '' : ' pulse'}`} aria-hidden="true" />{migration.label ?? '迁移中'}
+        <i className="status-dot" aria-hidden="true" />{migration.label ?? '迁移中'}
         {migration.percent != null && ` ${migration.percent}%`}
       </Link>}
     </div>}

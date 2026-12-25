@@ -17,7 +17,7 @@ struct SourceCleanupBar: View {
         ConsolePanel(title: running ? "清理旧目录" : incomplete ? "旧目录清理未完成" : "旧目录仍保留为备份") {
             if running {
                 let status = StoragePresentation.operation(summary, workspace: workspace)
-                StatusBadge(status, pulse: !stopping)
+                StatusBadge(status)
             }
             StoragePathView(path: migration.sourcePath, wrap: true, copyable: true, router: workspace.router)
             Text("迁移清单 \(summary.sourceManifestFiles.formatted()) 个文件 · 旧副本最多约 \(VaultFormat.bytes(summary.estimatedSourceBytes))")

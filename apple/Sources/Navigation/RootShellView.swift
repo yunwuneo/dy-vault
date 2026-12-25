@@ -72,11 +72,24 @@ private struct SessionShell: View {
     @State private var recoveryManagerPresented = false
     @State private var logoutPresented = false
     #if os(iOS)
-    @State private var activePhoneTab: PhoneTab = .library
-    @State private var hubPath: [PhoneHubRoute] = []
-    @State private var creatorPath: [RecordID] = []
-    @State private var collectionPath: [RecordID] = []
+    @State private var activePhoneTab: PhoneTab = .feed
+    @State private var feedPath: [PhoneStackRoute] = []
+    @State private var creatorPath: [PhoneStackRoute] = []
+    @State private var profilePath: [PhoneStackRoute] = []
+    @State private var searchPath: [PhoneStackRoute] = []
     @State private var phoneSearchText = ""
+    @State private var feedClearScreen = false
+    @State private var activeWorkIDByFeed: [UUID: RecordID] = [:]
+    @State private var feedTabActiveWorkID: RecordID?
+    @State private var profileActiveWorkID: RecordID?
+    @State private var creatorActiveWorkID: RecordID?
+    @State private var searchActiveWorkID: RecordID?
+    @State private var incomingProfileTab: ProfileVaultTab?
+    @State private var incomingProfileFilter: WorksFilter?
+    @Namespace private var feedZoomNS
+    @Namespace private var profileZoomNS
+    @Namespace private var creatorZoomNS
+    @Namespace private var searchZoomNS
     #endif
     @State private var lastToastByKey: [String: Date] = [:]
     let app: VaultAppState
@@ -216,38 +229,26 @@ private struct SessionShell: View {
         }
         .onChange(of: router.searchRequest) { searchPresented = true }
         #if os(iOS)
-        .onChange(of: router.destination) { _, destination in
+        .onChange(of: router.navigationRequest) {
             guard compact else { return }
-            activePhoneTab = PhoneTab(destination)
-            switch destination {
-            case .collection(let id): collectionPath = [id]
-            default: collectionPath.removeAll()
+            if let replacement = router.creatorReplacement {
+                router.clearCreatorReplacement()
+                replaceCreator(from: replacement.from, to: replacement.to)
+                return
             }
-            switch destination {
-            case .creator(let id): creatorPath = [id]
-            case .creators: creatorPath.removeAll()
-            default: break
-            }
-            switch destination {
-            case .jobs:
-                hubPath = [router.jobRoute == .events ? .events : .jobs]
-            case .unavailable: hubPath = [.unavailable]
-            case .imports: hubPath = [.imports]
-            case .settings: break
-            case .dashboard: hubPath.removeAll()
-            default: hubPath.removeAll()
-            }
+            handleCompactDestination(router.destination)
         }
         .onChange(of: router.jobRequest) {
             guard compact, router.destination == .jobs else { return }
-            activePhoneTab = .hub
-            hubPath = [router.jobRoute == .events ? .events : .jobs]
+            activePhoneTab = .profile
+            let target: [PhoneStackRoute] = [.hub, .hubRoute(router.jobRoute == .events ? .events : .jobs)]
+            if profilePath != target { profilePath = target }
         }
         .onChange(of: router.settingsRequest, initial: true) {
             guard compact, let route = router.settingsRoute else { return }
-            activePhoneTab = .hub
-            let target = PhoneHubRoute.settings(route.section)
-            if hubPath.last != target { hubPath = [target] }
+            activePhoneTab = .profile
+            let target = PhoneStackRoute.hubRoute(.settings(route.section))
+            if profilePath.last != target { profilePath = [.hub, target] }
             if route.section != .accounts && route.section != .storage { router.settingsRoute = nil }
         }
         #endif
@@ -396,46 +397,175 @@ private struct SessionShell: View {
 
     #if os(iOS)
     private enum PhoneTab: String, CaseIterable, Identifiable {
-        case library, collections, creators, hub, search
+        case feed, creators, profile, search
         var id: Self { self }
-
-        init(_ destination: VaultDestination) {
-            switch destination {
-            case .library: self = .library
-            case .collections, .collection: self = .collections
-            case .creators, .creator: self = .creators
-            case .dashboard, .unavailable, .imports, .settings, .jobs: self = .hub
-            }
-        }
-
-        var destination: VaultDestination {
-            switch self {
-            case .library, .search: .library
-            case .collections: .collections
-            case .creators: .creators
-            case .hub: .dashboard
-            }
-        }
 
         var title: String {
             switch self {
-            case .library: "作品库"
-            case .collections: "收藏夹"
+            case .feed: "刷库"
             case .creators: "博主"
-            case .hub: "档案"
+            case .profile: "我的"
             case .search: "搜索"
             }
         }
 
         var icon: String {
             switch self {
-            case .library: "play.square.stack.fill"
-            case .collections: "folder.fill"
-            case .creators: "person.crop.rectangle.stack.fill"
-            case .hub: "tray.full.fill"
+            case .feed: "play.rectangle.on.rectangle"
+            case .creators: "person.crop.rectangle.stack"
+            case .profile: "person"
             case .search: "magnifyingglass"
             }
         }
+    }
+
+    private enum PhoneStackRoute: Hashable {
+        case feed(PushedFeedRoute)
+        case author(AuthorRoute)
+        case creator(RecordID)
+        case collection(RecordID)
+        case hub
+        case hubRoute(PhoneHubRoute)
+    }
+
+    private func handleCompactDestination(_ destination: VaultDestination) {
+        switch destination {
+        case .library:
+            let filter = router.libraryFilter
+            if let author = filter.authorSecUID, !author.isEmpty {
+                let route = PhoneStackRoute.author(.init(
+                    secUID: author,
+                    nickname: router.libraryAuthorName ?? "作者"
+                ))
+                pushOnCurrentTab(route)
+            } else if let q = filter.q, !q.isEmpty {
+                phoneSearchText = q
+                activePhoneTab = .search
+                searchPath.removeAll()
+            } else {
+                activePhoneTab = .profile
+                profilePath.removeAll()
+                switch filter.source {
+                case .like: incomingProfileTab = .like
+                case .bookmark: incomingProfileTab = .bookmark
+                default: incomingProfileTab = filter.availability == .unavailable ? .unavailable : .all
+                }
+                if filter.archiveStatus != nil || filter.workType != nil || filter.codec != .all
+                    || filter.source == .localImport || filter.source == .manualURL || filter.source == .creator
+                    || filter.publishedFrom != nil || filter.publishedTo != nil
+                    || !filter.includeRemovedRelations || filter.sort != WorksFilter().sort {
+                    incomingProfileFilter = filter
+                } else {
+                    incomingProfileFilter = WorksFilter()
+                }
+            }
+        case .collection(let id):
+            pushOnCurrentTab(.collection(id))
+        case .creator(let id):
+            if activePhoneTab != .creators {
+                pushOnCurrentTab(.creator(id))
+            } else if creatorPath.last != .creator(id) {
+                creatorPath = [.creator(id)]
+            }
+        case .creators:
+            activePhoneTab = .creators
+            creatorPath.removeAll()
+        case .jobs:
+            activePhoneTab = .profile
+            let target: [PhoneStackRoute] = [.hub, .hubRoute(router.jobRoute == .events ? .events : .jobs)]
+            if profilePath != target { profilePath = target }
+        case .unavailable:
+            activePhoneTab = .profile
+            let target: [PhoneStackRoute] = [.hub, .hubRoute(.unavailable)]
+            if profilePath != target { profilePath = target }
+        case .imports:
+            activePhoneTab = .profile
+            let target: [PhoneStackRoute] = [.hub, .hubRoute(.imports)]
+            if profilePath != target { profilePath = target }
+        case .settings:
+            break
+        case .dashboard:
+            activePhoneTab = .profile
+            if profilePath.last != .hub { profilePath = [.hub] }
+        case .collections:
+            activePhoneTab = .profile
+            profilePath.removeAll()
+            incomingProfileTab = .bookmark
+        }
+    }
+
+    private func replaceCreator(from sourceID: RecordID, to targetID: RecordID) {
+        func replace(in path: inout [PhoneStackRoute]) -> Bool {
+            if let idx = path.lastIndex(of: .creator(sourceID)) {
+                path[idx] = .creator(targetID)
+                return true
+            }
+            return false
+        }
+        switch activePhoneTab {
+        case .feed:
+            if !replace(in: &feedPath) { feedPath.append(.creator(targetID)) }
+        case .creators:
+            if !replace(in: &creatorPath) { creatorPath.append(.creator(targetID)) }
+        case .profile:
+            if !replace(in: &profilePath) { profilePath.append(.creator(targetID)) }
+        case .search:
+            if !replace(in: &searchPath) { searchPath.append(.creator(targetID)) }
+        }
+    }
+
+    private func stackPathBinding(for tab: PhoneTab, storage: Binding<[PhoneStackRoute]>) -> Binding<[PhoneStackRoute]> {
+        Binding(
+            get: { storage.wrappedValue },
+            set: { next in
+                let old = storage.wrappedValue
+                // Clean up feed zoom anchor entries for popped feed routes.
+                let oldFeedIDs = Set(old.compactMap { if case .feed(let r) = $0 { return r.id } else { return nil } })
+                let newFeedIDs = Set(next.compactMap { if case .feed(let r) = $0 { return r.id } else { return nil } })
+                for removed in oldFeedIDs.subtracting(newFeedIDs) {
+                    activeWorkIDByFeed.removeValue(forKey: removed)
+                }
+
+                let leavingImports = tab == .profile && old.last == .hubRoute(.imports) && !next.contains(.hubRoute(.imports))
+                if leavingImports {
+                    router.allowLeavingImport {
+                        storage.wrappedValue = next
+                        router.syncPoppedDestination(.dashboard)
+                    }
+                    return
+                }
+                storage.wrappedValue = next
+                if let last = next.last {
+                    switch last {
+                    case .creator(let id):
+                        router.syncPoppedDestination(.creator(id))
+                    case .collection(let id):
+                        router.syncPoppedDestination(.collection(id))
+                    case .hubRoute(.jobs):
+                        router.syncPoppedDestination(.jobs)
+                    case .hubRoute(.events):
+                        router.syncPoppedDestination(.jobs)
+                    case .hubRoute(.unavailable):
+                        router.syncPoppedDestination(.unavailable)
+                    case .hubRoute(.imports):
+                        router.syncPoppedDestination(.imports)
+                    case .hubRoute(.settings(let section)):
+                        if router.settingsRoute?.section != section { router.settingsRoute = nil }
+                        router.syncPoppedDestination(.settings)
+                    case .hub:
+                        router.syncPoppedDestination(.dashboard)
+                    default:
+                        break
+                    }
+                } else {
+                    switch tab {
+                    case .creators: router.syncPoppedDestination(.creators)
+                    case .profile: router.syncPoppedDestination(.library)
+                    default: break
+                    }
+                }
+            }
+        )
     }
 
     @ViewBuilder private var phoneTabs: some View {
@@ -443,24 +573,75 @@ private struct SessionShell: View {
             get: { activePhoneTab },
             set: selectPhoneTab
         )
+        let feedBinding = stackPathBinding(for: .feed, storage: $feedPath)
+        let creatorBinding = stackPathBinding(for: .creators, storage: $creatorPath)
+        let profileBinding = stackPathBinding(for: .profile, storage: $profilePath)
+        let searchBinding = stackPathBinding(for: .search, storage: $searchPath)
+
         let tabs = TabView(selection: selection) {
-            Tab(PhoneTab.library.title, systemImage: PhoneTab.library.icon, value: PhoneTab.library) {
-                phonePage(.library)
+            Tab(PhoneTab.feed.title, systemImage: PhoneTab.feed.icon, value: PhoneTab.feed) {
+                NavigationStack(path: feedBinding) {
+                    RootFeedTabView(
+                        workspace: workspace,
+                        isActive: activePhoneTab == .feed && feedPath.isEmpty && authorized && router.workPresentation == nil && router.sheet == nil,
+                        clearScreen: $feedClearScreen,
+                        onOpenCreator: { id in feedPath.append(.creator(id)) },
+                        onOpenAuthor: { author in feedPath.append(.author(author)) }
+                    )
+                    .toolbar(feedClearScreen && feedPath.isEmpty ? .hidden : .visible, for: .tabBar)
+                    .navigationDestination(for: PhoneStackRoute.self) { route in
+                        phoneStackDestination(route, tab: .feed, path: feedBinding, zoomNS: feedZoomNS, activeWorkID: $feedTabActiveWorkID)
+                    }
+                }
             }
-            Tab(PhoneTab.collections.title, systemImage: PhoneTab.collections.icon, value: PhoneTab.collections) {
-                phonePage(.collections)
-            }
+
             Tab(PhoneTab.creators.title, systemImage: PhoneTab.creators.icon, value: PhoneTab.creators) {
-                phonePage(.creators)
+                NavigationStack(path: creatorBinding) {
+                    mainPage(.creators)
+                        .navigationDestination(for: PhoneStackRoute.self) { route in
+                            phoneStackDestination(route, tab: .creators, path: creatorBinding, zoomNS: creatorZoomNS, activeWorkID: $creatorActiveWorkID)
+                        }
+                }
             }
-            Tab(PhoneTab.hub.title, systemImage: PhoneTab.hub.icon, value: PhoneTab.hub) {
-                phonePage(.hub)
+
+            Tab(PhoneTab.profile.title, systemImage: PhoneTab.profile.icon, value: PhoneTab.profile) {
+                NavigationStack(path: profileBinding) {
+                    ProfileVaultView(
+                        workspace: workspace,
+                        serverName: serverName,
+                        zoomNamespace: profileZoomNS,
+                        onOpenHub: { profilePath.append(.hub) },
+                        onOpenFeed: { route in pushFeed(route, onto: $profilePath) },
+                        onOpenAuthor: { author in profilePath.append(.author(author)) },
+                        onOpenCreator: { id in profilePath.append(.creator(id)) },
+                        activeWorkID: $profileActiveWorkID,
+                        incomingTab: $incomingProfileTab,
+                        incomingFilter: $incomingProfileFilter
+                    )
+                    .navigationDestination(for: PhoneStackRoute.self) { route in
+                        phoneStackDestination(route, tab: .profile, path: profileBinding, zoomNS: profileZoomNS, activeWorkID: $profileActiveWorkID)
+                    }
+                }
             }
-            .badge(hubCriticalBadge.map { Text($0) })
+            .badge(profileCriticalBadge.map { Text($0) })
 
             Tab(value: PhoneTab.search, role: .search) {
-                NavigationStack {
-                    LibrarySearchTabView(workspace: workspace, queryText: $phoneSearchText)
+                NavigationStack(path: searchBinding) {
+                    LibrarySearchTabView(
+                        workspace: workspace,
+                        queryText: $phoneSearchText,
+                        zoomNamespace: searchZoomNS,
+                        activeWorkID: $searchActiveWorkID,
+                        onOpenFeed: { route in pushFeed(route, onto: $searchPath) },
+                        onOpenAuthor: { author in searchPath.append(.author(author)) },
+                        onOpenCollection: { id in
+                            router.syncPoppedDestination(.collection(id))
+                            searchPath.append(.collection(id))
+                        }
+                    )
+                    .navigationDestination(for: PhoneStackRoute.self) { route in
+                        phoneStackDestination(route, tab: .search, path: searchBinding, zoomNS: searchZoomNS, activeWorkID: $searchActiveWorkID)
+                    }
                 }
                 .searchable(text: $phoneSearchText, prompt: "搜索文案、作者、话题或编号")
             }
@@ -481,12 +662,18 @@ private struct SessionShell: View {
         }
     }
 
+    private func pushFeed(_ route: PushedFeedRoute, onto path: Binding<[PhoneStackRoute]>) {
+        activeWorkIDByFeed[route.id] = route.seed.anchorWorkID
+        path.wrappedValue.append(.feed(route))
+    }
+
     private var hasPhoneAccessory: Bool {
-        session.connectionState.canReconnect || hasStorageAccessory || hasSyncAccessory
+        if activePhoneTab == .feed && feedPath.isEmpty { return false }
+        return session.connectionState.canReconnect || hasStorageAccessory || hasSyncAccessory
     }
 
     private var hasStorageAccessory: Bool {
-        workspace.storageOperationActive && !(router.destination == .settings && hubPath.last == .settings(.storage))
+        workspace.storageOperationActive && !(activePhoneTab == .profile && profilePath.last == .hubRoute(.settings(.storage)))
     }
 
     private var hasSyncAccessory: Bool {
@@ -521,93 +708,186 @@ private struct SessionShell: View {
         return "正在迁移媒体库"
     }
 
-    private func selectPhoneTab(_ tab: PhoneTab) {
-        if tab == .search {
-            activePhoneTab = .search
-            return
-        }
-        if tab == .hub, activePhoneTab == .hub {
-            router.allowLeavingImport {
-                hubPath.removeAll()
-                router.settingsRoute = nil
-                router.navigate(.dashboard)
-            }
-        } else if tab == .creators, activePhoneTab == .creators {
-            creatorPath.removeAll()
-            router.navigate(.creators)
-        } else if tab == .collections, activePhoneTab == .collections {
-            collectionPath.removeAll()
-            router.navigate(.collections)
-        } else {
-            activePhoneTab = tab
-            router.navigate(tab.destination)
-        }
-    }
-
-    @ViewBuilder private func phonePage(_ tab: PhoneTab) -> some View {
-        switch tab {
-        case .hub:
-            NavigationStack(path: phoneHubPath) {
-                VaultHubView(
-                    workspace: workspace,
-                    serverName: serverName,
-                    openServers: openServers,
-                    accountIndicator: accountSettingsIndicator,
-                    storageIndicator: storageSettingsIndicator
-                )
-                .navigationDestination(for: PhoneHubRoute.self) { route in
-                    phoneHubDestination(route)
-                }
-            }
-        case .collections:
-            NavigationStack(path: Binding(get: { collectionPath }, set: { path in
-                collectionPath = path
-                if path.isEmpty, case .collection = router.destination { router.navigate(.collections) }
-            })) {
-                mainPage(.collections)
-                    .navigationDestination(for: RecordID.self) { id in
-                        mainPage(.collection(id))
-                    }
-            }
+    private func pushOnCurrentTab(_ route: PhoneStackRoute) {
+        switch activePhoneTab {
+        case .feed:
+            if feedPath.last != route { feedPath.append(route) }
         case .creators:
-            NavigationStack(path: Binding(get: { creatorPath }, set: { path in
-                creatorPath = path
-                if path.isEmpty, case .creator = router.destination { router.navigate(.creators) }
-            })) {
-                mainPage(.creators)
-                    .navigationDestination(for: RecordID.self) { id in mainPage(.creator(id)) }
-            }
-        default:
-            NavigationStack {
-                mainPage(.library)
+            if creatorPath.last != route { creatorPath.append(route) }
+        case .profile:
+            if profilePath.last != route { profilePath.append(route) }
+        case .search:
+            if searchPath.last != route { searchPath.append(route) }
+        }
+    }
+
+    private func clearFeedAnchors(in path: [PhoneStackRoute]) {
+        for route in path {
+            if case .feed(let feedRoute) = route {
+                activeWorkIDByFeed.removeValue(forKey: feedRoute.id)
             }
         }
     }
 
-    private var phoneHubPath: Binding<[PhoneHubRoute]> {
-        Binding(get: { hubPath }, set: { path in
-            if hubPath.last == .imports && path.isEmpty {
-                router.allowLeavingImport {
-                    hubPath = path
-                    router.navigate(.dashboard)
-                }
-            } else {
-                hubPath = path
-                switch path.last {
-                case .jobs: router.openJobs(.overview)
-                case .events: router.openEvents(unreadOnly: router.unreadEventsOnly)
-                case .unavailable: router.navigate(.unavailable)
-                case .imports: router.navigate(.imports)
-                case .analytics: break
-                case .settings(let section):
-                    if router.settingsRoute?.section != section { router.settingsRoute = nil }
-                    if PhoneTab(router.destination) == .hub { router.navigate(.settings) }
-                case nil:
-                    router.settingsRoute = nil
-                    if PhoneTab(router.destination) == .hub { router.navigate(.dashboard) }
-                }
+    private func syncDestinationForCurrentTop(of tab: PhoneTab) {
+        let top: PhoneStackRoute? = switch tab {
+        case .feed: feedPath.last
+        case .creators: creatorPath.last
+        case .profile: profilePath.last
+        case .search: searchPath.last
+        }
+        if let top {
+            switch top {
+            case .creator(let id): router.syncPoppedDestination(.creator(id))
+            case .collection(let id): router.syncPoppedDestination(.collection(id))
+            case .hubRoute(.jobs): router.syncPoppedDestination(.jobs)
+            case .hubRoute(.events): router.syncPoppedDestination(.jobs)
+            case .hubRoute(.unavailable): router.syncPoppedDestination(.unavailable)
+            case .hubRoute(.imports): router.syncPoppedDestination(.imports)
+            case .hubRoute(.settings): router.syncPoppedDestination(.settings)
+            case .hub: router.syncPoppedDestination(.dashboard)
+            default: break
             }
-        })
+        } else {
+            switch tab {
+            case .creators: router.syncPoppedDestination(.creators)
+            case .profile, .feed, .search: router.syncPoppedDestination(.library)
+            }
+        }
+    }
+
+    private func selectPhoneTab(_ tab: PhoneTab) {
+        if tab == activePhoneTab {
+            switch tab {
+            case .feed:
+                clearFeedAnchors(in: feedPath)
+                feedPath.removeAll()
+                feedClearScreen = false
+                router.syncPoppedDestination(.library)
+            case .creators:
+                clearFeedAnchors(in: creatorPath)
+                creatorPath.removeAll()
+                router.syncPoppedDestination(.creators)
+            case .profile:
+                router.allowLeavingImport {
+                    clearFeedAnchors(in: profilePath)
+                    profilePath.removeAll()
+                    router.settingsRoute = nil
+                    router.syncPoppedDestination(.library)
+                }
+            case .search:
+                clearFeedAnchors(in: searchPath)
+                searchPath.removeAll()
+                router.syncPoppedDestination(.library)
+            }
+        } else {
+            router.allowLeavingImport {
+                activePhoneTab = tab
+                syncDestinationForCurrentTop(of: tab)
+            }
+        }
+    }
+
+    @ViewBuilder private func phoneStackDestination(
+        _ route: PhoneStackRoute,
+        tab: PhoneTab,
+        path: Binding<[PhoneStackRoute]>,
+        zoomNS: Namespace.ID,
+        activeWorkID: Binding<RecordID?>?
+    ) -> some View {
+        switch route {
+        case .feed(let feedRoute):
+            let perFeedWorkID = Binding<RecordID?>(
+                get: { activeWorkIDByFeed[feedRoute.id] ?? feedRoute.seed.anchorWorkID },
+                set: { newID in
+                    if let newID {
+                        activeWorkIDByFeed[feedRoute.id] = newID
+                        activeWorkID?.wrappedValue = newID
+                    }
+                }
+            )
+            let isFeedActive = tab == activePhoneTab
+                && path.wrappedValue.last == .feed(feedRoute)
+                && authorized
+                && router.sheet == nil
+                && router.workPresentation == nil
+            let view = ImmersiveFeedView(
+                workspace: workspace,
+                seed: feedRoute.seed,
+                isActive: isFeedActive,
+                contextTitle: feedRoute.contextTitle,
+                activeWorkID: perFeedWorkID,
+                onClose: {
+                    if !path.wrappedValue.isEmpty { path.wrappedValue.removeLast() }
+                },
+                onOpenCreator: { id in path.wrappedValue.append(.creator(id)) },
+                onOpenAuthor: { author in path.wrappedValue.append(.author(author)) }
+            )
+            .toolbar(.hidden, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
+            if let prefix = feedRoute.zoomSourcePrefix, !reduceMotion {
+                let targetID = activeWorkIDByFeed[feedRoute.id] ?? feedRoute.seed.anchorWorkID
+                let validID = feedRoute.seed.initialItems.contains(where: { $0.id == targetID })
+                    ? targetID
+                    : feedRoute.seed.anchorWorkID
+                view.navigationTransition(.zoom(sourceID: "\(prefix)-\(validID)", in: zoomNS))
+            } else {
+                view
+            }
+
+        case .author(let author):
+            AuthorArchiveView(
+                workspace: workspace,
+                author: author,
+                zoomNamespace: zoomNS,
+                activeWorkID: activeWorkID,
+                onOpenFeed: { feedRoute in pushFeed(feedRoute, onto: path) },
+                onSubscribedCreator: { creatorID in
+                    if !path.wrappedValue.isEmpty { path.wrappedValue[path.wrappedValue.count - 1] = .creator(creatorID) }
+                    else { path.wrappedValue.append(.creator(creatorID)) }
+                }
+            )
+            .toolbar(.hidden, for: .tabBar)
+
+        case .creator(let id):
+            CreatorDetailView(
+                workspace: workspace,
+                creatorID: id,
+                onOpenFeed: { feedRoute in pushFeed(feedRoute, onto: path) },
+                onOpenAuthor: { author in path.wrappedValue.append(.author(author)) },
+                zoomNamespace: zoomNS,
+                activeWorkID: activeWorkID
+            )
+            .toolbar(.hidden, for: .tabBar)
+
+        case .collection(let id):
+            mainPage(.collection(id))
+
+        case .hub:
+            VaultHubView(
+                workspace: workspace,
+                serverName: serverName,
+                openServers: openServers,
+                accountIndicator: accountSettingsIndicator,
+                storageIndicator: storageSettingsIndicator,
+                onSelectRoute: { hubRoute in
+                    switch hubRoute {
+                    case .jobs: router.syncPoppedDestination(.jobs)
+                    case .events: router.syncPoppedDestination(.jobs)
+                    case .unavailable: router.syncPoppedDestination(.unavailable)
+                    case .imports: router.syncPoppedDestination(.imports)
+                    case .settings: router.syncPoppedDestination(.settings)
+                    case .analytics: break
+                    }
+                    path.wrappedValue.append(.hubRoute(hubRoute))
+                }
+            )
+            .toolbar(.hidden, for: .tabBar)
+
+        case .hubRoute(let hubRoute):
+            phoneHubDestination(hubRoute)
+                .toolbar(.hidden, for: .tabBar)
+        }
     }
 
     @ViewBuilder private func phoneHubDestination(_ route: PhoneHubRoute) -> some View {
@@ -632,7 +912,7 @@ private struct SessionShell: View {
     }
 
     /// Only surface a red badge on the tab bar for genuinely critical issues requiring manual user action.
-    private var hubCriticalBadge: String? {
+    private var profileCriticalBadge: String? {
         if workspace.storageOffline || workspace.writePause == .storageUnavailable(readOnly: true) {
             return "!"
         }
@@ -801,14 +1081,14 @@ private struct SessionShell: View {
                 if let status = workspace.activeImportStatus {
                     let ready = status == .previewReady
                     StatusIndicator(status: .init(ready ? "待预检" : "正在导入", ready ? .warn : .progress,
-                                                  ready ? "clock" : "arrow.down.circle"), pulse: !ready)
+                                                  ready ? "clock" : "arrow.down.circle"))
                         .accessibilityHidden(false).accessibilityLabel(ready ? "待预检" : "正在导入")
                 }
             case .jobs:
                 if session.selectedAccountID == nil && workspace.runningSyncAccounts > 1 {
                     count(Int64(workspace.runningSyncAccounts))
                 } else if !workspace.scopedJobs.isEmpty {
-                    StatusIndicator(status: JobStatus.running.presentation, pulse: true)
+                    StatusIndicator(status: JobStatus.running.presentation)
                         .accessibilityHidden(false).accessibilityLabel("有进行中的任务")
                 } else if includeEvents { eventBadge }
             case .settings:
@@ -843,7 +1123,7 @@ private struct SessionShell: View {
 
     @ViewBuilder private func settingsBadge(_ status: StatusPresentation?) -> some View {
         if let status {
-            StatusIndicator(status: status, pulse: status.tone == .progress)
+            StatusIndicator(status: status)
                 .accessibilityHidden(false).accessibilityLabel(status.title)
         }
     }

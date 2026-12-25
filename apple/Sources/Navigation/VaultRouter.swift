@@ -114,6 +114,8 @@ final class VaultRouter {
     private(set) var jobRoute: JobRoute = .overview
     private(set) var jobRequest = 0
     private(set) var settingsRequest = 0
+    private(set) var navigationRequest = 0
+    private(set) var creatorReplacement: (from: RecordID, to: RecordID)?
     var settingsRoute: SettingsRoute?
     var passwordLoginRequested = false
     var sheet: VaultSheet?
@@ -148,7 +150,39 @@ final class VaultRouter {
             self.settingsRoute = nil
             self.feedReturn = nil
             self.jobRoute = .overview
+            self.navigationRequest += 1
         }
+    }
+
+    func syncPoppedDestination(_ destination: VaultDestination) {
+        self.destination = destination
+        switch destination {
+        case .collection(let id):
+            if self.libraryFilter.collectionID != id {
+                self.libraryFilter = destination.defaultWorksFilter
+            }
+            self.libraryFilter.collectionID = id
+            self.libraryFilter.accountID = nil
+        case .unavailable:
+            if [.all, .active].contains(self.libraryFilter.availability) {
+                self.libraryFilter = destination.defaultWorksFilter
+            }
+        case .creator(let id):
+            if self.libraryFilter.creatorID != id {
+                self.libraryFilter = destination.defaultWorksFilter
+            }
+            self.libraryFilter.creatorID = id
+            self.libraryFilter.accountID = nil
+        case .jobs:
+            self.jobRoute = .overview
+        default:
+            break
+        }
+        if destination != .settings { self.settingsRoute = nil }
+    }
+
+    func clearCreatorReplacement() {
+        creatorReplacement = nil
     }
 
     func finishIngest(_ action: @escaping () -> Void) {
@@ -167,19 +201,43 @@ final class VaultRouter {
     }
 
     func openCollection(_ id: RecordID) {
-        navigate(.collection(id))
+        allowLeavingImport {
+            self.destination = .collection(id)
+            self.searchText = ""
+            self.libraryFilter = VaultDestination.collection(id).defaultWorksFilter
+            self.libraryAuthorName = nil
+            self.libraryCreatorName = nil
+            self.creatorBindRequest = nil
+            self.settingsRoute = nil
+            self.feedReturn = nil
+            self.jobRoute = .overview
+            self.navigationRequest += 1
+        }
     }
 
     func openCreator(_ id: RecordID, openBind: Bool = false, initialBindText: String? = nil) {
         allowLeavingImport {
-            self.navigate(.creator(id))
-            if openBind { self.creatorBindRequest = .init(id: id, text: initialBindText) }
+            self.destination = .creator(id)
+            self.searchText = ""
+            self.libraryFilter = VaultDestination.creator(id).defaultWorksFilter
+            self.libraryAuthorName = nil
+            self.libraryCreatorName = nil
+            self.settingsRoute = nil
+            self.feedReturn = nil
+            self.jobRoute = .overview
+            self.creatorBindRequest = openBind ? .init(id: id, text: initialBindText) : nil
+            self.navigationRequest += 1
         }
     }
 
-    func replaceWithCreator(_ targetID: RecordID) {
+    func replaceWithCreator(from sourceID: RecordID, to targetID: RecordID) {
         creatorBindRequest = nil
-        navigate(.creator(targetID))
+        creatorReplacement = (from: sourceID, to: targetID)
+        destination = .creator(targetID)
+        libraryFilter = VaultDestination.creator(targetID).defaultWorksFilter
+        libraryAuthorName = nil
+        libraryCreatorName = nil
+        navigationRequest += 1
     }
 
     func openIngest(prefill: String? = nil) {
@@ -190,7 +248,11 @@ final class VaultRouter {
     func openImport(preset: ImportPreset) {
         allowLeavingImport {
             self.importPreset = preset
-            self.navigate(.imports)
+            if self.destination == .imports {
+                self.navigationRequest += 1
+            } else {
+                self.navigate(.imports)
+            }
         }
     }
 
@@ -222,6 +284,7 @@ final class VaultRouter {
             self.searchText = filter.q ?? ""
             self.feedReturn = nil
             self.destination = destination
+            self.navigationRequest += 1
         }
     }
 

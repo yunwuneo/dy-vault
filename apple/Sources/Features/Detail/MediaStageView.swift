@@ -33,6 +33,7 @@ struct MediaStageView: View {
     let controls: MediaStageControls
     let showRaw: (RawVariant) -> Void
     var tap: (() -> Void)?
+    var onSwipePastEnd: (() -> Void)? = nil
     @State private var chromeVisible = true
     @State private var chromeRevision = 0
     @State private var seeking = false
@@ -65,7 +66,7 @@ struct MediaStageView: View {
                                        song: [detail.music.title ?? work.musicTitle, detail.music.author ?? detail.musicAuthor]
                                         .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — "),
                                        immersive: immersive, active: active, index: $slideIndex, zoom: $zoom,
-                                       controls: controls, tap: tap)
+                                       controls: controls, tap: tap, onSwipePastEnd: onSwipePastEnd)
                     } else {
                         unavailable(work, asset: detail.mediaAssets.first { $0.role == .videoPrimary })
                     }
@@ -94,14 +95,16 @@ struct MediaStageView: View {
             }
             .id(asset.id)
             .contentShape(.rect)
-            .onTapGesture(count: 2) { controls.togglePlay(); revealChrome() }
-            .onTapGesture {
+            .modifier(StageTapModifier(immersive: immersive, onSingleTap: {
                 if let tap { tap() }
                 else {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { chromeVisible.toggle() }
                     chromeRevision += 1
                 }
-            }
+            }, onDoubleTap: {
+                controls.togglePlay()
+                revealChrome()
+            }))
             .overlay(alignment: .bottom) {
                 if !immersive {
                     let visible = chromeVisible || !controls.playing || seeking
@@ -269,6 +272,22 @@ struct MediaStageView: View {
                     WorkRetryMenu(workspace: workspace, work: work, title: "重试下载")
                 }
             }.modifier(StageFallbackCard(immersive: immersive))
+        }
+    }
+}
+
+struct StageTapModifier: ViewModifier {
+    let immersive: Bool
+    let onSingleTap: () -> Void
+    let onDoubleTap: () -> Void
+
+    func body(content: Content) -> some View {
+        if immersive {
+            content.onTapGesture(perform: onSingleTap)
+        } else {
+            content
+                .onTapGesture(count: 2, perform: onDoubleTap)
+                .onTapGesture(perform: onSingleTap)
         }
     }
 }

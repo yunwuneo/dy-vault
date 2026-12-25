@@ -18,6 +18,7 @@ struct VaultHubView: View {
     let openServers: () -> Void
     let accountIndicator: StatusPresentation?
     let storageIndicator: StatusPresentation?
+    let onSelectRoute: (PhoneHubRoute) -> Void
 
     @State private var dashboard: DashboardResponse?
     @State private var loading = false
@@ -34,12 +35,14 @@ struct VaultHubView: View {
                 Section {
                     GlobalBannersView(workspace: workspace).listRow
                 }
+                .listRowBackground(VaultColors.surface)
             }
 
             Section {
                 summaryHero
                     .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
             }
+            .listRowBackground(VaultColors.surface)
 
             if let eventSummary = activeEventsBannerText {
                 Section {
@@ -47,59 +50,70 @@ struct VaultHubView: View {
                 } header: {
                     Text("需关注")
                 }
+                .listRowBackground(VaultColors.surface)
             }
 
             Section("档案工作台") {
-                NavigationLink(value: PhoneHubRoute.jobs) {
-                    hubRow("同步与下载", icon: "arrow.trianglehead.2.clockwise", tint: VaultColors.accent) {
-                        jobsTrailing
+                hubNavRow(.jobs, title: "同步与下载", icon: "arrow.trianglehead.2.clockwise", tint: VaultColors.textSecondary) {
+                    jobsTrailing
+                }
+                hubNavRow(.events, title: "系统事件", icon: "bell", tint: hasUnreadEvents ? VaultColors.warnDot : VaultColors.textSecondary) {
+                    eventsTrailing
+                }
+                hubNavRow(.unavailable, title: "已失效留存", icon: "shield.checkered", tint: VaultColors.preservedDot) {
+                    if let count = workspace.stats?.unavailableWorks, count > 0 {
+                        Text(count.formatted()).vaultNumber(.subheadline).foregroundStyle(.secondary)
                     }
                 }
-                NavigationLink(value: PhoneHubRoute.events) {
-                    hubRow("系统事件", icon: "bell", tint: hasUnreadEvents ? VaultColors.warnDot : VaultColors.textSecondary) {
-                        eventsTrailing
+                hubNavRow(.imports, title: "本地导入", icon: "square.and.arrow.down", tint: VaultColors.textSecondary) {
+                    if let status = workspace.activeImportStatus {
+                        Text(status == .previewReady ? "待预检" : "导入中")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(status == .previewReady ? VaultColors.warnText : VaultColors.progressText)
                     }
                 }
-                NavigationLink(value: PhoneHubRoute.unavailable) {
-                    hubRow("已失效留存", icon: "shield.checkered", tint: VaultColors.preservedDot) {
-                        if let count = workspace.stats?.unavailableWorks, count > 0 {
-                            Text(count.formatted()).vaultNumber(.subheadline).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                NavigationLink(value: PhoneHubRoute.imports) {
-                    hubRow("本地导入", icon: "square.and.arrow.down", tint: VaultColors.okDot) {
-                        if let status = workspace.activeImportStatus {
-                            Text(status == .previewReady ? "待预检" : "导入中")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(status == .previewReady ? VaultColors.warnText : VaultColors.progressText)
-                        }
-                    }
-                }
-                NavigationLink(value: PhoneHubRoute.analytics) {
-                    hubRow("归档统计与存储", icon: "chart.bar.xaxis", tint: VaultColors.chartImage) {
-                        if let bytes = workspace.stats?.totalSizeBytes, bytes > 0 {
-                            Text(VaultFormat.bytes(bytes)).vaultNumber(.subheadline).foregroundStyle(.secondary)
-                        }
+                hubNavRow(.analytics, title: "归档统计与存储", icon: "chart.bar.xaxis", tint: VaultColors.textSecondary) {
+                    if let bytes = workspace.stats?.totalSizeBytes, bytes > 0 {
+                        Text(VaultFormat.bytes(bytes)).vaultNumber(.subheadline).foregroundStyle(.secondary)
                     }
                 }
             }
+            .listRowBackground(VaultColors.surface)
 
             Section("账号与设置") {
                 ForEach(SettingsSection.allCases, id: \.self) { section in
-                    NavigationLink(value: PhoneHubRoute.settings(section)) {
-                        hubRow(section.rawValue, icon: section.icon, tint: settingsTint(section)) {
-                            settingsTrailing(section)
-                        }
+                    hubNavRow(.settings(section), title: section.rawValue, icon: section.icon, tint: VaultColors.textSecondary) {
+                        settingsTrailing(section)
                     }
                 }
+                Button(action: openServers) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "server.rack")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(VaultColors.textSecondary)
+                            .frame(width: 24, alignment: .center)
+                        Text("切换或管理服务器")
+                            .foregroundStyle(VaultColors.textPrimary)
+                        Spacer(minLength: 0)
+                        Text(serverName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(VaultColors.textTertiary)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
             }
+            .listRowBackground(VaultColors.surface)
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(VaultColors.vaultCanvas.ignoresSafeArea())
-        .navigationTitle("档案")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationTitle("工作台与设置")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if workspace.showAccountContext {
                 ToolbarItem(placement: .topBarLeading) {
@@ -283,8 +297,8 @@ struct VaultHubView: View {
                     .foregroundStyle(VaultColors.warnDot)
                     .font(.body)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(groupedEventCount > 1 ? "\(groupedEventCount) 类同步/系统提醒" : "同步/系统提醒")
-                        .font(.subheadline.weight(.semibold))
+                    Text(groupedEventCount > 1 ? "\(groupedEventCount.formatted()) 类同步/系统提醒" : "同步/系统提醒")
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
                     Text(summary)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -329,7 +343,7 @@ struct VaultHubView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "arrow.counterclockwise")
-                    Text(title)
+                    Text(title).monospacedDigit()
                 }
                 .font(.subheadline.weight(.medium))
                 .frame(maxWidth: .infinity)
@@ -343,7 +357,7 @@ struct VaultHubView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "arrow.counterclockwise")
-                    Text(title)
+                    Text(title).monospacedDigit()
                 }
                 .font(.subheadline.weight(.medium))
                 .frame(maxWidth: .infinity)
@@ -354,23 +368,38 @@ struct VaultHubView: View {
         }
     }
 
-    private func hubRow<Trailing: View>(_ title: String, icon: String, tint: Color, @ViewBuilder trailing: () -> Trailing) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.body.weight(.medium))
-                .foregroundStyle(tint)
-                .frame(width: 24, alignment: .center)
-            Text(title)
-                .foregroundStyle(VaultColors.textPrimary)
-            Spacer(minLength: 0)
-            trailing()
+    private func hubNavRow<Trailing: View>(
+        _ route: PhoneHubRoute,
+        title: String,
+        icon: String,
+        tint: Color,
+        @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
+        Button {
+            onSelectRoute(route)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(tint)
+                    .frame(width: 24, alignment: .center)
+                Text(title)
+                    .foregroundStyle(VaultColors.textPrimary)
+                Spacer(minLength: 0)
+                trailing()
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(VaultColors.textTertiary)
+            }
+            .contentShape(.rect)
         }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder private var jobsTrailing: some View {
         if !workspace.scopedJobs.isEmpty || !workspace.runningDownloads.isEmpty {
             HStack(spacing: 5) {
-                StatusIndicator(status: JobStatus.running.presentation, pulse: true)
+                StatusIndicator(status: JobStatus.running.presentation)
                 Text("进行中").font(.caption.weight(.medium)).foregroundStyle(VaultColors.progressText)
             }
         } else if let attention = dashboard?.downloads.attentionTotal, attention > 0 {
@@ -382,7 +411,7 @@ struct VaultHubView: View {
 
     @ViewBuilder private var eventsTrailing: some View {
         if groupedEventCount > 0 {
-            Text("\(groupedEventCount) 类未读")
+            Text("\(groupedEventCount.formatted()) 类未读")
                 .vaultNumber(.caption.weight(.semibold))
                 .foregroundStyle(VaultColors.warnText)
                 .padding(.horizontal, 8)
@@ -395,17 +424,6 @@ struct VaultHubView: View {
         }
     }
 
-    private func settingsTint(_ section: SettingsSection) -> Color {
-        switch section {
-        case .accounts: VaultColors.accent
-        case .notifications: VaultColors.dangerDot
-        case .storage: VaultColors.okDot
-        case .downloads: VaultColors.progressDot
-        case .security: VaultColors.preservedDot
-        case .preferences: VaultColors.textSecondary
-        }
-    }
-
     @ViewBuilder private func settingsTrailing(_ section: SettingsSection) -> some View {
         switch section {
         case .accounts:
@@ -414,7 +432,7 @@ struct VaultHubView: View {
             }
         case .storage:
             if let storageIndicator {
-                StatusIndicator(status: storageIndicator, pulse: storageIndicator.tone == .progress)
+                StatusIndicator(status: storageIndicator)
             }
         case .preferences:
             Text(serverName)
@@ -478,7 +496,7 @@ private struct QuickSyncButton: View {
         if targets.count > 1 {
             Menu {
                 let ready = targets.filter(workspace.canSync)
-                Button("同步全部可用账号（\(ready.count)）") { workspace.sync(ready) }
+                Button("同步全部可用账号（\(ready.count.formatted())）") { workspace.sync(ready) }
                     .disabled(ready.isEmpty)
                 Divider()
                 ForEach(targets) { account in
@@ -491,10 +509,12 @@ private struct QuickSyncButton: View {
                     Text("立即同步")
                 }
                 .font(.subheadline.weight(.semibold))
+                .foregroundStyle(VaultColors.ctaForeground)
                 .frame(maxWidth: .infinity)
+                .frame(height: 38)
+                .background(VaultColors.ctaFill, in: .rect(cornerRadius: 10, style: .continuous))
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.regular)
+            .buttonStyle(.plain)
             .disabled(workspace.mutationPending || workspace.writePause != nil)
         } else {
             Button {
@@ -505,10 +525,12 @@ private struct QuickSyncButton: View {
                     Text("立即同步")
                 }
                 .font(.subheadline.weight(.semibold))
+                .foregroundStyle(VaultColors.ctaForeground)
                 .frame(maxWidth: .infinity)
+                .frame(height: 38)
+                .background(VaultColors.ctaFill, in: .rect(cornerRadius: 10, style: .continuous))
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.regular)
+            .buttonStyle(.plain)
             .disabled(workspace.mutationPending || !(targets.first.map(workspace.canSync) ?? false))
         }
     }

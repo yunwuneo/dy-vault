@@ -58,7 +58,7 @@
 .creator-signature { min-height: 1.4em; font-size: 12px; }
 .creator-pills { min-height: 25px; }
 .creator-pill-removed { border-style: dashed; }
-.creator-pill-syncing .status-dot { animation: status-pulse 2s ease-in-out infinite; }
+.creator-pill-syncing .status-dot { background: var(--progress-dot); }
 .creator-card .coverage { height: 3px; }
 .creator-count { font-weight: 600; }
 .creator-card-foot { min-height: 32px; margin-top: auto; }
@@ -72,6 +72,7 @@
 .avatar.avatar-40 { width: 40px; font-size: 17px; }
 .avatar.avatar-52 { width: 52px; font-size: 21px; }
 .avatar.avatar-56 { width: 56px; font-size: 23px; }
+.avatar.avatar-64 { width: 64px; font-size: 26px; }
 .avatar.avatar-72 { width: 72px; font-size: 28px; }
 
 .creator-hero {
@@ -145,19 +146,85 @@
 }
 
 @media (max-width: 767px) {
-  .bottom-nav { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .bottom-nav a { min-width: 0; white-space: nowrap; }
-}
-
-@media (max-width: 639px) {
-  .creator-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-  .creator-card .creator-strip, .creator-card .creator-signature, .creator-card .creator-quick { display: none; }
-  .creator-caption { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; column-gap: 10px; padding: 10px; }
-  .creator-caption > .avatar { grid-column: 1; grid-row: 1 / span 3; width: 44px; margin: 0; box-shadow: none; }
-  .creator-caption > :is(h2, p, .creator-pills, .coverage) { grid-column: 2; }
-  .creator-caption .creator-card-foot { grid-column: 2 / -1; }
-  .creator-hero > .avatar { width: 56px; font-size: 23px; }
-  .creator-hero .creator-card-actions, .creator-hero-stats, .creator-upgrade-hint { grid-column: 1 / -1; }
+  .creator-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .creator-card {
+    border: 0;
+    border-bottom: 1px solid var(--border-subtle);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .creator-card:hover, .creator-card:focus-within {
+    background: var(--bg-surface);
+    box-shadow: none;
+  }
+  .creator-card .creator-strip,
+  .creator-card .creator-signature,
+  .creator-card .creator-quick,
+  .creator-card .coverage {
+    display: none;
+  }
+  .creator-caption {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 12px;
+    row-gap: 2px;
+    padding: 12px 2px;
+  }
+  .creator-caption > .avatar {
+    grid-column: 1;
+    grid-row: 1 / span 3;
+    width: 44px;
+    margin: 0;
+    box-shadow: none;
+  }
+  .creator-caption > h2 {
+    grid-column: 2;
+    font-size: 15px;
+  }
+  .creator-caption > p {
+    grid-column: 2;
+    font-size: 12px;
+  }
+  .creator-caption > .creator-pills {
+    grid-column: 2;
+    min-height: 0;
+    margin-top: 2px;
+  }
+  .creator-caption > .creator-pills .pill {
+    padding: 0;
+    min-height: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-tertiary);
+    font-weight: 400;
+  }
+  .creator-caption > .creator-pills .pill .status-dot {
+    width: 5px;
+    height: 5px;
+  }
+  .creator-caption .creator-card-foot {
+    grid-column: 3;
+    grid-row: 1 / span 3;
+    min-height: 0;
+    margin-top: 0;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+  .creator-caption .creator-card-foot > small {
+    display: none;
+  }
+  .creator-caption .creator-count {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
   .creator-add-dialog { width: 100vw; height: 100dvh; max-width: none; max-height: none; border-radius: 0; }
   .creator-add-dialog .creator-follow-list { max-height: max(26dvh, calc(100dvh - 340px)); }
   .follow-row { grid-template-columns: minmax(0, 1fr); }
@@ -165,10 +232,6 @@
   .import-target-choices { grid-template-columns: minmax(0, 1fr); }
   .import-strategy { flex-wrap: wrap; }
   .creator-map-popover .popover-panel { position: static; margin-block-start: 6px; }
-}
-
-@media (max-width: 380px) {
-  .bottom-nav a { font-size: 10px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

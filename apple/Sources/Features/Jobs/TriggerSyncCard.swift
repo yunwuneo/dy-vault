@@ -61,7 +61,7 @@ struct CompactQuickSyncStrip: View {
             .presentationDragIndicator(.visible)
             #endif
         }
-        .onChange(of: workspace.router.jobRequest) {
+        .onChange(of: workspace.router.jobRequest, initial: true) {
             if case .triggerCreator = workspace.router.jobRoute {
                 showCustomSync = true
             }

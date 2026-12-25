@@ -1,24 +1,15 @@
 import SwiftUI
 
 struct SkeletonBlock: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var height: CGFloat
     var radius: CGFloat = VaultRadius.sm
 
     var body: some View {
-        let block = RoundedRectangle(cornerRadius: radius)
+        RoundedRectangle(cornerRadius: radius)
             .fill(VaultColors.surfaceSubtle)
             .frame(height: height)
-        Group {
-            if reduceMotion {
-                block.opacity(0.72)
-            } else {
-                block.phaseAnimator([0.5, 1.0]) { view, opacity in
-                    view.opacity(opacity)
-                } animation: { _ in .easeInOut(duration: 1.4) }
-            }
-        }
-        .accessibilityHidden(true)
+            .opacity(0.72)
+            .accessibilityHidden(true)
     }
 }
 

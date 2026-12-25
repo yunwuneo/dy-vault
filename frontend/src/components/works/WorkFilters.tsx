@@ -61,7 +61,7 @@ function AuthorPicker({ value, change, accountId }: { value?: string; accountId?
         {options?.map((item) => <button type="button" className="author-option button flat" key={item.sec_uid ?? item.uid}
           onClick={() => { setSelected(item); change(item.sec_uid ?? undefined); close() }}>
           <span className="truncate">{item.nickname || '未知作者'}{item.unique_id && <small className="muted"> @{item.unique_id}</small>}</span>
-          <small>{item.archived_works} 已归档</small>{item.sec_uid === value && <Check size={14} />}
+          <small className="tabular-nums">{item.archived_works} 已归档</small>{item.sec_uid === value && <Check size={14} />}
         </button>)}
       </div>
     </div>}

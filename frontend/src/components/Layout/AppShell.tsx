@@ -1,5 +1,5 @@
-import { Archive, Bell, CircleUserRound, FolderOpen, FolderUp, LayoutDashboard, Library, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, ShieldCheck, X } from 'lucide-react'
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { Archive, Bell, CircleUserRound, Film, FolderOpen, FolderUp, LayoutDashboard, Library, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, ShieldCheck, User, X } from 'lucide-react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { MouseEvent, RefObject } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useCountdown } from '../../hooks/useCountdown'
@@ -17,6 +17,7 @@ import { UnknownAccountNotice } from '../AccountSelect'
 import { AccountSwitcher } from '../AccountSwitcher'
 import { SyncMenu } from '../SyncMenu'
 import { GlobalBanners } from './GlobalBanners'
+import { ShellProvider } from './ShellContext'
 import { ThemeControl } from './Theme'
 import { useVault } from './VaultProvider'
 
@@ -40,21 +41,22 @@ function Navigation({ collapsed = false, close, toggle, confirmLeaveImport }: {
   const logoutAction = useAction()
   const importStatusLabel = activeImportStatus === 'preview_ready' ? '有导入批次待确认' : activeImportStatus ? '有导入批次进行中' : ''
   const items = [
+    { to: '/feed', title: '刷库', icon: Film, active: pathname === '/feed', extra: undefined },
     { to: '/dashboard', title: '概览', icon: LayoutDashboard, active: pathname === '/dashboard',
       extra: overviewAlert && <span className="status-dot tone-warn" role="img" aria-label="有事项待关注" /> },
     { to: '/', title: '作品库', icon: Library, active: (pathname === '/' && !lost) || pathname.startsWith('/works/'), extra: count && formatNumber(count.total_works) },
     { to: '/?availability=unavailable', title: '已失效', icon: ShieldCheck, active: lost,
       extra: count && count.unavailable_works > 0 && formatNumber(count.unavailable_works) },
     { to: '/collections', title: '收藏夹', icon: FolderOpen, active: pathname === '/collections' || pathname.startsWith('/collections/'), extra: count && formatNumber(count.total_collections) },
-    { to: '/creators', title: '博主', icon: CircleUserRound, active: pathname === '/creators' || pathname.startsWith('/creators/'),
+    { to: '/creators', title: '博主', icon: CircleUserRound, active: pathname === '/creators' || pathname.startsWith('/creators/') || pathname.startsWith('/authors/'),
       extra: count && count.total_creators > 0 && formatNumber(count.total_creators) },
     { to: '/import', title: '本地导入', icon: FolderUp, active: isImportPath(pathname),
       extra: activeImportStatus === 'preview_ready'
         ? <span className="status-dot tone-warn" aria-hidden="true" />
-        : activeImportStatus && <span className="status-dot pulse" aria-hidden="true" /> },
+        : activeImportStatus && <span className="status-dot tone-progress" aria-hidden="true" /> },
     { to: '/jobs', title: '同步任务', icon: RefreshCw, active: pathname === '/jobs',
       extra: selectedAccountId === undefined && runningSyncAccounts > 1 ? formatNumber(runningSyncAccounts)
-        : currentJob ? <span className="status-dot pulse" aria-label="有任务进行中" role="img" />
+        : currentJob ? <span className="status-dot tone-progress" aria-label="有任务进行中" role="img" />
           : count && count.unacknowledged_events > 0 && formatNumber(count.unacknowledged_events) },
     { to: '/settings', title: '设置', icon: Settings, active: pathname === '/settings',
       extra: status !== 'active' && <span className={`status-dot tone-${statusTone(status)}`} title={accountLabels[status]} /> },
@@ -160,7 +162,7 @@ function SyncStatus() {
   const label = runningSyncAccounts > 1 ? `${runningSyncAccounts} 个账号同步中` : count ? `下载中 · ${count} 个任务` : currentJob ? (currentJob.status === 'queued' ? '同步任务已入队'
     : currentJob.pages_fetched ? `同步中 · 第 ${currentJob.pages_fetched} 页` : '同步中') : null
   return <div className="sync-status glass-pill">
-    <Link to={withAccountParam('/jobs', selectedAccountId)} title={label ?? '前往同步任务'}>{label ? <><i className="status-dot pulse" />{label}</>
+    <Link to={withAccountParam('/jobs', selectedAccountId)} title={label ?? '前往同步任务'}>{label ? <><i className="status-dot tone-progress" />{label}</>
       : stats.data?.last_sync_at ? <Time value={stats.data.last_sync_at} mode="relative" /> : '尚未同步'}</Link>
     <SyncMenu quick />
   </div>
@@ -176,8 +178,11 @@ export function AppShell() {
   const [collapsed, setCollapsed] = useState(() => readPreference(sidebarPreference) === 'true' || (readPreference(sidebarPreference) === null && matchMedia('(min-width: 768px) and (max-width: 1199px)').matches))
   const [drawerKey, setDrawerKey] = useState<string>()
   const [ingest, setIngest] = useState<string | null>(null)
+  const [clearScreen, setClearScreen] = useState(false)
+  const [overlayOpen, setOverlayOpen] = useState(false)
   const field = useRef<HTMLInputElement>(null)
   const drawer = drawerKey === location.key
+  const openDrawer = useCallback(() => setDrawerKey(location.key), [location.key])
   const alerts = stats.data?.unacknowledged_events ?? 0
   const uploadingHere = importUploading && isImportPath(location.pathname)
   const confirmLeaveImport = () => !uploadingHere || window.confirm('上传尚未结束。离开本地导入会中断上传，确定离开吗？')
@@ -190,13 +195,14 @@ export function AppShell() {
       event.stopPropagation()
     }
   }
-  const openIngest = (text?: unknown) => setIngest(typeof text === 'string' ? text : '')
+  const openIngest = useCallback((text?: unknown) => setIngest(typeof text === 'string' ? text : ''), [])
   const toggle = () => {
     savePreference(sidebarPreference, String(!collapsed))
     setCollapsed(!collapsed)
   }
+  const isFeedRoute = /^\/feed\/?$/i.test(location.pathname)
   const shortcuts = useEffectEvent((event: KeyboardEvent) => {
-    if (document.querySelector('dialog[open]')) return
+    if (isFeedRoute || overlayOpen || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return
     const key = event.key.toLowerCase()
     if (key === 'k' && (event.ctrlKey || event.metaKey) && !event.altKey) {
       event.preventDefault(); field.current?.focus(); return
@@ -220,9 +226,24 @@ export function AppShell() {
   }, [location, accountScopeReady])
 
   const streamInterrupted = stream.status === 'reconnecting' || stream.status === 'fallback'
-  return <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`} onClickCapture={guardNavigation}>
+  const isHomeRoute = location.pathname === '/'
+  const showAccountStrip = Boolean(selectedAccount && !isFeedRoute && !isHomeRoute)
+  const isProfileHome = isHomeRoute
+    || /^\/authors\/[^/]+\/?$/i.test(location.pathname)
+    || /^\/creators\/[^/]+\/?$/i.test(location.pathname)
+    || /^\/search\/?$/i.test(location.pathname)
+  return <ShellProvider value={{ clearScreen, setClearScreen, overlayOpen, setOverlayOpen, openDrawer, openIngest }}>
+  <div
+    className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`}
+    data-immersive={isFeedRoute ? 'true' : undefined}
+    data-profile-home={isProfileHome ? 'true' : undefined}
+    data-account-scoped={showAccountStrip ? 'true' : undefined}
+    data-clear-screen={clearScreen ? 'true' : undefined}
+    data-overlay-open={overlayOpen ? 'true' : undefined}
+    onClickCapture={guardNavigation}
+  >
     <aside className="sidebar"><Navigation collapsed={collapsed} toggle={toggle} confirmLeaveImport={confirmLeaveImport} /></aside>
-    {drawer && <Dialog title="导航" className="nav-drawer drawer" onClose={() => setDrawerKey(undefined)}>
+    {drawer && <Dialog title="工作台" className="nav-drawer drawer" onClose={() => setDrawerKey(undefined)}>
       <Navigation close={() => setDrawerKey(undefined)} confirmLeaveImport={confirmLeaveImport} />
     </Dialog>}
     <div className="app-workspace">
@@ -238,34 +259,33 @@ export function AppShell() {
           </div>
           <Link className="button icon-button alert-link glass-pill" to={scoped('/jobs?unacknowledged_only=true#events')} title={`系统事件 · ${alerts} 条未读告警`} aria-label={`系统事件，${alerts} 条未读告警`}>
             <Bell size={17} />{alerts > 0 && <span>{alerts > 99 ? '99+' : alerts}</span>}</Link>
-          <button className="button primary ingest-launch" type="button" onClick={() => openIngest()} title="单链归档 (N)" aria-label="单链归档" aria-haspopup="dialog">
+          <button className="button cta ingest-launch" type="button" onClick={() => openIngest()} title="单链归档 (N)" aria-label="单链归档" aria-haspopup="dialog">
             <Plus size={17} /><span>单链归档</span></button>
         </div>
       </header>
       <GlobalBanners />
       <main className="app-main">
-        {selectedAccount && <div className="account-scope-strip">
+        {showAccountStrip && selectedAccount && <div className="account-scope-strip">
           <span>视角：</span><AccountBadge account={selectedAccount} label />
           <button type="button" className="text-button" onClick={() => setDrawerKey(location.key)}>切换</button>
           <button type="button" className="text-button" onClick={() => setAccountScope(undefined, confirmLeaveImport)}><X size={13} />全部</button>
         </div>}
-        <UnknownAccountNotice confirmLeaveImport={confirmLeaveImport} />
-        {selectedAccountId !== undefined && !selectedAccount && <ErrorNotice error={accounts.error} retry={accounts.reload} />}
+        {!isFeedRoute && <UnknownAccountNotice confirmLeaveImport={confirmLeaveImport} />}
+        {!isFeedRoute && selectedAccountId !== undefined && !selectedAccount && <ErrorNotice error={accounts.error} retry={accounts.reload} />}
         <Outlet context={openIngest} />
       </main>
       <nav className="bottom-nav" aria-label="快捷导航">
         {[
-          { to: '/dashboard', label: '概览', icon: LayoutDashboard, active: location.pathname === '/dashboard' },
-          { to: '/', label: '作品库', icon: Library, active: location.pathname === '/' || location.pathname.startsWith('/works/') },
-          { to: '/collections', label: '收藏夹', icon: FolderOpen, active: location.pathname.startsWith('/collections') },
-          { to: '/creators', label: '博主', icon: CircleUserRound, active: location.pathname.startsWith('/creators') },
-          { to: '/jobs', label: '任务', icon: RefreshCw, active: location.pathname === '/jobs' },
-          { to: '/settings', label: '设置', icon: Settings, active: location.pathname === '/settings' },
-        ].map(({ to, label, icon: Icon, active }) => <Link to={to === '/settings' ? to : scoped(to)} key={to} aria-current={active ? 'page' : undefined}>
-          <Icon size={17} /><span>{label}</span>
+          { to: '/feed', label: '刷库', icon: Film, active: isFeedRoute },
+          { to: '/creators', label: '博主', icon: CircleUserRound, active: location.pathname.startsWith('/creators') || location.pathname.startsWith('/authors/') },
+          { to: '/', label: '我的', icon: User, active: location.pathname === '/' || location.pathname.startsWith('/works/') },
+          { to: '/search', label: '搜索', icon: Search, active: location.pathname.startsWith('/search') },
+        ].map(({ to, label, icon: Icon, active }) => <Link to={scoped(to)} key={to} aria-current={active ? 'page' : undefined}>
+          <Icon size={20} strokeWidth={active ? 2.1 : 1.7} /><span>{label}</span>
         </Link>)}
       </nav>
     </div>
     {ingest !== null && <IngestModal initialText={ingest} onClose={() => setIngest(null)} />}
   </div>
+  </ShellProvider>
 }

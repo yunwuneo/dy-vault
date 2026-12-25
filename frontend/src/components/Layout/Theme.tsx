@@ -13,7 +13,7 @@ const ThemeContext = createContext<{ theme: Preference; select: (theme: Preferen
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, select] = useState<Preference>(() => {
     const saved = readPreference(themeKey)
-    return saved === 'light' || saved === 'dark' ? saved : 'system'
+    return saved === 'light' || saved === 'system' || saved === 'dark' ? saved : 'dark'
   })
   useEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)')
@@ -22,6 +22,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       document.documentElement.dataset.theme = actual
       document.documentElement.classList.toggle('dark', actual === 'dark')
       document.documentElement.style.colorScheme = actual
+      const meta = document.querySelector('meta[name="theme-color"]')
+      if (meta) meta.setAttribute('content', actual === 'dark' ? '#000000' : '#f5f5f7')
     }
     apply()
     if (theme === 'system') media.addEventListener('change', apply)

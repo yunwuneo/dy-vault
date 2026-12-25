@@ -45,7 +45,7 @@ export function DownloadRetryMeta({ item, workId }: { item: RetryData; workId: n
   if (state === 'paused_account') return <div className="row wrap retry-meta"><Pill className="dashed">等待账号恢复</Pill>{attempts}</div>
   if (state === 'exhausted') return <div className="row wrap retry-meta"><Pill tone="danger">已耗尽重试</Pill>{attempts}</div>
   if (state === 'running') return <div className="row wrap retry-meta">
-    <Pill tone="progress"><i className="status-dot pulse" />下载中</Pill>{attempts}
+    <Pill tone="progress"><i className="status-dot" />下载中</Pill>{attempts}
   </div>
   if (state === 'non_retryable' || state === 'failed' || state === 'url_expired') return <div className="row wrap retry-meta">
     <Pill tone={expired ? 'warn' : 'danger'}>{expired ? '链接已过期' : '失败'}</Pill>{attempts}

@@ -87,7 +87,7 @@ struct StorageSettingsSection: View {
             VaultFlowLayout(spacing: 12) {
                 if let storage = workspace.storageStatus {
                     let status = StoragePresentation.status(storage, workspace: workspace)
-                    StatusBadge(status, pulse: status.tone == .progress)
+                    StatusBadge(status)
                 }
                 Button("重新检测", systemImage: "arrow.clockwise", action: recheck).disabled(recheckDisabled)
                 if rechecking || (workspace.storageStatus == nil && workspace.storageError == nil) {
@@ -149,7 +149,7 @@ struct StorageSettingsSection: View {
             ConsolePanel(title: "媒体库摘要") {
                 if let stats = workspace.stats {
                     StatusBadge(StoragePresentation.health(stats.storageStatus))
-                    if stats.storageMigrationActive { StatusBadge(.init("迁移中", .progress, "arrow.left.arrow.right"), pulse: true) }
+                    if stats.storageMigrationActive { StatusBadge(.init("迁移中", .progress, "arrow.left.arrow.right")) }
                     LabeledContent("作品", value: stats.totalWorks.formatted())
                     LabeledContent("归档大小", value: VaultFormat.bytes(stats.totalSizeBytes))
                     LabeledContent("媒体库可用空间", value: stats.storageStatus == .offline ? "媒体库不可访问" : VaultFormat.bytes(stats.libraryFreeBytes))

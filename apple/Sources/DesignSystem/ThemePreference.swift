@@ -4,6 +4,7 @@ enum ThemePreference: String, CaseIterable, Identifiable {
     case system, light, dark
 
     static let storageKey = "dy_vault_theme"
+    static let defaultValue: ThemePreference = .dark
     var id: Self { self }
 
     var colorScheme: ColorScheme? {
@@ -32,7 +33,7 @@ enum ThemePreference: String, CaseIterable, Identifiable {
 }
 
 struct VaultThemePicker: View {
-    @AppStorage(ThemePreference.storageKey) private var theme = ThemePreference.system
+    @AppStorage(ThemePreference.storageKey) private var theme = ThemePreference.defaultValue
     var compact = false
 
     var body: some View {
