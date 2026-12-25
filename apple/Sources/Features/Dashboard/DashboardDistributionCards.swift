@@ -87,11 +87,11 @@ struct DashboardStorageCard: View {
                 if let active = workspace.storageStatus?.activeMigration?.summary {
                     let status = StoragePresentation.operation(active, workspace: workspace)
                     Button { workspace.router.openSettings(.storage(.migration)) } label: {
-                        StatusBadge(status, pulse: status.tone == .progress)
+                        StatusBadge(status)
                     }.buttonStyle(.plain)
                 } else if workspace.storageOperationActive || (workspace.storageStatus == nil && storage.storageMigrationActive) {
                     Button { workspace.router.openSettings(.storage(.migration)) } label: {
-                        StatusBadge(.init("迁移中", .progress, "arrow.left.arrow.right"), pulse: true)
+                        StatusBadge(.init("迁移中", .progress, "arrow.left.arrow.right"))
                     }.buttonStyle(.plain)
                 }
             }

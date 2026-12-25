@@ -210,7 +210,7 @@ struct WorkFiltersBar: View {
                     showAdvanced = true
                 } label: {
                     let count = filter.advancedFilterCount(creatorPage: creatorPage)
-                    chromeLabel(count == 0 ? "筛选" : "筛选 · \(count)", "slider.horizontal.3")
+                    chromeLabel(count == 0 ? "筛选" : "筛选 · \(count)", "slider.horizontal.3").monospacedDigit()
                 }
                 .buttonStyle(.plain)
                 .vaultGlass(in: .capsule, interactive: true)

@@ -282,7 +282,7 @@ struct VaultLiveProgress: View {
         if count > 0 || job != nil || (compact && !workspace.scopedJobs.isEmpty) {
             VStack(alignment: .leading, spacing: compact ? 2 : 7) {
                 HStack(spacing: VaultSpacing.sm) {
-                    StatusIndicator(status: JobStatus.running.presentation, pulse: true)
+                    StatusIndicator(status: JobStatus.running.presentation)
                     Text(count > 0 ? "下载中 · \(count.formatted()) 个任务" : workspace.syncLabel)
                         .lineLimit(compact ? 1 : nil)
                     Spacer(minLength: 0)

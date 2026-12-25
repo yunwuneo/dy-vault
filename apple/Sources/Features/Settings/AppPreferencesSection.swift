@@ -5,11 +5,12 @@ enum ImmersivePreferences {
     static let mutedKey = "dy_vault_feed_default_muted"
     static let advanceKey = "dy_vault_feed_default_advance"
     static let fillKey = "dy_vault_feed_smart_fill"
+    static let playbackRateKey = "dy_vault_feed_playback_rate"
 }
 
 struct AppPreferencesSection: View {
     let workspace: VaultWorkspace
-    @AppStorage(ThemePreference.storageKey) private var theme = ThemePreference.system
+    @AppStorage(ThemePreference.storageKey) private var theme = ThemePreference.defaultValue
     @AppStorage(ImmersivePreferences.mutedKey) private var muted = false
     @AppStorage(ImmersivePreferences.advanceKey) private var advance = false
     @AppStorage(ImmersivePreferences.fillKey) private var smartFill = false

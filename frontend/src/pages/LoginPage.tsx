@@ -52,7 +52,7 @@ export function LoginPage({ onLogin, version }: { onLogin: (auth: AuthView) => v
             <p className="break-text">经反向代理访问时，请核对转发协议与 <code>DY_VAULT_TRUSTED_PROXIES</code>。</p>
           </Disclosure>}
         </div>}
-        <button className="button primary" disabled={action.pending || !password} type="submit"><LogIn size={16} />{action.pending ? '正在登录…' : '登录'}</button>
+        <button className="button cta" disabled={action.pending || !password} type="submit"><LogIn size={16} />{action.pending ? '正在登录…' : '登录'}</button>
       </form>
       <Disclosure variant="inline" title="忘记口令？" className="login-reset" lazy>
         <p className="muted break-text">请在部署配置中更新 <code>DY_VAULT_ADMIN_PASSWORD_HASH</code>，然后重建容器。</p>

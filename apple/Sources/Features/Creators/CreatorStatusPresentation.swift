@@ -3,7 +3,6 @@ import SwiftUI
 
 struct CreatorStatusPresentation {
     let status: StatusPresentation
-    var pulse = false
     var dashed = false
     var dotOnly = false
 
@@ -11,7 +10,7 @@ struct CreatorStatusPresentation {
         self = switch true {
         case creator.state == .merged: .init(.init("已合并", .neutral, "arrow.triangle.merge"))
         case job?.status == .queued: .init(.init("同步排队中", .progress, "clock"), dotOnly: true)
-        case job?.status == .running: .init(.init("同步中", .progress, "arrow.trianglehead.2.clockwise"), pulse: true, dotOnly: true)
+        case job?.status == .running: .init(.init("同步中", .progress, "arrow.trianglehead.2.clockwise"), dotOnly: true)
         case creator.isUpstreamUnavailable: .init(.init("主页失效 · 已留存", .preserved, "shield.checkered"))
         case creator.state == .unsubscribed:
             .init(.init(creator.kind == .local ? "本地已归档" : "已移出订阅", .neutral, "archivebox"), dashed: true)
@@ -22,14 +21,13 @@ struct CreatorStatusPresentation {
         }
     }
 
-    private init(_ status: StatusPresentation, pulse: Bool = false, dashed: Bool = false, dotOnly: Bool = false) {
+    private init(_ status: StatusPresentation, dashed: Bool = false, dotOnly: Bool = false) {
         self.status = status
-        self.pulse = pulse
         self.dashed = dashed
         self.dotOnly = dotOnly
     }
 
-    @MainActor var badge: some View { StatusBadge(status, pulse: pulse, dashed: dashed, dotOnly: dotOnly) }
+    @MainActor var badge: some View { StatusBadge(status, dashed: dashed, dotOnly: dotOnly) }
 }
 
 extension CreatorView {

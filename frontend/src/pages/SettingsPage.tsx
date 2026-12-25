@@ -70,7 +70,7 @@ export function SettingsPage() {
       <Link to="#account" aria-current={anchor === 'account' ? 'location' : undefined}>账号管理</Link>
       <Link to="#notifications" aria-current={anchor === 'notifications' ? 'location' : undefined}>告警推送</Link>
       <Link to="#storage" aria-current={anchor === 'storage' ? 'location' : undefined}>存储与迁移
-        {storageStatus && <><i className={`status-dot storage-nav-dot tone-${storageStatus.tone}${storageStatus.tone === 'progress' ? ' pulse' : ''}`} aria-hidden="true" />
+        {storageStatus && <><i className={`status-dot storage-nav-dot tone-${storageStatus.tone}`} aria-hidden="true" />
           <span className="sr-only">{storageStatus.label}</span>
         </>}
       </Link>

@@ -164,7 +164,7 @@ struct BindCreatorSheet: View {
 
     private func finishMerge(_ id: RecordID, moved: Int64, deduplicated: Int64, syncFailed: Bool = false) {
         workspace.router.afterClosingSheet {
-            workspace.router.replaceWithCreator(id)
+            workspace.router.replaceWithCreator(from: creator.id, to: id)
             workspace.router.notify("已合并 \(moved.formatted()) 条作品，去重 \(deduplicated.formatted()) 条"
                                     + (syncFailed ? " · 同步暂未入队" : ""), tone: syncFailed ? .warn : .ok)
             Task { await workspace.invalidateCreators([creator.id, id]) }

@@ -210,10 +210,12 @@ export function SkeletonGrid({ collections = false, variant }: { collections?: b
     </div>)}
   </div>
   return <div className={collections ? 'collection-grid' : 'work-grid'} aria-label="正在加载" aria-busy="true">
-    {Array.from({ length: collections ? 8 : 12 }, (_, index) => <div className="skeleton-card" key={index}>
-      <div className={`skeleton ${collections ? 'square' : 'portrait'}`} />
-      <div className="skeleton skeleton-line" /><div className="skeleton skeleton-line short" />
-    </div>)}
+    {Array.from({ length: collections ? 8 : 12 }, (_, index) => collections
+      ? <div className="skeleton-card" key={index}>
+        <div className="skeleton square" />
+        <div className="skeleton skeleton-line" /><div className="skeleton skeleton-line short" />
+      </div>
+      : <div className="skeleton work-tile-skeleton" key={index} />)}
   </div>
 }
 

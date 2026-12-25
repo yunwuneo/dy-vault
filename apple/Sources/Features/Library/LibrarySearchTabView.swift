@@ -3,17 +3,29 @@ import DyVaultCore
 import SwiftUI
 
 struct LibrarySearchTabView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let workspace: VaultWorkspace
     @Binding var queryText: String
+    let zoomNamespace: Namespace.ID
+    @Binding var activeWorkID: RecordID?
+    let onOpenFeed: (PushedFeedRoute) -> Void
+    let onOpenAuthor: (AuthorRoute) -> Void
+    let onOpenCollection: (RecordID) -> Void
+
     @State private var submittedQuery = ""
     @State private var selectedType: WorkType?
+    @State private var unavailableOnly = false
     @State private var items: [WorkSummary] = []
     @State private var nextCursor: String?
+    @State private var usedCursors: Set<String> = []
     @State private var total: Int64 = 0
     @State private var loading = false
     @State private var loadingMore = false
     @State private var issue: String?
+    @State private var nearBottom = false
     @State private var searchGeneration = UUID()
+
+    static let zoomPrefix = "search"
 
     private var activeFilter: WorksFilter {
         var filter = WorksFilter()
@@ -21,165 +33,219 @@ struct LibrarySearchTabView: View {
         let trimmed = submittedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         filter.q = trimmed.isEmpty ? nil : trimmed
         filter.workType = selectedType
+        filter.availability = unavailableOnly ? .unavailable : .all
+        filter.sort = unavailableOnly ? .disappearedDesc : .firstSeenDesc
+        filter.pageSize = 30
         return filter
     }
 
     private var hasQuery: Bool {
-        !submittedQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedType != nil
+        !submittedQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || selectedType != nil
+            || unavailableOnly
+    }
+
+    private var gridColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(minimum: 0), spacing: 1.5), count: 3)
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if !hasQuery {
-                    quickBrowseSection
-                } else if loading && items.isEmpty {
-                    ProgressView("正在搜索…")
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 48)
-                } else if let issue, items.isEmpty {
-                    VaultNotice(status: .init(issue, .danger, "exclamationmark.circle")) {
-                        Button("重试") { Task { await runSearch() } }
-                    }
-                } else if items.isEmpty {
-                    VaultEmptyState(
-                        title: "没有找到相关作品",
-                        icon: "magnifyingglass",
-                        description: "试试更换关键词、作者昵称或话题标签。"
-                    ) {
-                        Button("清除搜索") {
-                            queryText = ""
-                            submittedQuery = ""
-                            selectedType = nil
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if !hasQuery {
+                        quickBrowseSection
+                    } else {
+                        if selectedType != nil || unavailableOnly {
+                            activeChipsBar
                         }
-                    }
-                    .padding(.top, 24)
-                } else {
-                    HStack {
-                        if let type = selectedType {
-                            Button {
-                                selectedType = nil
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(typeTitle(type))
-                                    Image(systemName: "xmark.circle.fill")
+
+                        if loading && items.isEmpty {
+                            LazyVGrid(columns: gridColumns, spacing: 1.5) {
+                                ForEach(0..<12, id: \.self) { _ in
+                                    Color.clear
+                                        .aspectRatio(3.0 / 4.0, contentMode: .fit)
+                                        .overlay { VaultColors.mediaPlaceholder }
                                 }
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(VaultColors.accentSoft, in: .capsule)
-                                .foregroundStyle(VaultColors.accentText)
                             }
-                            .buttonStyle(.plain)
-                        }
-                        Text("找到 \(total.formatted()) 条作品")
-                            .vaultNumber(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        if let first = items.first {
-                            Button("沉浸刷库", systemImage: "play.rectangle.on.rectangle.fill") {
-                                workspace.router.showFeed(feedSeed(anchor: first.id))
+                        } else if let issue, items.isEmpty {
+                            VaultNotice(status: .init(issue, .danger, "exclamationmark.circle")) {
+                                Button("重试") { Task { await runSearch() } }
                             }
-                            .font(.subheadline.weight(.medium))
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                    }
+                            .padding(16)
+                        } else if items.isEmpty {
+                            VStack(spacing: 12) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 32, weight: .light))
+                                    .foregroundStyle(VaultColors.textTertiary)
+                                Text("没有找到相关作品")
+                                    .font(.subheadline)
+                                    .foregroundStyle(VaultColors.textSecondary)
+                                Button("清除搜索") {
+                                    queryText = ""
+                                    submittedQuery = ""
+                                    selectedType = nil
+                                    unavailableOnly = false
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            .padding(.vertical, 64)
+                            .frame(maxWidth: .infinity)
+                        } else {
+                            HStack {
+                                Text("\(total.formatted()) 条结果")
+                                    .vaultNumber(.caption)
+                                    .foregroundStyle(VaultColors.textSecondary)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
 
-                    LazyVGrid(columns: [
-                        GridItem(.flexible(minimum: 0), spacing: 10),
-                        GridItem(.flexible(minimum: 0), spacing: 10),
-                    ], spacing: 12) {
-                        ForEach(items) { work in
-                            WorkCardView(
-                                workspace: workspace,
-                                work: work,
-                                open: { workspace.router.showWork(work.id, seed: feedSeed(anchor: work.id)) },
-                                immerse: { workspace.router.showFeed(feedSeed(anchor: work.id)) }
-                            )
-                        }
-                    }
+                            LazyVGrid(columns: gridColumns, spacing: 1.5) {
+                                ForEach(items) { work in
+                                    CompactWorkTileView(
+                                        workspace: workspace,
+                                        work: work,
+                                        cornerRadius: 0,
+                                        onTap: {
+                                            onOpenFeed(PushedFeedRoute(
+                                                seed: feedSeed(anchor: work.id),
+                                                contextTitle: searchContextTitle,
+                                                zoomSourcePrefix: Self.zoomPrefix
+                                            ))
+                                        },
+                                        onOpenDetail: { workspace.router.showWork(work.id, seed: feedSeed(anchor: work.id)) },
+                                        onOpenAuthor: onOpenAuthor
+                                    )
+                                    .id(work.id)
+                                    .matchedTransitionSource(id: "\(Self.zoomPrefix)-\(work.id)", in: zoomNamespace)
+                                }
+                            }
 
-                    if nextCursor != nil {
-                        HStack {
-                            Spacer()
                             if loadingMore {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Button("加载更多") { Task { await loadMore() } }
-                                    .buttonStyle(.bordered)
+                                ProgressView()
+                                    .tint(VaultColors.textSecondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 18)
                             }
-                            Spacer()
                         }
-                        .padding(.vertical, 8)
                     }
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-        }
-        .background(VaultColors.vaultCanvas.ignoresSafeArea())
-        .navigationTitle("搜索")
-        .navigationBarTitleDisplayMode(.large)
-        .onSubmit(of: .search) {
-            submittedQuery = queryText
-        }
-        .task(id: queryText) {
-            let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-                submittedQuery = ""
-                return
+            .background(VaultColors.vaultCanvas.ignoresSafeArea())
+            .scrollIndicators(.hidden)
+            .navigationTitle("搜索")
+            .navigationBarTitleDisplayMode(.large)
+            .onScrollGeometryChange(for: Bool.self) { geo in
+                geo.contentSize.height - geo.visibleRect.maxY <= 520
+            } action: { _, close in
+                nearBottom = close
             }
-            do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
-            guard !Task.isCancelled else { return }
-            submittedQuery = trimmed
-        }
-        .task(id: activeFilter) {
-            guard hasQuery else {
-                items = []
-                total = 0
-                nextCursor = nil
-                issue = nil
-                return
+            .task(id: nearBottom && hasQuery ? nextCursor : nil) {
+                if nearBottom && hasQuery {
+                    await loadMore()
+                }
             }
-            await runSearch()
+            .onSubmit(of: .search) {
+                submittedQuery = queryText
+            }
+            .task(id: queryText) {
+                let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    submittedQuery = ""
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
+                guard !Task.isCancelled else { return }
+                submittedQuery = trimmed
+            }
+            .task(id: activeFilter) {
+                guard hasQuery else {
+                    items = []
+                    total = 0
+                    nextCursor = nil
+                    usedCursors = []
+                    issue = nil
+                    return
+                }
+                await runSearch()
+            }
+            .onChange(of: activeWorkID) { _, newID in
+                guard let newID, items.contains(where: { $0.id == newID }) else { return }
+                withAnimation(reduceMotion ? nil : VaultMotion.snap) {
+                    reader.scrollTo(newID, anchor: .center)
+                }
+            }
         }
     }
 
-    private var quickBrowseSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("按类型浏览")
-                    .font(.headline)
-                LazyVGrid(columns: [
-                    GridItem(.flexible(), spacing: 10),
-                    GridItem(.flexible(), spacing: 10),
-                ], spacing: 10) {
-                    quickTypeTile(.video, title: "视频", icon: "film", color: VaultColors.chartVideo)
-                    quickTypeTile(.imageAlbum, title: "图文", icon: "photo.on.rectangle", color: VaultColors.chartImage)
-                    quickTypeTile(.liveAlbum, title: "实况", icon: "livephoto", color: VaultColors.chartLive)
-                    Button {
-                        workspace.router.openLibrary(availability: .unavailable)
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "shield.checkered")
-                                .font(.title3)
-                                .foregroundStyle(VaultColors.preservedDot)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("已失效留存").font(.subheadline.weight(.semibold))
-                                Text("\(workspace.stats?.unavailableWorks.formatted() ?? "0") 条")
-                                    .vaultNumber(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .vaultCard(radius: 14)
-                    }
-                    .buttonStyle(.plain)
+    private var searchContextTitle: String {
+        let trimmed = submittedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if unavailableOnly { return "已失效" }
+        if let selectedType { return selectedType.presentation.title }
+        return "搜索结果"
+    }
+
+    private var activeChipsBar: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                if let type = selectedType {
+                    removableChip(type.presentation.title) { selectedType = nil }
+                }
+                if unavailableOnly {
+                    removableChip("已失效") { unavailableOnly = false }
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func removableChip(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(title)
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(VaultColors.textPrimary)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(VaultColors.surfaceElevated, in: .capsule)
+            .overlay(Capsule().strokeBorder(VaultColors.borderDefault, lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var quickBrowseSection: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 10) {
+                    quickPill("视频", icon: "play") {
+                        unavailableOnly = false
+                        selectedType = .video
+                    }
+                    quickPill("图文", icon: "photo.on.rectangle") {
+                        unavailableOnly = false
+                        selectedType = .imageAlbum
+                    }
+                    quickPill("实况", icon: "livephoto") {
+                        unavailableOnly = false
+                        selectedType = .liveAlbum
+                    }
+                    quickPill("已失效", icon: "shield.checkered") {
+                        selectedType = nil
+                        unavailableOnly = true
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+            .scrollIndicators(.hidden)
+            .padding(.top, 8)
 
             if !workspace.collections.isEmpty {
                 let topCollections = workspace.collections
@@ -189,32 +255,43 @@ struct LibrarySearchTabView: View {
                         }
                         return lhs.name < rhs.name
                     }
-                    .prefix(5)
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text("常用收藏夹")
-                        .font(.headline)
-                    ForEach(Array(topCollections)) { collection in
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(VaultColors.textSecondary)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 10)
+
+                    ForEach(topCollections) { collection in
                         Button {
-                            workspace.router.openCollection(collection.id)
+                            onOpenCollection(collection.id)
                         } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "folder.fill")
-                                    .foregroundStyle(VaultColors.accent)
-                                Text(collection.name)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(VaultColors.textPrimary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 0)
-                                Text("\(collection.archivedWorks.formatted()) 条")
-                                    .vaultNumber(.caption)
-                                    .foregroundStyle(.secondary)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
+                            VStack(spacing: 0) {
+                                HStack(spacing: 12) {
+                                    Image(systemName: collection.state == .removedFromSource ? "archivebox" : "folder")
+                                        .font(.subheadline)
+                                        .foregroundStyle(VaultColors.textSecondary)
+                                        .frame(width: 22)
+                                    Text(collection.name)
+                                        .font(.subheadline)
+                                        .foregroundStyle(VaultColors.textPrimary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 8)
+                                    Text(collection.archivedWorks.formatted())
+                                        .vaultNumber(.caption)
+                                        .foregroundStyle(VaultColors.textTertiary)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(VaultColors.textTertiary)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 13)
+                                .contentShape(.rect)
+
+                                Divider()
+                                    .overlay(VaultColors.borderSubtle)
+                                    .padding(.leading, 50)
                             }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
-                            .vaultCard(radius: 12)
                         }
                         .buttonStyle(.plain)
                     }
@@ -223,36 +300,19 @@ struct LibrarySearchTabView: View {
         }
     }
 
-    private func typeTitle(_ type: WorkType) -> String {
-        switch type {
-        case .video: "视频"
-        case .imageAlbum: "图文"
-        case .liveAlbum: "实况"
-        default: "作品"
-        }
-    }
-
-    private func quickTypeTile(_ type: WorkType, title: String, icon: String, color: Color) -> some View {
-        Button {
-            selectedType = type
-        } label: {
-            HStack(spacing: 10) {
+    private func quickPill(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.title3)
-                    .foregroundStyle(color)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.subheadline.weight(.semibold))
-                    if let count = workspace.stats?.byWorkType[type.rawValue] {
-                        Text("\(count.formatted()) 条")
-                            .vaultNumber(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer(minLength: 0)
+                    .font(.system(size: 12, weight: .medium))
+                Text(title)
+                    .font(.subheadline.weight(.medium))
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .vaultCard(radius: 14)
+            .foregroundStyle(VaultColors.textPrimary)
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(VaultColors.vaultCard, in: .capsule)
+            .overlay(Capsule().strokeBorder(VaultColors.borderDefault, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
@@ -270,6 +330,7 @@ struct LibrarySearchTabView: View {
             items = result.items
             total = result.total
             nextCursor = result.nextCursor
+            usedCursors = []
         } catch {
             if !Task.isCancelled, searchGeneration == token {
                 issue = vaultErrorMessage(error)
@@ -278,7 +339,7 @@ struct LibrarySearchTabView: View {
     }
 
     private func loadMore() async {
-        guard !loadingMore, let cursor = nextCursor else { return }
+        guard !loadingMore, let cursor = nextCursor, !usedCursors.contains(cursor) else { return }
         let token = searchGeneration
         loadingMore = true
         defer { loadingMore = false }
@@ -286,10 +347,11 @@ struct LibrarySearchTabView: View {
             let query = try activeFilter.validatedQuery(pagination: .cursor(cursor), allAccountsCount: workspace.accounts.count)
             let result = try await workspace.session.api.works(query)
             guard !Task.isCancelled, searchGeneration == token else { return }
+            usedCursors.insert(cursor)
             var seen = Set(items.map(\.id))
             items.append(contentsOf: result.items.filter { seen.insert($0.id).inserted })
             total = result.total
-            nextCursor = result.nextCursor
+            nextCursor = result.nextCursor.flatMap { usedCursors.contains($0) ? nil : $0 }
         } catch {
             if !Task.isCancelled { workspace.router.notify(vaultErrorMessage(error), tone: .danger) }
         }

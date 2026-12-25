@@ -72,13 +72,11 @@ struct StatusBadge: View {
     @Environment(\.colorSchemeContrast) private var contrast
     let status: StatusPresentation
 
-    var pulse = false
     var dashed = false
     var dotOnly = false
 
-    init(_ status: StatusPresentation, pulse: Bool = false, dashed: Bool = false, dotOnly: Bool = false) {
+    init(_ status: StatusPresentation, dashed: Bool = false, dotOnly: Bool = false) {
         self.status = status
-        self.pulse = pulse
         self.dashed = dashed
         self.dotOnly = dotOnly
     }
@@ -87,7 +85,7 @@ struct StatusBadge: View {
         Label {
             Text(status.title)
         } icon: {
-            if pulse || dotOnly { StatusIndicator(status: status, pulse: pulse) }
+            if dotOnly { StatusIndicator(status: status) }
             else { Image(systemName: status.icon) }
         }
             .font(.caption2.weight(.semibold).monospacedDigit())
@@ -133,18 +131,13 @@ struct MediaPreservedBadge: View {
 }
 
 struct StatusIndicator: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
     let status: StatusPresentation
-    var pulse = false
 
     var body: some View {
         Group {
             if differentiate {
                 Image(systemName: status.icon).font(.caption2)
-            } else if pulse && !reduceMotion {
-                Circle().frame(width: 7, height: 7)
-                    .phaseAnimator([1.0, 0.4]) { dot, opacity in dot.opacity(opacity) }
             } else {
                 Circle().frame(width: 7, height: 7)
             }

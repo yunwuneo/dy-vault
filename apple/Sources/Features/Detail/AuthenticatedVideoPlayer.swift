@@ -134,6 +134,7 @@ private struct PlayerSurface: NSViewRepresentable {
 #endif
 
 struct PlayerSeekBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let player: AVPlayer
     var immersive = false
     var passive = false
@@ -162,15 +163,17 @@ struct PlayerSeekBar: View {
                     let range = max(duration, 1)
                     let expanded = seeking || hovering
                     ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.28))
-                        Capsule().fill(.white.opacity(0.34)).frame(width: geometry.size.width * min(buffered / range, 1))
+                        Capsule().fill(.white.opacity(0.24))
+                        Capsule().fill(.white.opacity(0.36)).frame(width: geometry.size.width * min(buffered / range, 1))
                         Capsule().fill(.white).frame(width: geometry.size.width * min(position / range, 1))
                         if expanded {
-                            Circle().fill(.white).frame(width: 14, height: 14)
-                                .offset(x: min(max(0, geometry.size.width * position / range - 7), max(0, geometry.size.width - 14)))
+                            Circle().fill(.white).frame(width: 12, height: 12)
+                                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                                .offset(x: min(max(0, geometry.size.width * position / range - 6), max(0, geometry.size.width - 12)))
                         }
                     }
-                    .frame(height: expanded ? 6 : 2.5)
+                    .frame(height: expanded ? 5 : 2)
+                    .animation(reduceMotion ? nil : VaultMotion.feedback, value: expanded)
                     .frame(maxHeight: .infinity)
                     .contentShape(.rect)
                     .gesture(DragGesture(minimumDistance: 0)
@@ -181,13 +184,19 @@ struct PlayerSeekBar: View {
                         }
                         .onEnded { _ in endSeek() })
                 }
-                .frame(height: 28)
+                .frame(height: 24)
                 .onHover { hovering = $0 }
                 .overlay(alignment: .top) {
                     if seeking || hovering {
-                        Text(timeLabel).vaultNumber(.caption)
-                            .padding(.horizontal, 10).padding(.vertical, 5).vaultGlass(in: .capsule, variant: .clear)
-                            .offset(y: -24).allowsHitTesting(false)
+                        Text(timeLabel)
+                            .vaultNumber(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color(red: 0.08, green: 0.08, blue: 0.09, opacity: 0.88), in: .capsule)
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5))
+                            .offset(y: -26)
+                            .allowsHitTesting(false)
                     }
                 }
                 .accessibilityLabel("播放进度")

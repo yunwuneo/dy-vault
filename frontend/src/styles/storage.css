@@ -105,7 +105,7 @@
 .migration-stage[data-state="active"] { color: var(--text-primary); font-weight: 600; }
 .migration-stage[data-state="failed"] { color: var(--danger-text); }
 .migration-stage .stage-marker { width: 14px; height: 14px; flex: none; border-radius: 50%; border: 1.5px solid var(--neutral-dot); }
-.migration-stage[data-state="active"] .stage-marker { border-color: var(--progress-dot); background: var(--progress-dot); animation: status-pulse 2s ease-in-out infinite; }
+.migration-stage[data-state="active"] .stage-marker { border-color: var(--progress-dot); background: var(--progress-dot); }
 .migration-stages-compact { display: none; }
 .progress-bar.thin { height: 3px; }
 .storage-current-file { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-tertiary); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -145,11 +145,11 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .migration-stage[data-state="active"] .stage-marker, .global-banner-progress, .storage-mount,
-  .storage-mode-card, .dashboard-storage-location .pulse { animation: none; transition: none; }
+  .storage-mode-card { animation: none; transition: none; }
 }
 
 .storage-nav-dot { margin-inline-start: 6px; }
-.storage-pulsing .status-dot { animation: status-pulse 2s ease-in-out infinite; }
+.storage-pulsing .status-dot { background: var(--progress-dot); }
 .storage-skeleton { min-height: 148px; border-radius: var(--radius-lg); }
 .storage-unavailable, .storage-cleanup, .storage-result { display: grid; gap: 10px; min-width: 0; }
 .storage-unavailable { border-inline-start: 3px solid var(--tone-dot); }
@@ -178,5 +178,5 @@ button[aria-expanded="true"] .storage-target-chevron { transform: rotate(180deg)
 @keyframes storage-spin { to { transform: rotate(1turn); } }
 
 @media (prefers-reduced-motion: reduce) {
-  .storage-spin, .storage-pulsing .status-dot, .storage-nav-dot.pulse { animation: none; }
+  .storage-spin { animation: none; }
 }

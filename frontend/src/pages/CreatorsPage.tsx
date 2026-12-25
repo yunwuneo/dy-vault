@@ -83,7 +83,7 @@ export function CreatorsPage() {
         {creators.data && <span className="heading-meta tabular-nums">{count('all')} 位{count('local') > 0 && ` · ${count('local')} 本地`}
           {count('paused') > 0 && ` · ${count('paused')} 已暂停`}</span>}</div>
       {canAdd && <div className="row wrap"><SyncMenu scope="creators" />
-        <button type="button" className="button primary" title="添加博主 (A)" onClick={() => setQuery({ add: 'following' })}><Plus size={16} />添加博主</button></div>}
+        <button type="button" className="button cta" title="添加博主 (A)" onClick={() => setQuery({ add: 'following' })}><Plus size={16} />添加博主</button></div>}
     </div>
     <div className="toolbar creator-toolbar">
       <AccountScopeSelect />
@@ -105,7 +105,7 @@ export function CreatorsPage() {
         <span className="heading-meta">· {entries.length} 位</span></h2>{renderGrid(entries)}</section>)
       : renderGrid(visible, aggregate) : <EmptyState title={q || active.id !== 'all' ? '当前筛选无结果' : selectedAccount?.is_archived ? '该归档账号没有博主' : '还没有博主'}
         action={q || active.id !== 'all' ? <button type="button" className="button" onClick={() => setQuery({ q: undefined, state: undefined, kind: undefined })}>清除筛选</button>
-          : canAdd ? <button type="button" className="button primary" onClick={() => setQuery({ add: 'following' })}>添加博主</button>
+          : canAdd ? <button type="button" className="button cta" onClick={() => setQuery({ add: 'following' })}>添加博主</button>
             : !selectedAccount?.is_archived && <Link className="button" to="/settings#account">前往设置添加账号</Link>}>
         {!q && active.id === 'all' && !selectedAccount?.is_archived && '订阅抖音博主，或将本地作品按博主归档。'}
       </EmptyState>)}

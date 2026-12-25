@@ -193,7 +193,7 @@ function DownloadRow({ item }: { item: DownloadView }) {
   const role = item.asset_role ? assetLabels[item.asset_role] : `资产 #${item.asset_id}`
   return <li className="download-row stack tight">
     <div className="spread wrap">
-      <div className="row download-identity"><span className="subtle nowrap">{role}{item.asset_sort_order > 0 && ` #${String(item.asset_sort_order).padStart(3, '0')}`}</span>
+      <div className="row download-identity"><span className="subtle nowrap tabular-nums">{role}{item.asset_sort_order > 0 && ` #${String(item.asset_sort_order).padStart(3, '0')}`}</span>
         <Link className="truncate" title={item.work_desc || item.aweme_id} to={withAccountParam(`/works/${item.work_id}`, selectedAccountId)}>{item.work_desc || (item.aweme_id ? `作品 ${item.aweme_id}` : `作品 #${item.work_id}`)}</Link></div>
       {showAccountContext && selectedAccountId === undefined && <AccountAttribution item={item} />}
       <DownloadRetryMeta item={item} workId={item.work_id} />

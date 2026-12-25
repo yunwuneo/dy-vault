@@ -8,10 +8,13 @@ import { VaultProvider } from './components/Layout/VaultProvider'
 import { Brand, ErrorNotice } from './components/ui'
 import { WorkDetailPage } from './components/works/WorkDetail'
 import { useResource } from './hooks/useResource'
+import { AuthorProfilePage } from './pages/AuthorProfilePage'
 import { CreatorsPage } from './pages/CreatorsPage'
 import { CollectionsPage } from './pages/CollectionsPage'
+import { FeedPage } from './pages/FeedPage'
 import { LibraryPage } from './pages/LibraryPage'
 import { LoginPage } from './pages/LoginPage'
+import { SearchPage } from './pages/SearchPage'
 import { safeRedirect } from './utils/safety'
 
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(({ SettingsPage }) => ({ default: SettingsPage })))
@@ -55,6 +58,9 @@ function VaultRoutes() {
     <Route path="/login" element={<Navigate replace to={safeRedirect(new URLSearchParams(location.search).get('redirect'))} />} />
     <Route element={<VaultProvider auth={session} version={health.data?.version} onExpired={expire}><AppShell /></VaultProvider>}>
       <Route index element={<LibraryPage />} />
+      <Route path="feed" element={<FeedPage />} />
+      <Route path="search" element={<SearchPage />} />
+      <Route path="authors/:secUid" element={<AuthorProfilePage />} />
       <Route path="dashboard" element={<Suspense fallback={<p className="page muted" role="status">正在加载概览…</p>}>
         <DashboardPage />
       </Suspense>} />

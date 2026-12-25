@@ -34,7 +34,7 @@ struct StorageMigrationProgressCard: View {
         let status = StoragePresentation.operation(migration, workspace: workspace)
         ConsolePanel(title: "迁移进度 #\(detail.id)") {
             VaultFlowLayout(spacing: 12) {
-                StatusBadge(status, pulse: status.tone == .progress)
+                StatusBadge(status)
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     if let started = migration.startedAt {
                         Text("已用时 \(StoragePresentation.duration(context.date.timeIntervalSince(started)))")

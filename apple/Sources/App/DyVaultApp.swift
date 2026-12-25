@@ -6,7 +6,7 @@ import AppKit
 
 @main
 struct DyVaultApp: App {
-    @AppStorage(ThemePreference.storageKey) private var theme = ThemePreference.system
+    @AppStorage(ThemePreference.storageKey) private var theme = ThemePreference.defaultValue
     @State private var app = VaultAppState()
     @State private var startup = VaultStartup()
 

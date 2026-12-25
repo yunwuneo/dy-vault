@@ -50,7 +50,23 @@ struct LibraryView: View {
     private var filter: WorksFilter {
         var value = router.destination == destination
             ? router.worksFilter(accountID: session.selectedAccountID) : destination.defaultWorksFilter
-        if case .creator(let id) = destination { value.creatorID = id; value.accountID = nil }
+        switch destination {
+        case .creator(let id):
+            value.creatorID = id
+            value.accountID = nil
+        case .collection(let id):
+            if value.collectionID != id {
+                value = destination.defaultWorksFilter
+            }
+            value.collectionID = id
+            value.accountID = nil
+        case .unavailable:
+            if [.all, .active].contains(value.availability) {
+                value.availability = .unavailable
+            }
+        default:
+            break
+        }
         if value.sort == .sourceOrder,
            value.sourceOrderIssue(accounts: workspace.accounts.count, accountsLoaded: workspace.accountsLoaded) != nil {
             value.sort = destination == .unavailable ? .disappearedDesc : .firstSeenDesc
@@ -328,14 +344,10 @@ struct LibraryView: View {
 
     @ViewBuilder private func content(columns: [GridItem]) -> some View {
         if busy && (items.isEmpty || shownFilter != filter) {
-            LazyVGrid(columns: columns, spacing: 12) {
+            LazyVGrid(columns: columns, spacing: 2) {
                 ForEach(0..<12) { _ in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Color.clear.aspectRatio(3.0 / 4.0, contentMode: .fit)
-                            .overlay { SkeletonBlock(height: 500).frame(maxHeight: .infinity) }.clipped()
-                        SkeletonBlock(height: 12).padding(.horizontal, 8)
-                        SkeletonBlock(height: 8).frame(maxWidth: 70).padding([.leading, .bottom], 8)
-                    }.vaultCard(radius: 14)
+                    Color.clear.aspectRatio(3.0 / 4.0, contentMode: .fit)
+                        .overlay { SkeletonBlock(height: 500, radius: compact ? 0 : 2).frame(maxHeight: .infinity) }.clipped()
                 }
             }.accessibilityLabel("正在载入作品")
         } else if filter.source == .localImport && filter.accountID != nil {
@@ -349,11 +361,15 @@ struct LibraryView: View {
             emptyState
         } else {
             if let issue { VaultNotice(status: .init(issue, .danger, "exclamationmark.circle")) { Button("重试") { revision += 1 } } }
-            LazyVGrid(columns: columns, spacing: 12) {
+            LazyVGrid(columns: columns, spacing: 2) {
                 ForEach(items) { work in
-                    WorkCardView(workspace: workspace, work: work,
-                                 open: { router.showWork(work.id, seed: seed(work.id)) },
-                                 immerse: { openFeed(work.id) })
+                    CompactWorkTileView(
+                        workspace: workspace,
+                        work: work,
+                        cornerRadius: compact ? 0 : 2,
+                        onTap: { openFeed(work.id) },
+                        onOpenDetail: { router.showWork(work.id, seed: seed(work.id)) }
+                    )
                 }
             }.scrollTargetLayout()
             footer
@@ -416,9 +432,9 @@ struct LibraryView: View {
         #if os(macOS)
         let count = width >= 1800 ? 6 : width >= 1400 ? 5 : width >= 1050 ? 4 : 3
         #else
-        let count = width >= 900 ? 4 : width >= 600 ? 3 : 2
+        let count = width >= 1200 ? 5 : width >= 900 ? 4 : 3
         #endif
-        return Array(repeating: GridItem(.flexible(minimum: 0), spacing: width < 600 ? 10 : 14), count: count)
+        return Array(repeating: GridItem(.flexible(minimum: 0), spacing: 2), count: count)
     }
 
     private func resetFilters() {

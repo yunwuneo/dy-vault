@@ -12,10 +12,13 @@ struct WorkInspectorView: View {
     @Binding var tab: WorkInspectorTab
     @Binding var rawExpanded: Bool
     @Binding var rawVariant: RawVariant
+    var showsSegmentedHeader = true
+    var embeddedInDarkSheet = false
     var onNavigate: () -> Void = {}
     @State private var moreTopics = false
     @State private var moreRelations = false
     @State private var fullSignature = false
+    @State private var signatureTruncated = false
 
     private var work: WorkSummary { detail.summary }
     private var orderedAssets: [AssetView] {
@@ -26,12 +29,14 @@ struct WorkInspectorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("检视栏", selection: $tab) {
-                Text(WorkInspectorTab.overview.rawValue).tag(WorkInspectorTab.overview)
-                Text(detail.mediaAssets.contains(where: { $0.status == .failed })
-                     ? WorkInspectorTab.files.rawValue + " •" : WorkInspectorTab.files.rawValue).tag(WorkInspectorTab.files)
+            if showsSegmentedHeader {
+                Picker("检视栏", selection: $tab) {
+                    Text(WorkInspectorTab.overview.rawValue).tag(WorkInspectorTab.overview)
+                    Text(detail.mediaAssets.contains(where: { $0.status == .failed })
+                         ? WorkInspectorTab.files.rawValue + " •" : WorkInspectorTab.files.rawValue).tag(WorkInspectorTab.files)
+                }
+                .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 12).padding(.vertical, 8)
             }
-            .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 12).padding(.vertical, 8)
             ScrollViewReader { reader in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
@@ -41,17 +46,19 @@ struct WorkInspectorView: View {
                         case .files: files
                         }
                     }
-                    .padding(12)
+                    .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .onChange(of: tab) { reader.scrollTo("inspector-top", anchor: .top) }
                 .onChange(of: rawExpanded) {
-                    if tab == .files && rawExpanded { reader.scrollTo("inspector-raw", anchor: .top) }
+                    if (tab == .files || embeddedInDarkSheet) && rawExpanded {
+                        reader.scrollTo("inspector-raw", anchor: .top)
+                    }
                 }
                 .defaultScrollAnchor(rawExpanded && tab == .files ? .bottom : .top, for: .initialOffset)
             }
         }
-        .background(VaultColors.surface)
+        .background(embeddedInDarkSheet ? Color.clear : VaultColors.surface)
     }
 
     private var overview: some View {
@@ -83,6 +90,10 @@ struct WorkInspectorView: View {
             dates
             if !detail.snapshots.isEmpty {
                 WorkSnapshotHistory(work: work, snapshots: detail.snapshots)
+            }
+            if embeddedInDarkSheet {
+                Divider().overlay(VaultColors.borderDefault).padding(.vertical, 4)
+                files
             }
         }
     }
@@ -124,35 +135,73 @@ struct WorkInspectorView: View {
                 }
             }
             if let signature = detail.author.signature ?? detail.authorSignature, !signature.isEmpty {
-                Text(signature).font(.subheadline).lineLimit(fullSignature ? nil : 2).textSelection(.enabled)
-                Button(fullSignature ? "收起签名" : "展开签名") { fullSignature.toggle() }.font(.caption)
+                Text(signature)
+                    .font(.subheadline)
+                    .lineLimit(fullSignature ? nil : 2)
+                    .textSelection(.enabled)
+                    .background {
+                        GeometryReader { visibleProxy in
+                            Text(signature)
+                                .font(.subheadline)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(width: visibleProxy.size.width, alignment: .leading)
+                                .hidden()
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight in
+                                    signatureTruncated = fullHeight > visibleProxy.size.height + 2
+                                }
+                        }
+                    }
+                if fullSignature || signatureTruncated {
+                    Button(fullSignature ? "收起签名" : "展开签名") { fullSignature.toggle() }.font(.caption)
+                }
             }
             if let first = detail.creators.first(where: { $0.state == .present }) ?? detail.creators.first {
                 Button("博主主页", systemImage: "person.crop.rectangle") { openCreator(first.creatorID) }
                     .buttonStyle(.bordered).font(.caption)
             }
-        }.padding(10).vaultCard(fill: VaultColors.surfaceSubtle)
+        }.padding(12).vaultCard(radius: VaultRadius.lg, fill: embeddedInDarkSheet ? VaultColors.surfaceElevated : VaultColors.vaultCard)
     }
 
     @ViewBuilder private var topics: some View {
         if !work.hashtags.isEmpty {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), alignment: .leading)], alignment: .leading, spacing: 5) {
-                let tags = Array((moreTopics ? work.hashtags[...] : work.hashtags.prefix(6)).enumerated())
-                ForEach(tags, id: \.offset) { _, topic in
-                    Button {
-                        onNavigate()
-                        workspace.router.openLibrary(topic: topic.trimmingCharacters(in: CharacterSet(charactersIn: "#")))
-                    } label: {
-                        Text(topic.hasPrefix("#") ? topic : "#" + topic).lineLimit(1)
-                            .padding(.horizontal, 8).padding(.vertical, 4)
-                            .background(VaultColors.accentSoft, in: .capsule)
+            let tags = Array((moreTopics ? work.hashtags[...] : work.hashtags.prefix(6)).enumerated())
+            if embeddedInDarkSheet {
+                VaultFlowLayout(spacing: 6) {
+                    ForEach(tags, id: \.offset) { _, topic in
+                        Button {
+                            onNavigate()
+                            workspace.router.openLibrary(topic: topic.trimmingCharacters(in: CharacterSet(charactersIn: "#")))
+                        } label: {
+                            Text(topic.hasPrefix("#") ? topic : "#" + topic)
+                                .lineLimit(1)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(VaultColors.surfaceSubtle, in: .capsule)
+                                .overlay(Capsule().strokeBorder(VaultColors.borderDefault, lineWidth: 0.5))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(VaultColors.textSecondary)
                     }
-                    .buttonStyle(.plain).foregroundStyle(VaultColors.accentText)
                 }
-            }.font(.caption)
+                .font(.caption)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), alignment: .leading)], alignment: .leading, spacing: 5) {
+                    ForEach(tags, id: \.offset) { _, topic in
+                        Button {
+                            onNavigate()
+                            workspace.router.openLibrary(topic: topic.trimmingCharacters(in: CharacterSet(charactersIn: "#")))
+                        } label: {
+                            Text(topic.hasPrefix("#") ? topic : "#" + topic).lineLimit(1)
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(VaultColors.accentSoft, in: .capsule)
+                        }
+                        .buttonStyle(.plain).foregroundStyle(VaultColors.accentText)
+                    }
+                }.font(.caption)
+            }
             if work.hashtags.count > 6 {
-                Button(moreTopics ? "收起话题" : "展开其余 \(work.hashtags.count - 6) 个话题") { moreTopics.toggle() }
-                    .font(.caption)
+                Button(moreTopics ? "收起话题" : "展开其余 \((work.hashtags.count - 6).formatted()) 个话题") { moreTopics.toggle() }
+                    .font(.caption.monospacedDigit())
             }
         }
     }
@@ -295,7 +344,7 @@ struct WorkInspectorView: View {
             }.font(.caption)
         }
         .padding(10)
-        .vaultCard(radius: 11, fill: VaultColors.surfaceSubtle)
+        .vaultCard(radius: VaultRadius.md, fill: embeddedInDarkSheet ? VaultColors.surfaceElevated : VaultColors.surfaceSubtle)
     }
 
     @ViewBuilder private func retryStatus(_ asset: AssetView) -> some View {
@@ -326,7 +375,9 @@ struct WorkInspectorView: View {
 
     private func showRaw(_ variant: RawVariant) {
         rawVariant = variant
-        tab = .files
+        if !embeddedInDarkSheet {
+            tab = .files
+        }
         rawExpanded = true
     }
 
@@ -434,7 +485,7 @@ private struct WorkSnapshotHistory: View {
     @State private var expanded = false
 
     var body: some View {
-        DisclosureGroup("归档记录与变更历史 · \(snapshots.count) 条快照", isExpanded: $expanded) {
+        DisclosureGroup("归档记录与变更历史 · \(snapshots.count.formatted()) 条快照", isExpanded: $expanded) {
             if expanded {
                 VStack(alignment: .leading, spacing: 10) {
                     LabeledContent("首次发现", value: work.firstSeenAt.formatted()).monospacedDigit()

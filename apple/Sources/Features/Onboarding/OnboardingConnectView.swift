@@ -5,7 +5,6 @@ import AppKit
 #endif
 
 struct OnboardingConnectView: View {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.dismiss) private var dismiss
     @FocusState private var credentialFocused: Bool
     @State private var address: String
@@ -131,13 +130,6 @@ struct OnboardingConnectView: View {
         .defaultScrollAnchor(.center, for: .alignment)
         .background {
             VaultColors.vaultCanvas.ignoresSafeArea()
-            if !reduceTransparency && !embedded {
-                ZStack {
-                    RadialGradient(colors: [VaultColors.chartVideo.opacity(0.20), .clear], center: .topLeading, startRadius: 0, endRadius: 500)
-                    RadialGradient(colors: [VaultColors.chartImage.opacity(0.16), .clear], center: .topTrailing, startRadius: 0, endRadius: 400)
-                    RadialGradient(colors: [VaultColors.chartLive.opacity(0.13), .clear], center: .bottom, startRadius: 0, endRadius: 520)
-                }.ignoresSafeArea()
-            }
         }
         .overlay(alignment: .topTrailing) {
             if !embedded {
@@ -261,7 +253,7 @@ struct OnboardingConnectView: View {
             } label: {
                 Group {
                     if connecting { ProgressView().controlSize(.small).accessibilityLabel("正在连接") }
-                    else if waiting > 0 { Text("\(waiting) 秒后重试") }
+                    else if waiting > 0 { Text("\(waiting) 秒后重试").monospacedDigit() }
                     else { Text(probe.health.authMode == .local ? "进入档案库" : method == .apiKey ? "验证并连接" : "登录") }
                 }
                 .frame(maxWidth: .infinity)

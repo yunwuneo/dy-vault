@@ -181,7 +181,7 @@ struct JobDetailsSheet: View {
                         LabeledContent("范围", value: jobScopeTitle(job))
                         LabeledContent("模式", value: job.modeTitle)
                         LabeledContent("触发方式", value: job.trigger.title)
-                        LabeledContent("创建于", value: job.createdAt.formatted(date: .abbreviated, time: .standard))
+                        LabeledContent("创建于", value: job.createdAt.formatted(date: .abbreviated, time: .standard)).monospacedDigit()
                         LabeledContent("耗时") { JobElapsed(job: job) }
                         related(job)
                         JobCancelControl(workspace: workspace, job: job) { self.job = $0 }

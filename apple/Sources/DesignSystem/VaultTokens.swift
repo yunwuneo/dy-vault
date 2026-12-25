@@ -6,24 +6,28 @@ import AppKit
 #endif
 
 enum VaultColors {
-    static let vaultCanvas = color(0xEEF2F7, 0x080B10)
-    static let vaultCard = color(0xFFFFFF, 0x171B24)
-    static let cardHover = color(0xFFFFFF, 0x1E232F)
-    static let surface = color(0xFFFFFF, 0x121418)
-    static let surfaceSubtle = color(0xF0F2F5, 0x191C22)
-    static let surfaceHover = color(0xE7EBF0, 0x22262F)
-    static let surfaceElevated = color(0xFFFFFF, 0x1B1F27)
-    static let mediaStage = color(0x0E1013, 0x07080A)
+    static let vaultCanvas = color(0xF5F5F7, 0x000000)
+    static let vaultCard = color(0xEFEFF2, 0x161618)
+    static let cardHover = color(0xE6E6EB, 0x1E1E22)
+    static let surface = color(0xFFFFFF, 0x101012)
+    static let surfaceSubtle = color(0xEFEFF2, 0x161618)
+    static let surfaceHover = color(0xE6E6EB, 0x1E1E22)
+    static let surfaceElevated = color(0xFFFFFF, 0x1C1C20)
+    static let mediaStage = Color.black
     static let immersiveCanvas = Color.black
-    static let mediaPlaceholder = color(0xEAEDF1, 0x1A1D24)
+    static let mediaPlaceholder = color(0xE8E8ED, 0x141416)
 
-    static let borderSubtle = color(0x0F172A, 0xFFFFFF, 0.08, 0.07)
-    static let borderDefault = color(0x0F172A, 0xFFFFFF, 0.14, 0.13)
-    static let borderStrong = color(0x0F172A, 0xFFFFFF, 0.24, 0.24)
-    static let textPrimary = color(0x1D1D1F, 0xF5F5F7)
-    static let textSecondary = color(0x515662, 0xA8B0BE)
-    static let textTertiary = color(0x5F6777, 0x8891A3)
-    static let textInverse = color(0xFFFFFF, 0x0E1014)
+    static let borderSubtle = color(0x000000, 0xFFFFFF, 0.06, 0.06)
+    static let borderDefault = color(0x000000, 0xFFFFFF, 0.09, 0.10)
+    static let borderStrong = color(0x000000, 0xFFFFFF, 0.18, 0.18)
+    static let textPrimary = color(0x111113, 0xF5F5F7)
+    static let textSecondary = color(0x55555C, 0x9A9AA0)
+    static let textTertiary = color(0x86868E, 0x636368)
+    static let textInverse = color(0xFFFFFF, 0x000000)
+
+    static let ctaFill = color(0x111113, 0xFFFFFF)
+    static let ctaForeground = color(0xFFFFFF, 0x000000)
+    static let secondaryButtonFill = color(0xEFEFF2, 0x1C1C20)
 
     static let accent = color(0x0071E3, 0x0A6FE0)
     static let accentHover = color(0x005EC2, 0x085EC0)
@@ -70,8 +74,8 @@ enum VaultColors {
     static let overlayPreservedIcon = rgba(0xFBBF24)
     static let overlayCodecBorder = rgba(0xC4B5FD, 0.42)
     static let overlayCodecText = rgba(0xDDD6FE)
-    static let overlayScrimTop = LinearGradient(colors: [rgba(0x0A0C10, 0.48), .clear], startPoint: .top, endPoint: .bottom)
-    static let overlayScrimBottom = LinearGradient(colors: [.clear, rgba(0x0A0C10, 0.82)], startPoint: .top, endPoint: .bottom)
+    static let overlayScrimTop = LinearGradient(colors: [Color.black.opacity(0.36), .clear], startPoint: .top, endPoint: .bottom)
+    static let overlayScrimBottom = LinearGradient(colors: [.clear, Color.black.opacity(0.68)], startPoint: .top, endPoint: .bottom)
 
     static let chartVideo = color(0x0071E3, 0x66B2FF)
     static let chartImage = color(0x8B68D4, 0xB393F0)
@@ -82,12 +86,12 @@ enum VaultColors {
     static let chartDiscovered = color(0x7DA7D6, 0x517CAB)
     static let chartTrack = color(0x576981, 0xA4B4CF, 0.16, 0.12)
 
-    static let glassCanvasSolid = color(0xF4F7FB, 0x171C26)
-    static let glassSurfaceSolid = color(0xF9FBFD, 0x1A202A)
-    static let glassElevatedSolid = color(0xFCFDFF, 0x222835)
-    static let glassPillSolid = color(0xEEF3F8, 0x2A3140)
-    static let glassPillActiveSolid = color(0xFFFFFF, 0x303D53)
-    static let decodeCardSolid = rgba(0x181B23)
+    static let glassCanvasSolid = color(0xF5F5F7, 0x101012)
+    static let glassSurfaceSolid = color(0xFFFFFF, 0x141416)
+    static let glassElevatedSolid = color(0xFFFFFF, 0x1C1C20)
+    static let glassPillSolid = color(0xEFEFF2, 0x1E1E22)
+    static let glassPillActiveSolid = color(0xFFFFFF, 0x2C2C30)
+    static let decodeCardSolid = rgba(0x141416)
 
     static func account(_ id: Int64) -> (fill: Color, text: Color) {
         accountPalette[Int(id.magnitude % UInt64(accountPalette.count))]
@@ -185,6 +189,12 @@ extension LabelStyle where Self == VaultIconLabelStyle {
     static var vaultIcon: Self { .init() }
 }
 
+enum VaultMotion {
+    static let snap = Animation.spring(response: 0.34, dampingFraction: 0.86)
+    static let feedback = Animation.spring(response: 0.26, dampingFraction: 0.78)
+    static let sheet = Animation.spring(response: 0.38, dampingFraction: 0.88)
+}
+
 private struct VaultCardSurface: ViewModifier {
     @Environment(\.displayScale) private var scale
     @Environment(\.colorSchemeContrast) private var contrast
@@ -194,7 +204,7 @@ private struct VaultCardSurface: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         content.background(fill, in: shape)
-            .overlay(shape.strokeBorder(contrast == .increased ? VaultColors.borderStrong : VaultColors.borderSubtle,
+            .overlay(shape.strokeBorder(contrast == .increased ? VaultColors.borderStrong : VaultColors.borderDefault,
                                         lineWidth: 1 / scale).allowsHitTesting(false))
     }
 }

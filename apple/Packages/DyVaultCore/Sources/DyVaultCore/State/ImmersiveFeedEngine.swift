@@ -110,6 +110,7 @@ public final class ImmersiveFeedEngine {
     }
 
     public var currentWorkID: RecordID { items[settledIndex].id }
+    public var isStopped: Bool { stopped }
 
     public func start() { refreshWindow() }
 

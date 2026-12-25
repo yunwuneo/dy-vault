@@ -13,11 +13,13 @@ struct ImmersiveItemView: View {
     let controls: MediaStageControls
     let showRaw: (RawVariant) -> Void
     let tap: () -> Void
+    var onSwipePastEnd: (() -> Void)? = nil
     let retry: () -> Void
 
     var body: some View {
         MediaStageView(workspace: workspace, summary: work, detail: detail, immersive: true, active: active, smartFill: smartFill,
-                       slideIndex: $slide, zoom: $zoom, controls: controls, showRaw: showRaw, tap: tap)
+                       slideIndex: $slide, zoom: $zoom, controls: controls, showRaw: showRaw, tap: tap,
+                       onSwipePastEnd: onSwipePastEnd)
             .background(.black)
             .overlay {
                 if active && failed && detail == nil {

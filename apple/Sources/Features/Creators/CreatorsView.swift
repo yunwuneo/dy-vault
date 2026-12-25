@@ -54,20 +54,19 @@ struct CreatorsView: View {
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
-                VStack(alignment: .leading, spacing: compact ? 10 : 14) {
+                VStack(alignment: .leading, spacing: compact ? 0 : 14) {
                     if !compact {
                         GlobalBannersView(workspace: workspace)
                         heading
                         filters
-                    } else {
-                        compactSubtitle
                     }
                     content(width: geometry.size.width)
                 }
-                .padding(.horizontal, compact ? 12 : 16)
-                .padding(.vertical, compact ? 8 : 16)
+                .padding(.horizontal, compact ? 0 : 16)
+                .padding(.vertical, compact ? 0 : 16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .background(VaultColors.vaultCanvas.ignoresSafeArea())
             .modifier(CreatorCompactSearchModifier(active: compact, text: $search))
             .refreshable { await load() }
         }
@@ -169,7 +168,7 @@ struct CreatorsView: View {
     private var title: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text("博主").font(.title2.bold())
-            Text("\(items.filter(Segment.all.matches).count.formatted()) 位").font(.subheadline).foregroundStyle(.secondary)
+            Text("\(items.filter(Segment.all.matches).count.formatted()) 位").vaultNumber(.subheadline).foregroundStyle(.secondary)
         }
     }
 
@@ -249,7 +248,7 @@ struct CreatorsView: View {
     }
 
     private func grid(_ rows: [CreatorView], width: CGFloat, showAccount: Bool) -> some View {
-        LazyVGrid(columns: columns(width), alignment: .leading, spacing: 12) {
+        LazyVGrid(columns: columns(width), alignment: .leading, spacing: compact ? 0 : 12) {
             ForEach(rows) { CreatorCardView(workspace: workspace, creator: $0, showAccount: showAccount) }
         }
     }

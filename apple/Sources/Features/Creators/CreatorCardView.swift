@@ -52,58 +52,42 @@ struct CreatorCardView: View {
         Button {
             workspace.router.openCreator(creator.id)
         } label: {
-            HStack(spacing: 12) {
-                CreatorAvatarView(
-                    session: workspace.session,
-                    source: .archived(path: creator.avatarURL),
-                    nickname: creator.nickname,
-                    size: 48
-                )
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    CreatorAvatarView(
+                        session: workspace.session,
+                        source: .archived(path: creator.avatarURL),
+                        nickname: creator.nickname,
+                        size: 48
+                    )
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(creator.displayName)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(VaultColors.textPrimary)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(creator.displayName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(VaultColors.textPrimary)
+                            .lineLimit(1)
 
-                    HStack(spacing: 5) {
-                        StatusIndicator(status: statusInfo, pulse: statusInfo.tone == .progress)
                         Text(compactSubtitle)
                             .vaultNumber(.caption)
                             .foregroundStyle(VaultColors.textSecondary)
                             .lineLimit(1)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    if creator.unavailableWorks > 0 {
-                        Text("\(creator.unavailableWorks.formatted()) 条失效已留存")
-                            .vaultNumber(.caption2)
-                            .foregroundStyle(VaultColors.preservedText)
-                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(VaultColors.textTertiary)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
 
-                let validThumbs = creator.coverThumbURLs.filter { !$0.isEmpty }
-                if !validThumbs.isEmpty {
-                    HStack(spacing: 3) {
-                        ForEach(Array(validThumbs.prefix(2).enumerated()), id: \.offset) { _, path in
-                            AuthenticatedImageView(session: workspace.session, path: path)
-                                .frame(width: 38, height: 50)
-                                .clipShape(.rect(cornerRadius: 6, style: .continuous))
-                                .contentShape(.rect)
-                        }
-                    }
-                    .saturation(creator.state == .unsubscribed ? 0 : 1)
-                }
-
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(VaultColors.textTertiary)
+                Divider()
+                    .overlay(VaultColors.borderSubtle)
+                    .padding(.leading, 76)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .vaultCard(radius: VaultRadius.lg)
-            .contentShape(.rect(cornerRadius: VaultRadius.lg, style: .continuous))
+            .background(VaultColors.vaultCanvas)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(creator.displayName)，\(compactSubtitle)")
@@ -111,11 +95,12 @@ struct CreatorCardView: View {
 
     private var compactSubtitle: String {
         let countText = if let total = creator.reportedAwemeCount, total > 0 {
-            "\(creator.archivedWorks.formatted())/\(total.formatted())"
+            "\(creator.archivedWorks.formatted())/\(total.formatted()) 归档"
         } else {
-            "\(creator.archivedWorks.formatted()) 条"
+            "\(creator.archivedWorks.formatted()) 归档"
         }
-        return [statusInfo.title, countText, accountDisplayName].compactMap { $0 }.joined(separator: " · ")
+        let preserved = creator.unavailableWorks > 0 ? "\(creator.unavailableWorks.formatted()) 已留存" : nil
+        return [countText, statusInfo.title, preserved, accountDisplayName].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var desktopCard: some View {
