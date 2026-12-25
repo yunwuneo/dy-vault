@@ -130,12 +130,66 @@
 .feed-topbar > * { pointer-events: auto; }
 .feed-root[data-clear-screen="true"] .feed-topbar { opacity: 0; pointer-events: none; }
 
+.feed-topbar.is-root {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+}
+
+.feed-topbar-leading {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-width: 0;
+}
+
+.feed-topbar-trailing {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
 .feed-topbar-center {
   margin-inline: auto;
   display: inline-flex;
   align-items: center;
   gap: 20px;
   max-width: 100%;
+}
+
+.feed-reshuffle-btn,
+.feed-order-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 36px;
+  color: rgba(255, 255, 255, 0.76);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.55));
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color var(--duration-fast), opacity var(--duration-fast);
+}
+
+.feed-reshuffle-btn {
+  width: 36px;
+}
+
+.feed-order-btn {
+  padding-inline: 4px;
+}
+
+.feed-order-btn[aria-pressed="true"] {
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.feed-reshuffle-btn:hover,
+.feed-order-btn:hover {
+  color: #ffffff;
 }
 
 .feed-tab-btn {

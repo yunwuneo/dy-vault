@@ -371,6 +371,72 @@ async def test_pagination_nulls_and_source_order(archive):
     ).sort_position == relation.sort_position
 
 
+async def test_random_feed_pagination_tiering_and_validation(archive):
+    db, works, _jobs = archive
+    playable_ids = []
+    unplayable_ids = []
+    for index in range(12):
+        work = await works.upsert_work(
+            str(800001 + index),
+            _payload(),
+            metadata={"author_sec_uid": f"author-{index % 4}"},
+        )
+        status = "archived" if index < 8 else ("pending" if index < 10 else "metadata_only")
+        async with db.write_transaction() as session:
+            row = await session.get(Work, work.id)
+            row.archive_status = status
+        if status == "archived":
+            playable_ids.append(work.id)
+        else:
+            unplayable_ids.append(work.id)
+
+    # Explicit seed + page_size=1 cursor traversal covers every item once, playable first.
+    result = await works.list_works(sort="random", seed=42, page_size=1)
+    visited = []
+    while True:
+        assert result.total == 12
+        visited.extend(work.id for work in result.items)
+        if result.next_cursor is None:
+            break
+        result = await works.list_works(
+            sort="random", seed=42, page_size=1, cursor=result.next_cursor
+        )
+        assert result.page is None
+    assert len(visited) == 12 and set(visited) == set(playable_ids + unplayable_ids)
+    assert set(visited[:8]) == set(playable_ids)
+    assert set(visited[8:]) == set(unplayable_ids)
+
+    # Offset page=1/page=2 with same seed matches cursor traversal.
+    p1 = await works.list_works(sort="random", seed=42, page=1, page_size=5)
+    p2 = await works.list_works(sort="random", seed=42, page=2, page_size=5)
+    p3 = await works.list_works(sort="random", seed=42, page=3, page_size=5)
+    assert [w.id for w in (*p1.items, *p2.items, *p3.items)] == visited
+
+    # Auto-generated seed carried smoothly across cursor pages without passing seed.
+    auto_visited = []
+    auto_page = await works.list_works(sort="random", page_size=4)
+    while True:
+        assert auto_page.total == 12
+        auto_visited.extend(work.id for work in auto_page.items)
+        if auto_page.next_cursor is None:
+            break
+        auto_page = await works.list_works(
+            sort="random", page_size=4, cursor=auto_page.next_cursor
+        )
+    assert len(auto_visited) == 12 and set(auto_visited) == set(visited)
+
+    # Validation failures.
+    first = await works.list_works(sort="random", seed=42, page_size=2)
+    with pytest.raises(ValueError, match="only allowed when sort is random"):
+        await works.list_works(sort="first_seen_desc", seed=42)
+    with pytest.raises(ValueError, match="Invalid cursor for the selected random seed"):
+        await works.list_works(sort="random", seed=43, cursor=first.next_cursor)
+    with pytest.raises(ValueError, match="Invalid cursor"):
+        await works.list_works(sort="random", cursor="%%%")
+    with pytest.raises(ValueError, match="Invalid random seed"):
+        await works.list_works(sort="random", seed=0)
+
+
 async def test_complete_deep_scan_preserves_manual_works_and_removed_folder_snapshots(archive):
     db, works, jobs = archive
     account = await jobs.create_account("Demo")

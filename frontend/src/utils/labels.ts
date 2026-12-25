@@ -91,6 +91,7 @@ export const eventCategoryLabels: Record<EventCategory, string> = {
 export const sortLabels: Record<Sort, string> = {
   first_seen_desc: '最近发现', published_desc: '最新发布', published_asc: '最早发布',
   disappeared_desc: '最近失效', size_desc: '体积最大', source_order: '源列表顺序',
+  random: '随机推荐',
 }
 export const hevcCodecs = new Set(['hevc', 'h265', 'bytevc1', 'hvc1', 'hev1'])
 export const vvcCodecs = new Set(['bytevc2', 'vvc', 'h266', 'vvc1', 'vvi1'])

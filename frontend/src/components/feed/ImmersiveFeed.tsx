@@ -1,6 +1,6 @@
 import {
-  Check, ChevronDown, ChevronUp, Copy, Download, ExternalLink, EyeOff, Maximize2, Minimize2,
-  Music2, PlaySquare, RefreshCw, User, Volume2, VolumeX,
+  Check, ChevronDown, ChevronUp, Clock, Copy, Download, ExternalLink, EyeOff, Maximize2, Minimize2,
+  Music2, PlaySquare, RefreshCw, Shuffle, User, Volume2, VolumeX,
 } from 'lucide-react'
 import { useCallback, useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -20,7 +20,7 @@ import { RawJson } from '../works/RawJson'
 import { Overview, Technical } from '../works/WorkInspector'
 import { BottomSheet } from './BottomSheet'
 import { FeedTopBar } from './FeedHUD'
-import type { FeedScopeTab } from './FeedHUD'
+import type { FeedOrderMode, FeedScopeTab } from './FeedHUD'
 import { FeedSlide } from './FeedSlide'
 import type { FeedSlideHandle } from './FeedSlide'
 
@@ -51,6 +51,9 @@ export function ImmersiveFeed({
   mode,
   activeTab,
   onTabChange,
+  orderMode,
+  onToggleOrderMode,
+  onReshuffle,
   onClose,
   onActiveWorkChange,
   onLoadMore,
@@ -65,6 +68,9 @@ export function ImmersiveFeed({
   mode: 'root' | 'overlay'
   activeTab?: FeedScopeTab
   onTabChange?: (tab: FeedScopeTab) => void
+  orderMode?: FeedOrderMode
+  onToggleOrderMode?: () => void
+  onReshuffle?: () => void
   onClose?: () => void
   onActiveWorkChange?: (work: WorkSummary, index: number) => void
   onLoadMore?: () => void
@@ -304,11 +310,14 @@ export function ImmersiveFeed({
       } else if (key === 'f') {
         event.preventDefault()
         toggleFit()
+      } else if (key === 'r' && mode === 'root' && orderMode === 'random') {
+        event.preventDefault()
+        onReshuffle?.()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [sheetOpen, clearScreen, setClearScreen, mode, onClose, scrollToIndex, safeIndex, toggleMute, toggleFit])
+  }, [sheetOpen, clearScreen, setClearScreen, mode, orderMode, onReshuffle, onClose, scrollToIndex, safeIndex, toggleMute, toggleFit])
 
   const owners = (currentDetail ?? currentWork)?.accounts ?? []
   const retryAccount = activeAccounts.find(({ id }) => id === chosenRetryId) ?? pickRetryAccount(activeAccounts, owners, selectedAccountId)
@@ -376,6 +385,9 @@ export function ImmersiveFeed({
           scrollerRef.current?.scrollTo({ top: 0, behavior: 'instant' })
           onTabChange?.(tab)
         }}
+        orderMode={orderMode}
+        onToggleOrderMode={onToggleOrderMode}
+        onReshuffle={onReshuffle}
         onBack={onClose}
         contextTitle={contextTitle}
         position={position}
@@ -523,6 +535,18 @@ export function ImmersiveFeed({
             </div>
 
             <div className="sheet-list">
+              {mode === 'root' && orderMode && onToggleOrderMode && (
+                <button type="button" onClick={() => { setSheetOpen(false); onToggleOrderMode() }}>
+                  {orderMode === 'random' ? <Clock size={18} /> : <Shuffle size={18} />}
+                  <span>{orderMode === 'random' ? '切换为最近发现' : '切换为随机推荐'}</span>
+                </button>
+              )}
+              {mode === 'root' && orderMode === 'random' && onReshuffle && (
+                <button type="button" onClick={() => { setSheetOpen(false); onReshuffle() }}>
+                  <RefreshCw size={18} />
+                  <span>换一批随机</span>
+                </button>
+              )}
               {currentWork && canOpenCurrentAuthor && (
                 <button type="button" onClick={() => { setSheetOpen(false); openAuthor(currentWork, currentDetail) }}>
                   <User size={18} />

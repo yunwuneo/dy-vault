@@ -1,4 +1,4 @@
-import { Archive, Bell, CircleUserRound, Film, FolderOpen, FolderUp, LayoutDashboard, Library, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, ShieldCheck, User, X } from 'lucide-react'
+import { Archive, Bell, CircleUserRound, FolderOpen, FolderUp, Home, LayoutDashboard, Library, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, ShieldCheck, User, X } from 'lucide-react'
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { MouseEvent, RefObject } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
@@ -41,7 +41,7 @@ function Navigation({ collapsed = false, close, toggle, confirmLeaveImport }: {
   const logoutAction = useAction()
   const importStatusLabel = activeImportStatus === 'preview_ready' ? '有导入批次待确认' : activeImportStatus ? '有导入批次进行中' : ''
   const items = [
-    { to: '/feed', title: '刷库', icon: Film, active: pathname === '/feed', extra: undefined },
+    { to: '/feed', title: '首页', icon: Home, active: pathname === '/feed', extra: undefined },
     { to: '/dashboard', title: '概览', icon: LayoutDashboard, active: pathname === '/dashboard',
       extra: overviewAlert && <span className="status-dot tone-warn" role="img" aria-label="有事项待关注" /> },
     { to: '/', title: '作品库', icon: Library, active: (pathname === '/' && !lost) || pathname.startsWith('/works/'), extra: count && formatNumber(count.total_works) },
@@ -68,7 +68,12 @@ function Navigation({ collapsed = false, close, toggle, confirmLeaveImport }: {
       {items.map(({ to, title, icon: Icon, active, extra }) => {
         const statusLabel = to === '/import' && importStatusLabel ? ` · ${importStatusLabel}`
           : to === '/dashboard' && overviewAlert ? ' · 有事项待关注' : ''
-        return <Link key={to} to={to === '/settings' || to === '/import' ? to : scoped(to)} onClick={close} className={active ? 'active' : ''}
+        return <Link key={to} to={to === '/settings' || to === '/import' ? to : scoped(to)} onClick={() => {
+          close?.()
+          if (to === '/feed' && active) {
+            window.dispatchEvent(new CustomEvent('dy-vault:feed-reshuffle'))
+          }
+        }} className={active ? 'active' : ''}
           title={collapsed ? `${title}${to === '/import' ? ' (I)' : to === '/creators' ? ' (C)' : ''}${statusLabel}` : undefined}
           aria-label={`${title}${statusLabel}`} aria-current={active ? 'page' : undefined}>
           <Icon size={17} /><span>{title}</span>{extra && <small className="nav-extra">{extra}</small>}
@@ -276,11 +281,16 @@ export function AppShell() {
       </main>
       <nav className="bottom-nav" aria-label="快捷导航">
         {[
-          { to: '/feed', label: '刷库', icon: Film, active: isFeedRoute },
+          { to: '/feed', label: '首页', icon: Home, active: isFeedRoute },
           { to: '/creators', label: '博主', icon: CircleUserRound, active: location.pathname.startsWith('/creators') || location.pathname.startsWith('/authors/') },
           { to: '/', label: '我的', icon: User, active: location.pathname === '/' || location.pathname.startsWith('/works/') },
           { to: '/search', label: '搜索', icon: Search, active: location.pathname.startsWith('/search') },
-        ].map(({ to, label, icon: Icon, active }) => <Link to={scoped(to)} key={to} aria-current={active ? 'page' : undefined}>
+        ].map(({ to, label, icon: Icon, active }) => <Link to={scoped(to)} key={to} aria-current={active ? 'page' : undefined}
+          onClick={() => {
+            if (to === '/feed' && active) {
+              window.dispatchEvent(new CustomEvent('dy-vault:feed-reshuffle'))
+            }
+          }}>
           <Icon size={20} strokeWidth={active ? 2.1 : 1.7} /><span>{label}</span>
         </Link>)}
       </nav>

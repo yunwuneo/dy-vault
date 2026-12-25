@@ -12,6 +12,9 @@ struct ImmersiveOverlayView: View {
     let controls: MediaStageControls
     let isRootTab: Bool
     var rootSource: Binding<RootFeedSource>?
+    var rootOrder: RootFeedOrder? = nil
+    var onToggleRootOrder: (() -> Void)? = nil
+    var onReshuffleRootFeed: (() -> Void)? = nil
     let contextTitle: String?
     var hasStaleUpdate = false
     var onRefreshRootFeed: (() -> Void)? = nil
@@ -120,52 +123,87 @@ struct ImmersiveOverlayView: View {
     private var topBar: some View {
         HStack(spacing: 12) {
             if isRootTab, let rootSource {
-                Spacer(minLength: 36)
-                HStack(spacing: 22) {
-                    ForEach(RootFeedSource.allCases) { source in
-                        let selected = rootSource.wrappedValue == source
-                        Button {
-                            if selected && hasStaleUpdate {
-                                onRefreshRootFeed?()
-                            } else if rootSource.wrappedValue != source {
-                                withAnimation(reduceMotion ? nil : VaultMotion.snap) {
-                                    rootSource.wrappedValue = source
-                                }
-                            }
-                        } label: {
-                            VStack(spacing: 4) {
-                                HStack(alignment: .top, spacing: 3) {
-                                    Text(source.rawValue)
-                                        .font(.system(size: 16, weight: selected ? .semibold : .regular))
-                                        .foregroundStyle(selected ? .white : .white.opacity(0.62))
-                                        .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
-                                    if selected && hasStaleUpdate {
-                                        Circle()
-                                            .fill(Color.white)
-                                            .frame(width: 5, height: 5)
-                                            .shadow(color: .black.opacity(0.4), radius: 2)
-                                            .offset(y: 2)
+                ZStack {
+                    HStack(spacing: 22) {
+                        ForEach(RootFeedSource.allCases) { source in
+                            let selected = rootSource.wrappedValue == source
+                            Button {
+                                if selected && rootOrder == .random, let onReshuffleRootFeed {
+                                    onReshuffleRootFeed()
+                                } else if selected && hasStaleUpdate {
+                                    onRefreshRootFeed?()
+                                } else if rootSource.wrappedValue != source {
+                                    withAnimation(reduceMotion ? nil : VaultMotion.snap) {
+                                        rootSource.wrappedValue = source
                                     }
                                 }
-                                if selected {
-                                    Capsule()
-                                        .fill(.white)
-                                        .frame(width: 22, height: 2)
-                                        .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
-                                        .matchedGeometryEffect(id: "rootFeedSourceUnderline", in: sourceIndicatorNS)
-                                } else {
-                                    Color.clear.frame(width: 22, height: 2)
+                            } label: {
+                                VStack(spacing: 4) {
+                                    HStack(alignment: .top, spacing: 3) {
+                                        Text(source.rawValue)
+                                            .font(.system(size: 16, weight: selected ? .semibold : .regular))
+                                            .foregroundStyle(selected ? .white : .white.opacity(0.62))
+                                            .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
+                                        if selected && hasStaleUpdate {
+                                            Circle()
+                                                .fill(Color.white)
+                                                .frame(width: 5, height: 5)
+                                                .shadow(color: .black.opacity(0.4), radius: 2)
+                                                .offset(y: 2)
+                                        }
+                                    }
+                                    if selected {
+                                        Capsule()
+                                            .fill(.white)
+                                            .frame(width: 22, height: 2)
+                                            .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                                            .matchedGeometryEffect(id: "rootFeedSourceUnderline", in: sourceIndicatorNS)
+                                    } else {
+                                        Color.clear.frame(width: 22, height: 2)
+                                    }
                                 }
+                                .frame(minHeight: 36)
+                                .contentShape(.rect)
                             }
-                            .frame(minHeight: 36)
-                            .contentShape(.rect)
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? [.isSelected] : [])
+                            .accessibilityHint(selected && hasStaleUpdate ? "有新归档作品，点击刷新" : "")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selected ? [.isSelected] : [])
-                        .accessibilityHint(selected && hasStaleUpdate ? "有新归档作品，点击刷新" : "")
+                    }
+
+                    HStack {
+                        if rootOrder == .random, let onReshuffleRootFeed {
+                            Button(action: onReshuffleRootFeed) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.82))
+                                    .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
+                                    .frame(width: 40, height: 36)
+                                    .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("换一批随机")
+                        }
+                        Spacer(minLength: 0)
+                        if let rootOrder, let onToggleRootOrder {
+                            Button(action: onToggleRootOrder) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: rootOrder.icon)
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text(rootOrder.title)
+                                        .font(.system(size: 13, weight: rootOrder == .random ? .semibold : .medium))
+                                }
+                                .foregroundStyle(rootOrder == .random ? .white : .white.opacity(0.76))
+                                .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
+                                .frame(minHeight: 36)
+                                .padding(.horizontal, 4)
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(rootOrder == .random ? "当前随机推荐，点击切换为最新" : "当前最近发现，点击切换为随机")
+                        }
                     }
                 }
-                Spacer(minLength: 36)
             } else {
                 Button(action: close) {
                     Image(systemName: immersiveCloseIcon)

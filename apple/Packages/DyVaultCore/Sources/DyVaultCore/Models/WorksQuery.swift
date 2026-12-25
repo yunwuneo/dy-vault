@@ -25,10 +25,24 @@ public struct WorksFilter: Equatable, Sendable {
     public var authorSecUID: String?
     public var publishedFrom: Date?
     public var publishedTo: Date?
-    public var sort: WorkSort = .firstSeenDesc
+    public var sort: WorkSort = .firstSeenDesc {
+        didSet {
+            if sort != .random { randomSeed = nil }
+        }
+    }
+    public var randomSeed: Int64?
     public var pageSize = 24
 
     public init() {}
+
+    public static func generateRandomSeed(excluding previous: Int64? = nil) -> Int64 {
+        let maxSeed: Int64 = 2_147_483_647
+        var candidate = Int64.random(in: 1...maxSeed)
+        if let previous, candidate == previous {
+            candidate = (candidate % maxSeed) + 1
+        }
+        return candidate
+    }
 
     public func sourceOrderIssue(allAccountsCount: Int) -> SourceOrderValidationIssue? {
         guard sort == .sourceOrder else { return nil }
@@ -69,6 +83,10 @@ public struct WorksQuery: Equatable, Sendable {
             try validate(from <= to, "published_from must precede published_to")
         }
         try validate(filter.source != .localImport || filter.accountID == nil, "Local imports have no source account")
+        if let seed = filter.randomSeed {
+            try validate(filter.sort == .random, "seed is only valid with random sort")
+            try validate((1...9_007_199_254_740_991).contains(seed), "Invalid random seed")
+        }
         if let issue = filter.sourceOrderIssue(allAccountsCount: allAccountsCount) {
             throw DyVaultError.clientValidation(issue.rawValue)
         }
@@ -91,6 +109,7 @@ public struct WorksQuery: Equatable, Sendable {
             ("work_type", filter.workType?.rawValue), ("codec", filter.codec.rawValue),
             ("author_sec_uid", filter.authorSecUID), ("published_from", filter.publishedFrom.map(APICoding.formatDate)),
             ("published_to", filter.publishedTo.map(APICoding.formatDate)), ("sort", filter.sort.rawValue),
+            ("seed", filter.sort == .random ? filter.randomSeed : nil),
             ("page_size", filter.pageSize),
         ])
         switch pagination {

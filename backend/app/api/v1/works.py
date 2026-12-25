@@ -48,6 +48,7 @@ from app.db.models import (
 )
 from app.repositories.creators_repo import creator_links_visible
 from app.repositories.jobs_repo import account_fields
+from app.repositories.random_feed import RANDOM_SEED_MAX
 from app.repositories.work_meta import statistics
 from app.repositories.work_query import list_works as query_works
 from app.repositories.work_query import work_belongs_to_account, work_has_present_source
@@ -83,7 +84,9 @@ class WorksQuery(InputModel):
         "disappeared_desc",
         "size_desc",
         "source_order",
+        "random",
     ] = "first_seen_desc"
+    seed: Annotated[int, Field(ge=1, le=RANDOM_SEED_MAX)] | None = None
     page: RecordId | None = None
     page_size: Annotated[int, Field(ge=1, le=100)] = 24
     cursor: Annotated[str, Field(max_length=512)] | None = None

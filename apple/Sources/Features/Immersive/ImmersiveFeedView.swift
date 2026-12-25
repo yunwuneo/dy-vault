@@ -19,6 +19,9 @@ struct ImmersiveFeedView: View {
     let seed: FeedSeed
     var isRootTab = false
     var rootSource: Binding<RootFeedSource>? = nil
+    var rootOrder: RootFeedOrder? = nil
+    var onToggleRootOrder: (() -> Void)? = nil
+    var onReshuffleRootFeed: (() -> Void)? = nil
     var isActive = true
     var externalClearScreen: Binding<Bool>? = nil
     var contextTitle: String? = nil
@@ -52,6 +55,9 @@ struct ImmersiveFeedView: View {
                     engine: engine,
                     isRootTab: isRootTab,
                     rootSource: rootSource,
+                    rootOrder: rootOrder,
+                    onToggleRootOrder: onToggleRootOrder,
+                    onReshuffleRootFeed: onReshuffleRootFeed,
                     isActive: isActive,
                     externalClearScreen: externalClearScreen,
                     contextTitle: contextTitle,
@@ -130,6 +136,9 @@ private struct ImmersiveDeck: View {
     let engine: ImmersiveFeedEngine
     let isRootTab: Bool
     var rootSource: Binding<RootFeedSource>?
+    var rootOrder: RootFeedOrder?
+    var onToggleRootOrder: (() -> Void)?
+    var onReshuffleRootFeed: (() -> Void)?
     let isActive: Bool
     var externalClearScreen: Binding<Bool>?
     let contextTitle: String?
@@ -160,6 +169,9 @@ private struct ImmersiveDeck: View {
         engine: ImmersiveFeedEngine,
         isRootTab: Bool,
         rootSource: Binding<RootFeedSource>?,
+        rootOrder: RootFeedOrder? = nil,
+        onToggleRootOrder: (() -> Void)? = nil,
+        onReshuffleRootFeed: (() -> Void)? = nil,
         isActive: Bool,
         externalClearScreen: Binding<Bool>?,
         contextTitle: String?,
@@ -176,6 +188,9 @@ private struct ImmersiveDeck: View {
         self.engine = engine
         self.isRootTab = isRootTab
         self.rootSource = rootSource
+        self.rootOrder = rootOrder
+        self.onToggleRootOrder = onToggleRootOrder
+        self.onReshuffleRootFeed = onReshuffleRootFeed
         self.isActive = isActive
         self.externalClearScreen = externalClearScreen
         self.contextTitle = contextTitle
@@ -244,6 +259,9 @@ private struct ImmersiveDeck: View {
                             smartFill: $smartFill,
                             clearScreen: clearScreenBinding,
                             playbackRate: $playbackRate,
+                            rootOrder: isRootTab ? rootOrder : nil,
+                            onToggleRootOrder: isRootTab ? onToggleRootOrder : nil,
+                            onReshuffleRootFeed: isRootTab ? onReshuffleRootFeed : nil,
                             closeSheet: { activeSheet = nil },
                             openAuthor: {
                                 activeSheet = nil
@@ -264,7 +282,7 @@ private struct ImmersiveDeck: View {
         }
         .focusable().focused($focused).focusEffectDisabled()
         .task { focused = true }
-        .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .space, .escape, "j", "k", "m", "l", "i", "f"]) {
+        .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .space, .escape, "j", "k", "m", "l", "i", "f", "r"]) {
             key($0)
         }
         .onChange(of: position) { _, id in
@@ -382,6 +400,9 @@ private struct ImmersiveDeck: View {
                 controls: controls,
                 isRootTab: isRootTab,
                 rootSource: rootSource,
+                rootOrder: rootOrder,
+                onToggleRootOrder: onToggleRootOrder,
+                onReshuffleRootFeed: onReshuffleRootFeed,
                 contextTitle: contextTitle,
                 hasStaleUpdate: hasStaleUpdate,
                 onRefreshRootFeed: onRefreshRootFeed,
@@ -595,6 +616,9 @@ private struct ImmersiveDeck: View {
                 }
             }
         case "i": openDetail()
+        case "r":
+            if isRootTab && rootOrder == .random { onReshuffleRootFeed?() }
+            else { return .ignored }
         case "f":
             #if os(macOS)
             NSApp.keyWindow?.toggleFullScreen(nil)

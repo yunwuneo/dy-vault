@@ -79,6 +79,7 @@ private struct SessionShell: View {
     @State private var searchPath: [PhoneStackRoute] = []
     @State private var phoneSearchText = ""
     @State private var feedClearScreen = false
+    @State private var feedReshuffleRequest = 0
     @State private var activeWorkIDByFeed: [UUID: RecordID] = [:]
     @State private var feedTabActiveWorkID: RecordID?
     @State private var profileActiveWorkID: RecordID?
@@ -402,7 +403,7 @@ private struct SessionShell: View {
 
         var title: String {
             switch self {
-            case .feed: "刷库"
+            case .feed: "首页"
             case .creators: "博主"
             case .profile: "我的"
             case .search: "搜索"
@@ -411,7 +412,7 @@ private struct SessionShell: View {
 
         var icon: String {
             switch self {
-            case .feed: "play.rectangle.on.rectangle"
+            case .feed: "house"
             case .creators: "person.crop.rectangle.stack"
             case .profile: "person"
             case .search: "magnifyingglass"
@@ -584,6 +585,7 @@ private struct SessionShell: View {
                     RootFeedTabView(
                         workspace: workspace,
                         isActive: activePhoneTab == .feed && feedPath.isEmpty && authorized && router.workPresentation == nil && router.sheet == nil,
+                        reshuffleRequest: feedReshuffleRequest,
                         clearScreen: $feedClearScreen,
                         onOpenCreator: { id in feedPath.append(.creator(id)) },
                         onOpenAuthor: { author in feedPath.append(.author(author)) }
@@ -760,9 +762,14 @@ private struct SessionShell: View {
         if tab == activePhoneTab {
             switch tab {
             case .feed:
-                clearFeedAnchors(in: feedPath)
-                feedPath.removeAll()
-                feedClearScreen = false
+                if feedPath.isEmpty {
+                    feedClearScreen = false
+                    feedReshuffleRequest += 1
+                } else {
+                    clearFeedAnchors(in: feedPath)
+                    feedPath.removeAll()
+                    feedClearScreen = false
+                }
                 router.syncPoppedDestination(.library)
             case .creators:
                 clearFeedAnchors(in: creatorPath)

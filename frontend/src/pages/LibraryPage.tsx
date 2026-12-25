@@ -25,6 +25,14 @@ import { archiveLabels, availabilityLabels, codecLabels, sortLabels, sourceLabel
 import { enumParam, positiveId, readPreference, savePreference } from '../utils/safety'
 
 const pageSizeKey = 'dy_vault_page_size'
+const SEED_MAX = 2_147_483_647
+function nextRandomSeed(prev?: number): number {
+  let candidate = Math.floor(Math.random() * SEED_MAX) + 1
+  if (prev !== undefined && candidate === prev) {
+    candidate = (candidate % SEED_MAX) + 1
+  }
+  return candidate
+}
 function validDate(value: string | null) {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return undefined
   const date = new Date(value)
@@ -66,12 +74,15 @@ export function LibraryPage() {
     && Number(Boolean(collectionId || creatorId)) + Number(Boolean(source && source !== 'creator')) === 1
   const defaultSort = unavailable(availability) ? 'disappeared_desc' : creatorRoute ? 'published_desc' : collectionId && !source ? 'source_order' : 'first_seen_desc'
   const sort = order === 'source_order' && !sourceOrderAllowed ? defaultSort : order ?? defaultSort
+  const urlSeed = positiveId(params.get('seed'))
+  const [fallbackSeed] = useState(() => nextRandomSeed())
+  const effectiveSeed = sort === 'random' ? (urlSeed ?? fallbackSeed) : undefined
   const dateFrom = validDate(params.get('published_from'))
   const dateTo = validDate(params.get('published_to'))
   const badDates = Boolean(dateFrom && dateTo && dateFrom > dateTo)
 
   const query: WorksQuery = {
-    page, page_size: pageSize, collection_id: collectionId, creator_id: creatorId, account_id: creatorRoute ? undefined : selectedAccountId, source, sort, availability,
+    page, page_size: pageSize, collection_id: collectionId, creator_id: creatorId, account_id: creatorRoute ? undefined : selectedAccountId, source, sort, seed: effectiveSeed, availability,
     q: params.get('q')?.trim().slice(0, 256) || undefined,
     archive_status: enumParam(params.get('archive_status'), archiveLabels),
     codec: enumParam(params.get('codec'), codecLabels),
@@ -119,6 +130,13 @@ export function LibraryPage() {
     for (const [key, value] of Object.entries(changes)) {
       if (value === undefined) next.delete(key)
       else next.set(key, value)
+    }
+    if ('sort' in changes) {
+      if (changes.sort === 'random' && changes.seed === undefined) {
+        next.set('seed', String(nextRandomSeed(urlSeed)))
+      } else if (changes.sort !== 'random') {
+        next.delete('seed')
+      }
     }
     setIncoming(undefined)
     void setParams(next, { replace: true, preventScrollReset: true })
@@ -201,7 +219,7 @@ export function LibraryPage() {
     }
   }
 
-  const hasFilters = [...params.keys()].some((key) => !['account_id', 'work', 'availability', 'page_size', 'page', 'sort', 'bind', 'collection'].includes(key))
+  const hasFilters = [...params.keys()].some((key) => !['account_id', 'work', 'availability', 'page_size', 'page', 'sort', 'seed', 'bind', 'collection'].includes(key))
   const hasLocalImportFilters = Boolean(availability || query.q || query.work_type || query.codec || query.archive_status
     || query.author_sec_uid || query.published_from || query.published_to || query.include_removed_relations === false)
   const invalidCollection = Boolean(routeId && !routeCollectionId)

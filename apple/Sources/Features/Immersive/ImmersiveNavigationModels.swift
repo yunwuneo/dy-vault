@@ -82,3 +82,31 @@ enum RootFeedSource: String, CaseIterable, Identifiable {
         }
     }
 }
+
+enum RootFeedOrder: String, CaseIterable, Identifiable {
+    case random
+    case latest
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .random: "随机"
+        case .latest: "最新"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .random: "shuffle"
+        case .latest: "clock"
+        }
+    }
+
+    var workSort: WorkSort {
+        switch self {
+        case .random: .random
+        case .latest: .firstSeenDesc
+        }
+    }
+}
