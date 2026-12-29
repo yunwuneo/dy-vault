@@ -499,7 +499,8 @@ interface WorkInteractionView {
   - 本地离线作品（`aweme_id` 匹配 `local_*`）：固定 `account_id = null`，仅更新本地数据库并重写 `meta.json`，返回 `sync_outcome = "local_only"`，**绝不触发任何抖音上游请求**。
   - 若显式传入已归档账号 ID：拒绝并返回 `409 ACCOUNT_ARCHIVED`。
   - 若省略 `account_id`：优先选取与该作品存在关联（关系 / 博主 / 收藏夹 / 互动记录）的 `active` 账号，其次回退到任一 `active` 账号、关联未归档账号或唯一未归档账号；无可用账号时以全局本地记录（`account_id = null`）保存。
-- **执行与双向同步策略**：
+- **全局开关（默认关闭）**：受 `GET/PATCH /api/v1/settings` 中的 `interaction_upstream_sync_enabled`（默认 `false`）控制。开关关闭时，`PUT /api/v1/works/{work_id}/interaction` 仅本地落盘（`sync_outcome = "local_only"`），**不发送任何抖音上游请求**，避免写接口触发风控；且正常列表/博主同步仍会持续拉取账号在抖音已有的点赞/收藏状态（不会覆写已显式设置的 `local_only` 记录）。
+- **执行与双向同步策略**（当 `interaction_upstream_sync_enabled = true` 时）：
   1. 先在短写事务内持久化本地 `work_interactions`（状态置 `pending_sync` 或 `local_only`），保证本地状态即时落盘不丢失。
   2. 若为抖音作品且解析到可用 `active` 账号（未处于限流冷却期）：先调用上游 `fetch_work_detail` 探测原作品是否仍存在。
      - **原作品仍存在（`active`）**：非破坏性刷新元数据，若上游 `user_digged`/`collect_stat` 与目标状态不同则调用抖音点赞/收藏接口写回，更新 `digg_count`/`collect_count` 与已有关系状态，标记 `synced` 并返回 `sync_outcome = "synced"`、`video_available = true`。
@@ -540,7 +541,7 @@ interface WorkInteractionView {
 }
 ```
 
-- `direction` 支持 `"auto"`（默认：检测视频是否存在；若本地存在 `sync_failed`/`pending_sync` 变更则推送到抖音，否则以抖音当前 `user_digged`/`collect_stat` 拉取对齐）、`"pull"`（仅在视频仍存在时拉取上游状态）、`"push"`（将本地状态推送到抖音）。
+- `direction` 支持 `"auto"`（默认：检测视频是否存在；仅当 `interaction_upstream_sync_enabled = true` 且本地存在 `sync_failed`/`pending_sync` 变更时推送到抖音，否则仅以抖音当前 `user_digged`/`collect_stat` 拉取对齐）、`"pull"`（仅在视频仍存在时拉取上游状态）、`"push"`（将本地状态推送到抖音；若 `interaction_upstream_sync_enabled = false` 返回 `409 INTERACTION_UPSTREAM_SYNC_DISABLED`）。
 - 若上游探测发现视频已失效，同样保留 ReDou 本地已存状态不变，标记 `upstream_unavailable` 并返回 `WorkInteractionResult`。
 
 ### 6.4 SSE `work.interaction_updated` 事件

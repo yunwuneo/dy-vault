@@ -37,6 +37,7 @@ func interactionSyncErrorReason(_ code: String?) -> String {
     case "UPSTREAM_REQUEST_FAILED": "抖音接口请求失败"
     case "ACCOUNT_NOT_ACTIVE": "当前账号未处于可同步状态"
     case "ACCOUNT_ARCHIVED": "当前账号已归档"
+    case "INTERACTION_UPSTREAM_SYNC_DISABLED": "「将点赞/收藏同步到抖音」已在设置中关闭"
     default: "同步至抖音失败"
     }
 }
@@ -266,7 +267,9 @@ struct WorkInteractionBar: View {
         }
         .buttonStyle(.plain)
         .disabled(pending)
-        .help("与抖音同步点赞与收藏状态")
+        .help(workspace.settings?.interactionUpstreamSyncEnabled == true
+              ? "检测原视频并双向同步抖音点赞与收藏状态"
+              : "从抖音拉取当前点赞与收藏状态（写回同步已在设置中关闭）")
         .accessibilityLabel("同步抖音点赞与收藏状态")
     }
 

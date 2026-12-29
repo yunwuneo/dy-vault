@@ -1165,24 +1165,36 @@ class WorksRepository:
         changed = False
         if liked is not None:
             next_liked = int(liked)
-            if row.liked != next_liked:
-                row.liked = next_liked
-                row.liked_updated_at = now
-                changed = True
-            if row.liked_sync_status != "synced" or row.liked_synced_at is None:
-                row.liked_sync_status = "synced"
-                changed = True
-            row.liked_synced_at = now
+            local_override = row.liked_sync_status == "local_only" and row.liked_updated_at is not None
+            if local_override and row.liked != next_liked:
+                # Preserve explicit local-only toggle made while upstream write sync is disabled.
+                pass
+            else:
+                if row.liked != next_liked:
+                    row.liked = next_liked
+                    row.liked_updated_at = now
+                    changed = True
+                if row.liked_sync_status != "synced" or row.liked_synced_at is None:
+                    row.liked_sync_status = "synced"
+                    changed = True
+                row.liked_synced_at = now
         if bookmarked is not None:
             next_bookmarked = int(bookmarked)
-            if row.bookmarked != next_bookmarked:
-                row.bookmarked = next_bookmarked
-                row.bookmarked_updated_at = now
-                changed = True
-            if row.bookmarked_sync_status != "synced" or row.bookmarked_synced_at is None:
-                row.bookmarked_sync_status = "synced"
-                changed = True
-            row.bookmarked_synced_at = now
+            local_override = (
+                row.bookmarked_sync_status == "local_only"
+                and row.bookmarked_updated_at is not None
+            )
+            if local_override and row.bookmarked != next_bookmarked:
+                pass
+            else:
+                if row.bookmarked != next_bookmarked:
+                    row.bookmarked = next_bookmarked
+                    row.bookmarked_updated_at = now
+                    changed = True
+                if row.bookmarked_sync_status != "synced" or row.bookmarked_synced_at is None:
+                    row.bookmarked_sync_status = "synced"
+                    changed = True
+                row.bookmarked_synced_at = now
         if (
             row.liked_sync_status != "sync_failed"
             and row.bookmarked_sync_status != "sync_failed"

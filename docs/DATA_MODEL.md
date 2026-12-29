@@ -268,7 +268,7 @@ CREATE VIRTUAL TABLE works_fts USING fts5(
   - 字段：`id`, `account_id`（可空，`ON DELETE SET NULL`）, `job_id`（可空，`ON DELETE SET NULL`）, `work_id`（可空，`ON DELETE SET NULL`）, `level`（`info` / `warning` / `error`）, `category`（`auth` / `verification` / `sync` / `download` / `availability` / `system`）, `code`, `message`（脱敏）, `detail_json`（脱敏 JSON）, `acknowledged_at`, `created_at`。
 - **`app_settings`**：全局运行时配置键值表（覆盖默认值，不含密钥/Cookie）。
   - 字段：`key PRIMARY KEY`, `value_json NOT NULL`, `updated_at NOT NULL`。
-  - 典型键：`request_delay_min_sec`（`2.5`）、`request_delay_max_sec`（`5.5`）、`download_concurrency`（`2`）、`incremental_stop_threshold`（`20`）、`backfill_max_pages_per_run`（`30`，**仅用于 `incremental` 模式**）、`deep_max_pages_safety_limit`（`2000`）、`max_video_size_mb`（`2048`）、`max_other_asset_size_mb`（`100`）、`min_free_disk_mb`（`1024`）、`download_video_audio_track`（`false`，图文 BGM 始终强制下载）、`download_author_avatar`（`true`）、`jitter_minutes`（`15`）。
+  - 典型键：`request_delay_min_sec`（`2.5`）、`request_delay_max_sec`（`5.5`）、`download_concurrency`（`2`）、`incremental_stop_threshold`（`20`）、`backfill_max_pages_per_run`（`30`，**仅用于 `incremental` 模式**）、`deep_max_pages_safety_limit`（`2000`）、`max_video_size_mb`（`2048`）、`max_other_asset_size_mb`（`100`）、`min_free_disk_mb`（`1024`）、`download_video_audio_track`（`false`，图文 BGM 始终强制下载）、`download_author_avatar`（`true`）、`interaction_upstream_sync_enabled`（`false`，默认关闭向抖音写回点赞/收藏以降低风控风险）、`jitter_minutes`（`15`）。
   - 内部键 `_storage_config` 的 `value_json` 记录 `schema_version: 1`、`library_dir`（容器内绝对路径）、`vault_id`（与媒体库标记匹配的 UUID v4）和 `configured_at`（UTC 时间）。切换到自定义路径时和迁移终态在同一事务提交。恢复默认路径时删除该键，从部署配置读取 `DY_VAULT_LIBRARY_DIR`。此内部键通过存储接口管理。
 - **`auth_sessions`**（`password` 模式 Web 持久化会话表）：
   - 字段：`id INTEGER PRIMARY KEY AUTOINCREMENT`, `token_hash_sha256 TEXT NOT NULL UNIQUE`, `password_fingerprint TEXT NOT NULL`（当前管理员口令哈希的 SHA-256 前 16 字符，改密后旧会话立即失效）, `created_at TEXT NOT NULL`, `expires_at TEXT NOT NULL`（默认 `created_at + 14 天`）, `last_seen_at TEXT NOT NULL`, `revoked_at TEXT`（登出即写入）。支持惰性及定时清理过期行。
@@ -342,7 +342,8 @@ CREATE VIRTUAL TABLE works_fts USING fts5(
   - `idx_work_interactions_account_liked ON work_interactions(account_id, liked, work_id)`
   - `idx_work_interactions_account_bookmarked ON work_interactions(account_id, bookmarked, work_id)`
 - **双向同步与本地权威语义**：
-  - 当作品仍在抖音可访问（`works.availability == 'active'`）时，上游列表采集（`like`/`bookmark`/`collections`/`creators` 与单作品详情中的 `user_digged`、`collect_stat`）、深扫对账以及 ReDou 内的点按操作实行双向同步；上游深扫确认某活跃作品已取消点赞/收藏时同步将对应状态置 `0`（`synced`）。
+  - 从抖音向 ReDou 拉取真实点赞/收藏状态始终随正常采集生效（解析列表来源、`user_digged` 与 `collect_stat`），但不会覆写用户在写回关闭状态下于本地显式切换的 `local_only` 记录。
+  - 向抖音写回点赞/收藏受全局设置 `interaction_upstream_sync_enabled` 控制（**默认 `false`**，避免写接口大概率触发平台风控）：关闭时 ReDou 内点击仅本地落盘并标记 `local_only`；开启后，当作品仍在抖音可访问（`works.availability == 'active'`）时实行双向同步，上游深扫确认某活跃作品已取消点赞/收藏时同步将对应状态置 `0`（`synced`）。
   - 当原作品上游失效（`works.availability != 'active'`）或属于本地离线作品（`local_*`）时，以 ReDou 本地 `work_interactions` 状态为准：上游未命中或失效**绝不覆盖**已保存的本地点赞/收藏状态，同步状态标记为 `upstream_unavailable` 或 `local_only`，用户仍可在本地自由切换。
   - 迁移 `0007` 回填规则：活跃且 `state='present'` 的 `like`/`bookmark` 关系回填为 `1`（`synced`）；非 `active` 作品（即使 `removed_from_source`）保留 `1`（`upstream_unavailable`）；活跃且已 `removed_from_source` 的关系回填为 `0`（`synced`）。
 

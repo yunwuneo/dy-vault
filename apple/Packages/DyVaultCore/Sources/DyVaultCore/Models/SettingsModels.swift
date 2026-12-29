@@ -12,6 +12,7 @@ public struct RuntimeSettings: Codable, Equatable, Sendable {
     public let minFreeDiskMB: Int64
     public let downloadVideoAudioTrack: Bool
     public let downloadAuthorAvatar: Bool
+    public let interactionUpstreamSyncEnabled: Bool
     public let jitterMinutes: Int64
     public let maxConcurrentSyncAccounts: Int64
     public let accountSyncStaggerSec: Int64
@@ -34,6 +35,7 @@ public struct RuntimeSettings: Codable, Equatable, Sendable {
         case minFreeDiskMB = "min_free_disk_mb"
         case downloadVideoAudioTrack = "download_video_audio_track"
         case downloadAuthorAvatar = "download_author_avatar"
+        case interactionUpstreamSyncEnabled = "interaction_upstream_sync_enabled"
         case jitterMinutes = "jitter_minutes"
         case maxConcurrentSyncAccounts = "max_concurrent_sync_accounts"
         case accountSyncStaggerSec = "account_sync_stagger_sec"
@@ -43,6 +45,32 @@ public struct RuntimeSettings: Codable, Equatable, Sendable {
         case downloadMaxAttempts = "download_max_attempts"
         case downloadRetryBaseDelaySec = "download_retry_base_delay_sec"
         case downloadRetryMaxDelaySec = "download_retry_max_delay_sec"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        requestDelayMinSec = try values.decode(Double.self, forKey: .requestDelayMinSec)
+        requestDelayMaxSec = try values.decode(Double.self, forKey: .requestDelayMaxSec)
+        downloadConcurrency = try values.decode(Int64.self, forKey: .downloadConcurrency)
+        incrementalStopThreshold = try values.decode(Int64.self, forKey: .incrementalStopThreshold)
+        backfillMaxPagesPerRun = try values.decode(Int64.self, forKey: .backfillMaxPagesPerRun)
+        deepMaxPagesSafetyLimit = try values.decode(Int64.self, forKey: .deepMaxPagesSafetyLimit)
+        maxVideoSizeMB = try values.decode(Int64.self, forKey: .maxVideoSizeMB)
+        maxOtherAssetSizeMB = try values.decode(Int64.self, forKey: .maxOtherAssetSizeMB)
+        minFreeDiskMB = try values.decode(Int64.self, forKey: .minFreeDiskMB)
+        downloadVideoAudioTrack = try values.decode(Bool.self, forKey: .downloadVideoAudioTrack)
+        downloadAuthorAvatar = try values.decode(Bool.self, forKey: .downloadAuthorAvatar)
+        interactionUpstreamSyncEnabled =
+            try values.decodeIfPresent(Bool.self, forKey: .interactionUpstreamSyncEnabled) ?? false
+        jitterMinutes = try values.decode(Int64.self, forKey: .jitterMinutes)
+        maxConcurrentSyncAccounts = try values.decode(Int64.self, forKey: .maxConcurrentSyncAccounts)
+        accountSyncStaggerSec = try values.decode(Int64.self, forKey: .accountSyncStaggerSec)
+        globalRequestDelayMinSec = try values.decode(Double.self, forKey: .globalRequestDelayMinSec)
+        globalRequestDelayMaxSec = try values.decode(Double.self, forKey: .globalRequestDelayMaxSec)
+        downloadAutoRetryEnabled = try values.decode(Bool.self, forKey: .downloadAutoRetryEnabled)
+        downloadMaxAttempts = try values.decode(Int64.self, forKey: .downloadMaxAttempts)
+        downloadRetryBaseDelaySec = try values.decode(Int64.self, forKey: .downloadRetryBaseDelaySec)
+        downloadRetryMaxDelaySec = try values.decode(Int64.self, forKey: .downloadRetryMaxDelaySec)
     }
 }
 

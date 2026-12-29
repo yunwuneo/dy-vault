@@ -89,11 +89,12 @@ export function Overview({
   onToggleBookmark?: () => void
   onSyncInteraction?: () => void
 }) {
-  const { selectedAccountId, selectedAccount, activeAccounts } = useVault()
+  const { selectedAccountId, selectedAccount, activeAccounts, settings } = useVault()
   const [signatureExpanded, setSignatureExpanded] = useState(false)
   const [tagsExpanded, setTagsExpanded] = useState(false)
   const interaction = resolveInteractionState(work, work, selectedAccountId)
   const canSyncUpstream = !work.is_local_id && !selectedAccount?.is_archived && activeAccounts.length > 0
+  const upstreamInteractionSync = Boolean(settings.data?.interaction_upstream_sync_enabled)
   const syncNote = interaction.likedSyncStatus && interaction.likedSyncStatus !== 'synced'
     ? interactionSyncLabels[interaction.likedSyncStatus]
     : interaction.bookmarkedSyncStatus && interaction.bookmarkedSyncStatus !== 'synced'
@@ -170,7 +171,7 @@ export function Overview({
           className="button small subtle icon-button"
           disabled={interactionPending}
           onClick={onSyncInteraction}
-          title="检测原视频并同步抖音点赞/收藏状态"
+          title={upstreamInteractionSync ? '检测原视频并双向同步抖音点赞/收藏状态' : '从抖音拉取当前点赞/收藏状态（写回同步已在设置中关闭）'}
           aria-label="同步抖音点赞与收藏状态"
         >
           <RefreshCw size={14} className={interactionPending ? 'spin' : undefined} />

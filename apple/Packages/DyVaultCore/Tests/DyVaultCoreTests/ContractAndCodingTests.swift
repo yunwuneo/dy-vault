@@ -125,15 +125,18 @@ import Testing
     """)
     #expect(settings.incrementalStopThreshold == 9_007_199_254_740_993)
     #expect(settings.requestDelayMinSec == 1.5 && !settings.downloadAutoRetryEnabled)
+    #expect(!settings.interactionUpstreamSyncEnabled)
     #expect(try decoder.decode(RuntimeSettings.self, from: encoder.encode(settings)) == settings)
 
     var patch = RuntimeSettingsPatch()
     patch.downloadConcurrency = 4
     patch.downloadAutoRetryEnabled = false
+    patch.interactionUpstreamSyncEnabled = true
     patch.downloadRetryBaseDelaySec = 10
     patch.downloadRetryMaxDelaySec = 10
     #expect(try decoder.decode(JSONValue.self, from: encoder.encode(patch)) == .object([
         "download_concurrency": .integer(4), "download_auto_retry_enabled": .bool(false),
+        "interaction_upstream_sync_enabled": .bool(true),
         "download_retry_base_delay_sec": .integer(10), "download_retry_max_delay_sec": .integer(10),
     ]))
     patch.downloadRetryBaseDelaySec = 11
