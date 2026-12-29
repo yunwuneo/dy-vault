@@ -47,6 +47,12 @@ struct DownloadSettingsSection: View {
             Toggle("下载失败自动重试", isOn: flag(\.autoRetry))
             Toggle("保存作者头像快照", isOn: flag(\.authorAvatar))
             Toggle("额外保存独立音轨", isOn: flag(\.audioTrack))
+            Toggle("将点赞/收藏同步到抖音", isOn: flag(\.interactionUpstreamSync))
+            Text(draft.interactionUpstreamSync
+                 ? "已开启向抖音写回点赞/收藏：操作仍存在的作品时会请求抖音写接口，大概率触发平台风控或验证导致失效，请谨慎开启。"
+                 : "默认关闭：在 ReDou 内点赞或收藏仅本地保存，不影响正常同步时从抖音拉取账号已有的点赞与收藏状态。")
+                .font(.caption)
+                .foregroundStyle(draft.interactionUpstreamSync ? VaultColors.warnText : VaultColors.textSecondary)
         }
         DisclosureGroup("高级采集与风控参数", isExpanded: Binding(
             get: { advanced || !errors.isEmpty },
@@ -164,6 +170,9 @@ struct DownloadSettingsSection: View {
                 if draft.autoRetry != original.autoRetry { updated.autoRetry = draft.autoRetry }
                 if draft.authorAvatar != original.authorAvatar { updated.authorAvatar = draft.authorAvatar }
                 if draft.audioTrack != original.audioTrack { updated.audioTrack = draft.audioTrack }
+                if draft.interactionUpstreamSync != original.interactionUpstreamSync {
+                    updated.interactionUpstreamSync = draft.interactionUpstreamSync
+                }
                 self.draft = updated
             } else {
                 draft = result
@@ -184,6 +193,9 @@ struct DownloadSettingsSection: View {
         if draft.autoRetry != original.autoRetry { input.downloadAutoRetryEnabled = draft.autoRetry }
         if draft.authorAvatar != original.authorAvatar { input.downloadAuthorAvatar = draft.authorAvatar }
         if draft.audioTrack != original.audioTrack { input.downloadVideoAudioTrack = draft.audioTrack }
+        if draft.interactionUpstreamSync != original.interactionUpstreamSync {
+            input.interactionUpstreamSyncEnabled = draft.interactionUpstreamSync
+        }
         saving = true
         issue = nil
         Task {
@@ -207,6 +219,7 @@ struct DownloadSettingsSection: View {
         var autoRetry: Bool
         var authorAvatar: Bool
         var audioTrack: Bool
+        var interactionUpstreamSync: Bool
 
         init(_ settings: RuntimeSettings? = nil) {
             numbers = Dictionary(uniqueKeysWithValues: NumberField.allCases.map { field in
@@ -215,6 +228,7 @@ struct DownloadSettingsSection: View {
             autoRetry = settings?.downloadAutoRetryEnabled ?? true
             authorAvatar = settings?.downloadAuthorAvatar ?? true
             audioTrack = settings?.downloadVideoAudioTrack ?? false
+            interactionUpstreamSync = settings?.interactionUpstreamSyncEnabled ?? false
         }
     }
 

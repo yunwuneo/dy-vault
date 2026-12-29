@@ -108,7 +108,13 @@ export function AccountPolicyForm({ account, busy }: { account: AccountView; bus
   </form>
 }
 
-type NumericKey = Exclude<keyof RuntimeSettings, 'download_author_avatar' | 'download_video_audio_track' | 'download_auto_retry_enabled'>
+type NumericKey = Exclude<
+  keyof RuntimeSettings,
+  | 'download_author_avatar'
+  | 'download_video_audio_track'
+  | 'download_auto_retry_enabled'
+  | 'interaction_upstream_sync_enabled'
+>
 type Field = { key: NumericKey; label: string; unit?: string; min: number; max?: number; recommended: number; decimal?: boolean }
 const maxMb = 2 ** 31 - 1
 const groups: { title: string; fields: Field[] }[] = [
@@ -146,6 +152,7 @@ const switches = [
   { key: 'download_auto_retry_enabled', title: '下载失败自动重试', recommended: true },
   { key: 'download_author_avatar', title: '保存作者头像快照', recommended: true },
   { key: 'download_video_audio_track', title: '额外保存独立音轨', recommended: false },
+  { key: 'interaction_upstream_sync_enabled', title: '将点赞/收藏同步到抖音', recommended: false },
 ] as const
 type SettingsDraft = Partial<Record<NumericKey, string> & Pick<RuntimeSettings, typeof switches[number]['key']>>
 
@@ -164,6 +171,7 @@ export function DownloadSettings({ settings }: { settings: RuntimeSettings }) {
     if (draft[key] !== undefined && draft[key] !== settings[key]) patch[key] = draft[key]
   }
   const autoRetry = draft.download_auto_retry_enabled ?? settings.download_auto_retry_enabled
+  const upstreamInteractionSync = draft.interaction_upstream_sync_enabled ?? settings.interaction_upstream_sync_enabled
   const dirty = Object.keys(patch).length > 0 || fields.some(({ key }) => draft[key] === '')
   const advancedDirtyCount = advancedFields.filter(({ key }) => key in patch || draft[key] === '').length
   const ordered = Number(numericValue('request_delay_max_sec')) >= Number(numericValue('request_delay_min_sec'))
@@ -249,6 +257,11 @@ export function DownloadSettings({ settings }: { settings: RuntimeSettings }) {
             onChange={(event) => setDraft({ ...draft, [key]: event.target.checked })} />{title}
         </label>)}
       </div>
+      <p className={upstreamInteractionSync ? 'notice tone-warn' : 'muted'}>
+        {upstreamInteractionSync
+          ? '已开启向抖音写回点赞/收藏：在 ReDou 内点赞或收藏仍存在的作品时会请求抖音写接口，大概率触发平台风控或验证导致失效，请谨慎开启。'
+          : '「将点赞/收藏同步到抖音」默认关闭：在 ReDou 内操作仅本地保存，不影响正常同步时从抖音自动拉取账号已有的点赞与收藏状态。'}
+      </p>
     </fieldset>
     <Disclosure variant="surface" title="高级采集与风控参数" meta={`${advancedFields.length} 项${advancedMeta}`}
       open={advancedOpen} onOpenChange={(open) => { if (open || advancedValid) setAdvancedOpen(open) }} lazy>

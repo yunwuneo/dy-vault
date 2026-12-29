@@ -315,7 +315,11 @@ class InteractionService:
             )
 
             # Local works (local_*) or accounts without active upstream credentials stay local.
-            if is_local_work_id(work.aweme_id) or target_account is None:
+            if (
+                is_local_work_id(work.aweme_id)
+                or target_account is None
+                or not self.settings.current.interaction_upstream_sync_enabled
+            ):
                 row = await self.works.set_local_interaction(
                     target_account_id,
                     work_id,
@@ -331,7 +335,11 @@ class InteractionService:
                     row,
                     sync_outcome="local_only",
                     video_available=None,
-                    message="Saved locally",
+                    message=(
+                        "Saved locally"
+                        if is_local_work_id(work.aweme_id) or target_account is None
+                        else "Saved locally (Douyin upstream interaction sync is disabled)"
+                    ),
                 )
 
             if target_account.auth_status != "active" or _is_cooling_down(target_account):
@@ -440,6 +448,13 @@ class InteractionService:
 
             target_account = await self.accounts.get(target_account.id)
             self.accounts.require_sync_ready(target_account)
+            upstream_write_enabled = self.settings.current.interaction_upstream_sync_enabled
+            if direction == "push" and not upstream_write_enabled:
+                raise AppError(
+                    409,
+                    "INTERACTION_UPSTREAM_SYNC_DISABLED",
+                    "Syncing likes and bookmarks back to Douyin is disabled in settings",
+                )
             current_liked, current_bookmarked, existing = await self._read_current(
                 target_account.id, work_id
             )
@@ -449,7 +464,7 @@ class InteractionService:
             if direction == "push":
                 push_liked = current_liked
                 push_bookmarked = current_bookmarked
-            elif direction == "auto" and existing is not None:
+            elif direction == "auto" and upstream_write_enabled and existing is not None:
                 if existing.liked_sync_status in {"sync_failed", "pending_sync"}:
                     push_liked = current_liked
                 if existing.bookmarked_sync_status in {"sync_failed", "pending_sync"}:

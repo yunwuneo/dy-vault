@@ -197,6 +197,7 @@ export interface RuntimeSettings {
   min_free_disk_mb: number
   download_video_audio_track: boolean
   download_author_avatar: boolean
+  interaction_upstream_sync_enabled: boolean
   jitter_minutes: number
 }
 export interface JobView {

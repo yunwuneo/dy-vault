@@ -29,6 +29,7 @@ class RuntimeSettings(BaseModel):
     min_free_disk_mb: Annotated[int, Field(ge=64, le=2**31 - 1, strict=True)] = 1024
     download_video_audio_track: Annotated[bool, Field(strict=True)] = False
     download_author_avatar: Annotated[bool, Field(strict=True)] = True
+    interaction_upstream_sync_enabled: Annotated[bool, Field(strict=True)] = False
     jitter_minutes: Annotated[int, Field(ge=0, le=MAX_JITTER_MINUTES, strict=True)] = 15
 
     max_concurrent_sync_accounts: Annotated[int, Field(ge=1, le=4, strict=True)] = 1

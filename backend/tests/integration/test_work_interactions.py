@@ -264,8 +264,79 @@ def test_migration_0007_backfill_and_round_trip(tmp_path):
     command.check(config)
 
 
+async def _enable_upstream_interaction_sync(client) -> None:
+    patched = await client.patch(
+        f"{API}/settings", json={"interaction_upstream_sync_enabled": True}
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["interaction_upstream_sync_enabled"] is True
+
+
+async def test_upstream_interaction_sync_disabled_by_default_keeps_actions_local(env):
+    app, client, adapter, account_id = env.app, env.client, env.adapter, env.account_id
+    settings = (await client.get(f"{API}/settings")).json()
+    assert settings["interaction_upstream_sync_enabled"] is False
+
+    work_obj = _active_work("7100000", user_digged=False, user_collected=False, digg_count=20, collect_count=5)
+    work = await app.state.works.upsert_work(**work_obj.as_upsert_kwargs())
+    adapter.details["7100000"] = work_obj
+
+    # Liking & bookmarking when setting is OFF saves locally and makes ZERO upstream calls.
+    res = await client.put(
+        f"{API}/works/{work.id}/interaction",
+        json={"account_id": account_id, "liked": True, "bookmarked": True},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["liked"] is True
+    assert body["bookmarked"] is True
+    assert body["liked_sync_status"] == "local_only"
+    assert body["bookmarked_sync_status"] == "local_only"
+    assert body["sync_outcome"] == "local_only"
+    assert body["video_available"] is None
+    assert adapter.detail_calls == []
+    assert adapter.like_calls == []
+    assert adapter.bookmark_calls == []
+
+    # Passive sync observing user_digged=False does NOT overwrite explicit local-only like.
+    await app.state.works.sync_upstream_interaction(
+        account_id, work.id, liked=False, bookmarked=False
+    )
+    detail = (await client.get(f"{API}/works/{work.id}", params={"account_id": account_id})).json()
+    assert detail["liked"] is True
+    assert detail["bookmarked"] is True
+    assert detail["liked_sync_status"] == "local_only"
+
+    # Explicit push is rejected with 409 while disabled.
+    push_res = await client.post(
+        f"{API}/works/{work.id}/interaction/sync",
+        json={"account_id": account_id, "direction": "push"},
+    )
+    assert push_res.status_code == 409
+    assert push_res.json()["error"]["code"] == "INTERACTION_UPSTREAM_SYNC_DISABLED"
+    assert adapter.like_calls == []
+    assert adapter.bookmark_calls == []
+
+    # Auto sync while disabled never pushes failed/local changes to Douyin (read-only pull).
+    await app.state.works.set_local_interaction(
+        account_id, work.id, liked=True, liked_sync_status="sync_failed", last_sync_error="UPSTREAM_ERROR"
+    )
+    adapter.details["7100000"] = _active_work("7100000", user_digged=False, user_collected=True)
+    auto_res = await client.post(
+        f"{API}/works/{work.id}/interaction/sync",
+        json={"account_id": account_id, "direction": "auto"},
+    )
+    assert auto_res.status_code == 200, auto_res.text
+    assert auto_res.json()["sync_outcome"] == "synced"
+    assert auto_res.json()["liked"] is False
+    assert auto_res.json()["bookmarked"] is True
+    assert adapter.like_calls == []
+    assert adapter.bookmark_calls == []
+
+
 async def test_creator_work_like_checks_upstream_and_syncs_bidirectionally(env):
     app, client, adapter, account_id = env.app, env.client, env.adapter, env.account_id
+    await _enable_upstream_interaction_sync(client)
     # Seed a creator work ("博主下载") that has NOT been liked/bookmarked yet.
     work_obj = _active_work("7100001", user_digged=False, user_collected=False, digg_count=20, collect_count=5)
     work = await app.state.works.upsert_work(**work_obj.as_upsert_kwargs())
@@ -349,6 +420,7 @@ async def test_creator_work_like_checks_upstream_and_syncs_bidirectionally(env):
 
 async def test_expired_video_uses_local_state_and_preserves_archive(env):
     app, client, adapter, account_id = env.app, env.client, env.adapter, env.account_id
+    await _enable_upstream_interaction_sync(client)
     work_obj = _active_work("7100002", user_digged=True, user_collected=False)
     work = await app.state.works.upsert_work(**work_obj.as_upsert_kwargs())
     await app.state.works.upsert_work_relation(account_id, work.id, "like")
@@ -481,6 +553,7 @@ async def test_upstream_auth_and_rate_limit_errors_preserve_local_and_trip_accou
     env, error, expected_code, expected_auth_status
 ):
     app, client, adapter, account_id = env.app, env.client, env.adapter, env.account_id
+    await _enable_upstream_interaction_sync(client)
     work = await app.state.works.upsert_work(**_active_work("7100020").as_upsert_kwargs())
     adapter.details["7100020"] = error
 
@@ -503,6 +576,7 @@ async def test_upstream_auth_and_rate_limit_errors_preserve_local_and_trip_accou
 
 async def test_manual_sync_pushes_failed_and_pulls_upstream_state(env):
     app, client, adapter, account_id = env.app, env.client, env.adapter, env.account_id
+    await _enable_upstream_interaction_sync(client)
     work = await app.state.works.upsert_work(**_active_work("7100030").as_upsert_kwargs())
     await app.state.works.set_local_interaction(
         account_id,
@@ -531,6 +605,7 @@ async def test_manual_sync_pushes_failed_and_pulls_upstream_state(env):
 
 async def test_multi_account_interaction_scoping_and_archived_account_rejected(env):
     app, client, adapter, account_1 = env.app, env.client, env.adapter, env.account_id
+    await _enable_upstream_interaction_sync(client)
     created_2 = await client.post(
         f"{API}/accounts",
         json={"label": "副账号", "adapter_name": adapter.name, "sec_uid": "acct-sec-2"},

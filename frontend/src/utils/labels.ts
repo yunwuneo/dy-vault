@@ -214,6 +214,7 @@ const errorLabels: Record<string, string> = {
   CONFLICT_ACCOUNT_DUPLICATE: '该账号已存在，请刷新账号设置或核对 sec_uid。',
   CONFLICT_JOB_RUNNING: '已有列表同步排队或运行，请等待该任务结束。',
   UPSTREAM_RATE_LIMITED: '抖音接口当前限制请求频率，请稍后重试。',
+  INTERACTION_UPSTREAM_SYNC_DISABLED: '「将点赞/收藏同步到抖音」已在设置中关闭，仅支持本地保存或从抖音拉取。',
   ...storageFailureCodeLabels,
   STARTUP_RECOVERY: '上次服务退出时任务尚未完成，重启后已标记为失败。',
   DIRECTORY_IMPORT_DISABLED: '服务器导入目录未启用，请检查只读挂载或改用上传。',

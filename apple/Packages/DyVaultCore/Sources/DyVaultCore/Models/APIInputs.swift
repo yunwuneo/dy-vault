@@ -452,6 +452,7 @@ public struct RuntimeSettingsPatch: Encodable, Sendable {
     public var minFreeDiskMB: Int64?
     public var downloadVideoAudioTrack: Bool?
     public var downloadAuthorAvatar: Bool?
+    public var interactionUpstreamSyncEnabled: Bool?
     public var jitterMinutes: Int64?
     public var maxConcurrentSyncAccounts: Int64?
     public var accountSyncStaggerSec: Int64?
@@ -474,6 +475,7 @@ public struct RuntimeSettingsPatch: Encodable, Sendable {
         case minFreeDiskMB = "min_free_disk_mb"
         case downloadVideoAudioTrack = "download_video_audio_track"
         case downloadAuthorAvatar = "download_author_avatar"
+        case interactionUpstreamSyncEnabled = "interaction_upstream_sync_enabled"
         case jitterMinutes = "jitter_minutes"
         case maxConcurrentSyncAccounts = "max_concurrent_sync_accounts"
         case accountSyncStaggerSec = "account_sync_stagger_sec"
@@ -520,6 +522,7 @@ public struct RuntimeSettingsPatch: Encodable, Sendable {
         try values.encodeIfPresent(minFreeDiskMB, forKey: .minFreeDiskMB)
         try values.encodeIfPresent(downloadVideoAudioTrack, forKey: .downloadVideoAudioTrack)
         try values.encodeIfPresent(downloadAuthorAvatar, forKey: .downloadAuthorAvatar)
+        try values.encodeIfPresent(interactionUpstreamSyncEnabled, forKey: .interactionUpstreamSyncEnabled)
         try values.encodeIfPresent(jitterMinutes, forKey: .jitterMinutes)
         try values.encodeIfPresent(maxConcurrentSyncAccounts, forKey: .maxConcurrentSyncAccounts)
         try values.encodeIfPresent(accountSyncStaggerSec, forKey: .accountSyncStaggerSec)
