@@ -8,12 +8,17 @@ struct MediaStageControls {
     var playing = false
     var musicPlaying = false
     var livePlaying = false
+    var isLiveAlbum = false
+    var slideLocked = false
+    var slideProgress: Double = 0
     var attempted: Set<RecordID> = []
     var pictureInPicture: PlayerPictureInPicture?
     var togglePlay: () -> Void = {}
     var toggleMute: () -> Void = {}
     var toggleMusic: () -> Void = {}
     var setLive: (AssetView?) -> Void = { _ in }
+    var lockSlide: () -> Void = {}
+    var resumeAutoSlide: () -> Void = {}
     var attempt: (AssetView) -> Void = { _ in }
     var fullScreen: () -> Void = {}
 }

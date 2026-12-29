@@ -615,16 +615,30 @@ private struct ImmersiveDeck: View {
     private var controls: MediaStageControls {
         .init(video: slot, bgm: engine.bgmSlot as? AVPlayerSlot, muted: engine.audio.globalMuted,
               playing: settled && !engine.isUserPaused, musicPlaying: settled && engine.audio.bgmIsPlaying && !engine.isUserPaused,
-              livePlaying: settled && engine.audio.liveIsPlaying, attempted: attempts,
+              livePlaying: settled && engine.audio.liveIsPlaying,
+              isLiveAlbum: settled && engine.isCurrentLiveAlbum,
+              slideLocked: settled && engine.isSlideLocked,
+              slideProgress: settled ? engine.slideDwellProgress : 0,
+              attempted: attempts,
               togglePlay: togglePlayback, toggleMute: { engine.setGlobalMuted(!engine.audio.globalMuted) },
               toggleMusic: {
-                  if engine.isUserPaused { engine.setUserPaused(false) }
-                  else { engine.setBGMPlaying(!engine.audio.bgmIsPlaying) }
+                  if engine.audio.globalMuted {
+                      engine.setGlobalMuted(false)
+                      if engine.isUserPaused { engine.setUserPaused(false) }
+                      engine.setBGMPlaying(true)
+                  } else if engine.isUserPaused {
+                      engine.setUserPaused(false)
+                      engine.setBGMPlaying(true)
+                  } else {
+                      engine.setBGMPlaying(!engine.audio.bgmIsPlaying)
+                  }
               },
               setLive: { asset in
-                  if asset != nil { zoom = 1; if engine.isUserPaused { engine.setUserPaused(false) } }
+                  if asset != nil { zoom = 1 }
                   engine.setLiveActive(asset != nil)
               },
+              lockSlide: { engine.lockSlide() },
+              resumeAutoSlide: { zoom = 1; engine.resumeAutoSlide() },
               attempt: { asset in
                   attempts.insert(asset.id)
                   engine.allowCodecOverride(asset.id)
@@ -658,12 +672,11 @@ private struct ImmersiveDeck: View {
     }
 
     private func wireAutoAdvance() {
-        guard let slot, current.workType == .video else { return }
         let nextPosition = $position
         let autoAdvanceEnabled = $autoAdvance
         let motion = reduceMotion
         let feed = engine
-        slot.advanceAtEnd = { [weak feed] in
+        let advanceWork: @MainActor () -> Bool = { [weak feed] in
             guard let feed, autoAdvanceEnabled.wrappedValue, feed.rawIndex == feed.settledIndex else { return false }
             let next = feed.rawIndex + 1
             guard feed.items.indices.contains(next) else { feed.loadNextPage(); return false }
@@ -673,6 +686,9 @@ private struct ImmersiveDeck: View {
             }
             return true
         }
+        engine.onAlbumCycleEnd = advanceWork
+        guard let slot, current.workType == .video else { return }
+        slot.advanceAtEnd = advanceWork
     }
 
     private func stepSlide(_ direction: Int) {
@@ -685,8 +701,11 @@ private struct ImmersiveDeck: View {
     }
 
     private func togglePlayback() {
-        if current.workType == .video || engine.audio.liveIsPlaying { engine.setUserPaused(!engine.isUserPaused) }
-        else { controls.toggleMusic() }
+        if current.workType == .video || engine.isCurrentLiveAlbum || album?.bgm != nil {
+            engine.setUserPaused(!engine.isUserPaused)
+        } else {
+            controls.toggleMusic()
+        }
     }
 
     private func key(_ press: KeyPress) -> KeyPress.Result {

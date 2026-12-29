@@ -40,7 +40,13 @@ public final class ImmersiveFeedEngine {
     public private(set) var authEpoch: UInt64
     public private(set) var isUserPaused = false
     public private(set) var slideIndex = 0
+    public private(set) var isSlideLocked = false
+    public private(set) var slideDwellProgress: Double = 0
     public let audio = AlbumAudioCoordinator()
+    @ObservationIgnored public var onAlbumCycleEnd: (@MainActor () -> Bool)?
+
+    private static let staticSlideDwell: Duration = .seconds(3)
+    private static let staticSlideTickCount = 30
 
     private struct Binding: Equatable {
         let workID: RecordID
@@ -74,9 +80,14 @@ public final class ImmersiveFeedEngine {
     private var activeDetailTasks = 0
     private var pageTask: Task<Void, Never>?
     private var settleTask: Task<Void, Never>?
+    private var dwellTask: Task<Void, Never>?
+    private var dwellKey: (workID: RecordID, slideIndex: Int)?
     private var imageTasks: [String: Task<Void, Never>] = [:]
     private var overrides: Set<RecordID> = []
+    private var failedLiveAssetIDs: Set<RecordID> = []
+    private var failedBGMAssetID: RecordID?
     private var liveSlideAsset: AssetView?
+    private var autoInitializedWorkID: RecordID?
     private var backgrounded = false
     private var stopped = false
     private var constrained = false
@@ -112,6 +123,11 @@ public final class ImmersiveFeedEngine {
     public var currentWorkID: RecordID { items[settledIndex].id }
     public var isStopped: Bool { stopped }
 
+    public var isCurrentLiveAlbum: Bool {
+        guard let detail = details[currentWorkID], archiveCanPlay(detail.summary) else { return false }
+        return isLiveAlbumDetail(detail)
+    }
+
     public func start() { refreshWindow() }
 
     public func playerSlot(for workID: RecordID) -> (any PlayerSlotManaging)? {
@@ -130,6 +146,7 @@ public final class ImmersiveFeedEngine {
     public func select(index: Int) {
         guard !stopped, items.indices.contains(index), rawIndex != index else { return }
         rawIndex = index
+        cancelDwell()
         pauseSlots()
         settleTask?.cancel()
         let clock = clock
@@ -142,6 +159,14 @@ public final class ImmersiveFeedEngine {
 
     public func setUserPaused(_ value: Bool) {
         isUserPaused = value
+        if value {
+            cancelDwell()
+        } else if isCurrentLiveAlbum {
+            isSlideLocked = false
+            if liveSlideAsset == nil {
+                activateCurrentSlide(resetProgress: true)
+            }
+        }
         syncPlayers()
     }
 
@@ -151,24 +176,73 @@ public final class ImmersiveFeedEngine {
     }
 
     public func selectSlide(_ index: Int) {
-        guard index != slideIndex else { return }
-        slideIndex = max(0, index)
+        let clamped: Int
+        if let detail = details[currentWorkID] {
+            let count = LiveAlbumMatcher.build(from: detail.mediaAssets).slides.count
+            clamped = count > 0 ? min(max(0, index), count - 1) : max(0, index)
+        } else {
+            clamped = max(0, index)
+        }
+        isSlideLocked = true
+        cancelDwell()
+        if clamped != slideIndex {
+            slideIndex = clamped
+            slideDwellProgress = 0
+            liveSlideAsset = nil
+            audio.slideChanged()
+            if !isUserPaused, isCurrentLiveAlbum {
+                activateCurrentSlide(resetProgress: true)
+            }
+        } else if !isUserPaused, isCurrentLiveAlbum, liveSlideAsset == nil {
+            activateCurrentSlide(resetProgress: true)
+        }
+        syncPlayers()
+    }
+
+    public func lockSlide() {
+        isSlideLocked = true
+        cancelDwell()
         liveSlideAsset = nil
-        audio.slideChanged()
+        audio.deactivateLive()
+        slideDwellProgress = 1
+        syncPlayers()
+    }
+
+    public func resumeAutoSlide() {
+        isSlideLocked = false
+        isUserPaused = false
+        if isCurrentLiveAlbum, liveSlideAsset == nil {
+            activateCurrentSlide(resetProgress: true)
+        }
         syncPlayers()
     }
 
     public func setLiveActive(_ active: Bool) {
+        if !active {
+            isSlideLocked = true
+            cancelDwell()
+            liveSlideAsset = nil
+            audio.deactivateLive()
+            slideDwellProgress = 1
+            syncPlayers()
+            return
+        }
+        isUserPaused = false
+        cancelDwell()
+        if let detail = details[currentWorkID], isLiveAlbumDetail(detail), archiveCanPlay(detail.summary),
+           let video = playableLiveVideo(in: detail, at: slideIndex) {
+            let alreadyBound = liveSlideAsset?.id == video.id
+            liveSlideAsset = video
+            audio.activateLive()
+            slideDwellProgress = 0
+            syncPlayers()
+            if alreadyBound {
+                playerSlot(for: currentWorkID)?.restartFromBeginning()
+            }
+            return
+        }
         liveSlideAsset = nil
         audio.deactivateLive()
-        if active, let detail = details[currentWorkID], detail.summary.workType == .liveAlbum,
-           archiveCanPlay(detail.summary) {
-            let slides = LiveAlbumMatcher.build(from: detail.mediaAssets).slides
-            if slides.indices.contains(slideIndex), let video = slides[slideIndex].liveVideo, playable(video) {
-                liveSlideAsset = video
-                audio.activateLive()
-            }
-        }
         syncPlayers()
     }
 
@@ -179,6 +253,7 @@ public final class ImmersiveFeedEngine {
 
     public func allowCodecOverride(_ assetID: RecordID) {
         overrides.insert(assetID)
+        failedLiveAssetIDs.remove(assetID)
         for index in bindings.indices where bindings[index]?.assetID == assetID
             && (players[index] as? AVPlayerSlot)?.failure != nil {
             reset(index)
@@ -209,6 +284,8 @@ public final class ImmersiveFeedEngine {
     public func updateAuthEpoch(_ epoch: UInt64) {
         guard authEpoch != epoch else { return }
         authEpoch = epoch
+        failedLiveAssetIDs.removeAll()
+        failedBGMAssetID = nil
         resetPlayers()
         invalidate()
     }
@@ -249,6 +326,7 @@ public final class ImmersiveFeedEngine {
         guard value != backgrounded else { return }
         backgrounded = value
         if value {
+            cancelDwell()
             resetPlayers()
             cancelDetails()
             imageTasks.values.forEach { $0.cancel() }
@@ -286,6 +364,7 @@ public final class ImmersiveFeedEngine {
     private func cancelLoading() {
         settleTask?.cancel()
         pageTask?.cancel()
+        cancelDwell()
         settleTask = nil
         pageTask = nil
         isLoadingMore = false
@@ -328,13 +407,19 @@ public final class ImmersiveFeedEngine {
         guard !stopped, index == rawIndex else { return }
         if abs(index - settledIndex) > 2 { resetPlayers() }
         if index != settledIndex {
+            cancelDwell()
             audio.reset()
             liveSlideAsset = nil
             slideIndex = 0
+            isSlideLocked = false
+            slideDwellProgress = 0
             isUserPaused = false
             bgmBinding = nil
             bgm.reset()
             wantsBGM = true
+            failedLiveAssetIDs.removeAll()
+            failedBGMAssetID = nil
+            autoInitializedWorkID = nil
         }
         settledIndex = index
         constrained = false
@@ -421,10 +506,114 @@ public final class ImmersiveFeedEngine {
         !work.isStub && (work.archiveStatus == .archived || work.archiveStatus == .partial)
     }
 
+    private func isLiveAlbumDetail(_ detail: WorkDetail) -> Bool {
+        detail.summary.workType == .liveAlbum
+            || detail.mediaAssets.contains(where: { $0.role == .livePhotoVideo && $0.status == .ready })
+    }
+
+    private func playableLiveVideo(in detail: WorkDetail, at index: Int) -> AssetView? {
+        let slides = LiveAlbumMatcher.build(from: detail.mediaAssets).slides
+        guard slides.indices.contains(index), let video = slides[index].liveVideo,
+              !failedLiveAssetIDs.contains(video.id), playable(video) else { return nil }
+        return video
+    }
+
+    private func activateCurrentSlide(resetProgress: Bool) {
+        if resetProgress { slideDwellProgress = 0 }
+        guard let detail = details[currentWorkID], archiveCanPlay(detail.summary), isLiveAlbumDetail(detail) else {
+            liveSlideAsset = nil
+            audio.deactivateLive()
+            return
+        }
+        if let video = playableLiveVideo(in: detail, at: slideIndex) {
+            liveSlideAsset = video
+            audio.activateLive()
+        } else {
+            liveSlideAsset = nil
+            audio.deactivateLive()
+        }
+    }
+
+    private func ensureLiveAutoInitialized() {
+        guard rawIndex == settledIndex, !isUserPaused, !backgrounded, !stopped,
+              autoInitializedWorkID != currentWorkID,
+              let detail = details[currentWorkID], archiveCanPlay(detail.summary),
+              isLiveAlbumDetail(detail) else { return }
+        autoInitializedWorkID = currentWorkID
+        if !isSlideLocked {
+            activateCurrentSlide(resetProgress: true)
+        }
+    }
+
+    private func advanceAutoSlide() {
+        guard !stopped, !backgrounded, !isUserPaused, !isSlideLocked, rawIndex == settledIndex,
+              let detail = details[currentWorkID], archiveCanPlay(detail.summary),
+              isLiveAlbumDetail(detail) else { return }
+        let slides = LiveAlbumMatcher.build(from: detail.mediaAssets).slides
+        guard slides.count > 1 else { return }
+        cancelDwell()
+        if slideIndex + 1 < slides.count {
+            slideIndex += 1
+        } else if onAlbumCycleEnd?() == true {
+            return
+        } else {
+            slideIndex = 0
+        }
+        audio.slideChanged()
+        activateCurrentSlide(resetProgress: true)
+        syncPlayers()
+    }
+
+    private func handleLiveItemEnded(workID: RecordID, assetID: RecordID) -> Bool {
+        guard !stopped, !backgrounded, !isUserPaused, rawIndex == settledIndex,
+              workID == currentWorkID, liveSlideAsset?.id == assetID else { return true }
+        if isSlideLocked {
+            // Manually stopped on this slide: finish once and stay cleanly on this slide.
+            liveSlideAsset = nil
+            audio.deactivateLive()
+            slideDwellProgress = 1
+            syncPlayers()
+            return true
+        }
+        guard let detail = details[currentWorkID] else { return true }
+        let slides = LiveAlbumMatcher.build(from: detail.mediaAssets).slides
+        if slides.count <= 1 {
+            if onAlbumCycleEnd?() == true { return true }
+            return false // Loop single live photo seamlessly.
+        }
+        advanceAutoSlide()
+        return true
+    }
+
+    private func handleLiveFailure(workID: RecordID, assetID: RecordID) {
+        guard !stopped, workID == currentWorkID, liveSlideAsset?.id == assetID else { return }
+        failedLiveAssetIDs.insert(assetID)
+        liveSlideAsset = nil
+        audio.deactivateLive()
+        syncPlayers()
+    }
+
+    private func handleBGMFailure(workID: RecordID, assetID: RecordID) {
+        guard !stopped, workID == currentWorkID, bgmBinding?.assetID == assetID else { return }
+        failedBGMAssetID = assetID
+        syncPlayers()
+    }
+
+    private func resolvedBGMAsset() -> AssetView? {
+        details[currentWorkID].flatMap { detail -> AssetView? in
+            guard archiveCanPlay(detail.summary),
+                  detail.summary.workType == .imageAlbum || detail.summary.workType == .liveAlbum else { return nil }
+            guard let asset = LiveAlbumMatcher.build(from: detail.mediaAssets).bgm,
+                  asset.id != failedBGMAssetID else { return nil }
+            return asset
+        }
+    }
+
     private func slotAsset(_ index: Int) -> AssetView? {
         guard let detail = details[items[index].id], archiveCanPlay(detail.summary) else { return nil }
         if index == settledIndex, let liveSlideAsset,
-           let live = detail.mediaAssets.first(where: { $0.id == liveSlideAsset.id }), playable(live) {
+           let live = detail.mediaAssets.first(where: { $0.id == liveSlideAsset.id }),
+           !failedLiveAssetIDs.contains(live.id), playable(live) {
             return live
         }
         guard detail.summary.workType == .video else { return nil }
@@ -433,6 +622,16 @@ public final class ImmersiveFeedEngine {
 
     private func syncPlayers() {
         guard !stopped, !backgrounded, rawIndex == settledIndex else { return }
+        ensureLiveAutoInitialized()
+
+        // 1. Update BGM audio coordination state BEFORE configuring live video slots so live audio never bleeds over BGM.
+        let bgmAsset = resolvedBGMAsset()
+        let bgmShouldPlay = bgmAsset != nil && wantsBGM
+        if audio.bgmIsPlaying != bgmShouldPlay {
+            audio.setBGMPlaying(bgmShouldPlay)
+        }
+
+        // 2. Bind and configure video / live photo slots.
         let candidates = offsets(constrained ? [0] : [0, 1, -1]).compactMap { index -> (Int, AssetView, Binding)? in
             guard let asset = slotAsset(index), let path = asset.streamURL else { return nil }
             return (index, asset, Binding(workID: items[index].id, assetID: asset.id, path: path, epoch: authEpoch))
@@ -448,23 +647,39 @@ public final class ImmersiveFeedEngine {
             }
             let position: PlayerSlotPosition = index == settledIndex ? .current : (index < settledIndex ? .previous : .next)
             let live = asset.role == .livePhotoVideo
+            if live {
+                let workID = binding.workID
+                let assetID = asset.id
+                players[slot].onItemEnded = { [weak self] in
+                    self?.handleLiveItemEnded(workID: workID, assetID: assetID) ?? true
+                }
+                players[slot].onFailure = { [weak self] failedWorkID, _ in
+                    self?.handleLiveFailure(workID: failedWorkID, assetID: assetID)
+                }
+            } else {
+                players[slot].onItemEnded = nil
+                players[slot].onFailure = nil
+            }
             let muted = position != .current || audio.globalMuted || (live && !audio.liveAudible)
             // Mute BGM first whenever a live video is about to become audible.
-            if live && !muted { bgm.configure(position: .current, muted: true, playing: wantsBGM && !isUserPaused) }
+            if live && !muted { bgm.configure(position: .current, muted: true, playing: bgmShouldPlay && !isUserPaused) }
             players[slot].configure(position: position, muted: muted, playing: position == .current && !backgrounded && !isUserPaused)
         }
-        syncBGM()
+
+        // 3. Bind and configure continuous BGM slot.
+        syncBGM(asset: bgmAsset)
+
+        // 4. Maintain static slide dwell timer when auto-playing mixed live albums.
+        syncStaticDwell()
     }
 
-    private func syncBGM() {
-        let asset = details[currentWorkID].flatMap { detail -> AssetView? in
-            guard archiveCanPlay(detail.summary),
-                  detail.summary.workType == .imageAlbum || detail.summary.workType == .liveAlbum else { return nil }
-            return LiveAlbumMatcher.build(from: detail.mediaAssets).bgm
-        }
+    private func syncBGM(asset: AssetView?) {
         guard let asset, let path = asset.streamURL else {
-            if bgmBinding != nil { bgm.reset(); bgmBinding = nil }
-            if audio.bgmIsPlaying { audio.setBGMPlaying(false) }
+            if bgmBinding != nil {
+                bgm.onFailure = nil
+                bgm.reset()
+                bgmBinding = nil
+            }
             return
         }
         let binding = Binding(workID: currentWorkID, assetID: asset.id, path: path, epoch: authEpoch)
@@ -472,11 +687,59 @@ public final class ImmersiveFeedEngine {
             bgmBinding = binding
             bgm.bind(workID: currentWorkID, asset: asset, authEpoch: authEpoch)
         }
-        if audio.bgmIsPlaying != wantsBGM { audio.setBGMPlaying(wantsBGM) }
+        let assetID = asset.id
+        bgm.onFailure = { [weak self] failedWorkID, _ in
+            self?.handleBGMFailure(workID: failedWorkID, assetID: assetID)
+        }
         if !audio.liveAudible, audio.liveIsPlaying, let slot = playerSlot(for: currentWorkID) {
             slot.configure(position: .current, muted: true, playing: !backgrounded && !isUserPaused)
         }
         bgm.configure(position: .current, muted: !audio.bgmAudible, playing: wantsBGM && !isUserPaused)
+    }
+
+    private func syncStaticDwell() {
+        guard !stopped, !backgrounded, !isUserPaused, !isSlideLocked, rawIndex == settledIndex,
+              liveSlideAsset == nil,
+              let detail = details[currentWorkID], archiveCanPlay(detail.summary),
+              isLiveAlbumDetail(detail) else {
+            cancelDwell()
+            return
+        }
+        let slides = LiveAlbumMatcher.build(from: detail.mediaAssets).slides
+        guard slides.count > 1 else {
+            cancelDwell()
+            return
+        }
+        let targetKey = (workID: currentWorkID, slideIndex: slideIndex)
+        if let existing = dwellKey, existing.workID == targetKey.workID, existing.slideIndex == targetKey.slideIndex,
+           dwellTask != nil {
+            return
+        }
+        cancelDwell()
+        dwellKey = targetKey
+        slideDwellProgress = 0
+        let clock = clock
+        let ticks = Self.staticSlideTickCount
+        let step = Self.staticSlideDwell / ticks
+        dwellTask = Task { [weak self] in
+            for tick in 1...ticks {
+                do { try await clock.sleep(step) } catch { return }
+                guard !Task.isCancelled, let self,
+                      self.dwellKey?.workID == targetKey.workID,
+                      self.dwellKey?.slideIndex == targetKey.slideIndex else { return }
+                self.slideDwellProgress = Double(tick) / Double(ticks)
+            }
+            guard !Task.isCancelled, let self,
+                  self.dwellKey?.workID == targetKey.workID,
+                  self.dwellKey?.slideIndex == targetKey.slideIndex else { return }
+            self.advanceAutoSlide()
+        }
+    }
+
+    private func cancelDwell() {
+        dwellTask?.cancel()
+        dwellTask = nil
+        dwellKey = nil
     }
 
     private func prefetchImages() {
@@ -497,6 +760,8 @@ public final class ImmersiveFeedEngine {
     }
 
     private func reset(_ slot: Int) {
+        players[slot].onItemEnded = nil
+        players[slot].onFailure = nil
         players[slot].reset()
         bindings[slot] = nil
     }
@@ -507,10 +772,13 @@ public final class ImmersiveFeedEngine {
     }
 
     private func resetPlayers() {
+        cancelDwell()
         for index in players.indices { reset(index) }
+        bgm.onFailure = nil
         bgm.reset()
         bgmBinding = nil
         liveSlideAsset = nil
+        autoInitializedWorkID = nil
         audio.reset()
     }
 }

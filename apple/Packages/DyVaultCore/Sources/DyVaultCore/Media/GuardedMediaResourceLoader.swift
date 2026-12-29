@@ -107,7 +107,9 @@ final class GuardedMediaResourceLoader: NSObject, @preconcurrency AVAssetResourc
     private func fillInformation(_ request: AVAssetResourceLoadingRequest, response: HTTPURLResponse) {
         if response.statusCode == 200 || response.statusCode == 206 { lastError = nil }
         guard let info = request.contentInformationRequest else { return }
-        if let mime = response.mimeType { info.contentType = UTType(mimeType: mime)?.identifier }
+        if let mime = response.mimeType?.lowercased() {
+            info.contentType = Self.resolveContentType(for: mime)
+        }
         if let range = response.value(forHTTPHeaderField: "Content-Range"),
            let total = range.split(separator: "/").last.flatMap({ Int64($0) }) {
             info.contentLength = total
@@ -115,5 +117,25 @@ final class GuardedMediaResourceLoader: NSObject, @preconcurrency AVAssetResourc
             info.contentLength = response.expectedContentLength
         }
         info.isByteRangeAccessSupported = response.value(forHTTPHeaderField: "Accept-Ranges") == "bytes"
+    }
+
+    static func resolveContentType(for mime: String) -> String? {
+        let normalized = mime.split(separator: ";", maxSplits: 1).first
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
+        switch normalized {
+        case "audio/m4a", "audio/x-m4a", "audio/mp4":
+            return UTType.mpeg4Audio.identifier
+        case "audio/mp3", "audio/mpeg":
+            return UTType.mp3.identifier
+        case "video/mp4":
+            return UTType.mpeg4Movie.identifier
+        case "video/quicktime":
+            return UTType.quickTimeMovie.identifier
+        default:
+            guard !normalized.isEmpty, let type = UTType(mimeType: normalized), !type.isDynamic else {
+                return nil
+            }
+            return type.identifier
+        }
     }
 }

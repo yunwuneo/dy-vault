@@ -83,7 +83,13 @@ struct WorkDetailView: View {
         }
         .task {
             stageFocused = true
-            do { playback = try DetailPlayback(session: session) }
+            do {
+                let controller = try DetailPlayback(session: session)
+                controller.onAdvanceSlide = { next in
+                    slideIndex = next
+                }
+                playback = controller
+            }
             catch { issue = vaultErrorMessage(error) }
         }
         .onChange(of: compact, initial: true) { _, compact in
@@ -111,7 +117,6 @@ struct WorkDetailView: View {
             if wasOffline && !isOffline { refreshID += 1 }
             if isOffline { pictureInPicture.detach() }
         }
-        .onChange(of: slideIndex) { playback?.setLive(nil) }
         .onDisappear { pictureInPicture.detach(); playback?.release() }
         #if os(iOS)
         .modifier(WorkAudioSessionModifier(audible: playback?.audible == true, pause: pauseAudio))
@@ -121,9 +126,20 @@ struct WorkDetailView: View {
     private struct DetailLoad: Equatable { let id: RecordID; let revision: Int; let epoch: UInt64; let accountID: RecordID? }
     private struct PlaybackScope: Equatable { let detail: WorkDetail?; let epoch: UInt64; let active: Bool }
 
+    private var manualSlideBinding: Binding<Int> {
+        Binding(
+            get: { slideIndex },
+            set: { next in
+                slideIndex = next
+                playback?.selectSlide(next, manual: true)
+            }
+        )
+    }
+
     private var stage: some View {
         MediaStageView(workspace: workspace, summary: summary, detail: current, active: mediaActive,
-                       storageOffline: storageFailure, slideIndex: $slideIndex, zoom: $zoom, controls: stageControls, showRaw: showRaw)
+                       storageOffline: storageFailure, slideIndex: manualSlideBinding, zoom: $zoom, controls: stageControls, showRaw: showRaw,
+                       tap: playback?.isLiveAlbum == true ? { playback?.setPlaying(!(playback?.playing ?? false)) } : nil)
             .id(selectedID)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black.ignoresSafeArea())
@@ -305,12 +321,21 @@ struct WorkDetailView: View {
     private var stageControls: MediaStageControls {
         guard let playback else { return .init(fullScreen: toggleFullScreen) }
         return .init(video: playback.video, bgm: playback.bgm, muted: playback.audio.globalMuted,
-                     playing: playback.playing, musicPlaying: playback.audio.bgmIsPlaying,
-                     livePlaying: playback.audio.liveIsPlaying, attempted: playback.attempted, pictureInPicture: pictureInPicture,
+                     playing: playback.playing, musicPlaying: playback.audio.bgmIsPlaying && playback.playing,
+                     livePlaying: playback.audio.liveIsPlaying,
+                     isLiveAlbum: playback.isLiveAlbum, slideLocked: playback.isSlideLocked,
+                     slideProgress: playback.slideDwellProgress,
+                     attempted: playback.attempted, pictureInPicture: pictureInPicture,
                      togglePlay: { playback.setPlaying(!playback.playing) },
                      toggleMute: { playback.setMuted(!playback.audio.globalMuted) },
-                     toggleMusic: { playback.setBGMPlaying(!playback.audio.bgmIsPlaying) },
-                     setLive: { playback.setLive($0) }, attempt: { playback.tryPlayback($0) }, fullScreen: toggleFullScreen)
+                     toggleMusic: {
+                         if !playback.playing { playback.setPlaying(true) }
+                         playback.setBGMPlaying(!playback.audio.bgmIsPlaying)
+                     },
+                     setLive: { playback.setLive($0) },
+                     lockSlide: { playback.lockSlide() },
+                     resumeAutoSlide: { playback.resumeAutoSlide() },
+                     attempt: { playback.tryPlayback($0) }, fullScreen: toggleFullScreen)
     }
 
     private func fetch() async {
@@ -383,7 +408,11 @@ struct WorkDetailView: View {
     private func moveSlide(_ direction: Int) {
         guard let current else { return }
         let album = LiveAlbumMatcher.build(from: current.mediaAssets)
-        if album.slides.indices.contains(slideIndex + direction) { slideIndex += direction }
+        if album.slides.indices.contains(slideIndex + direction) {
+            let next = slideIndex + direction
+            slideIndex = next
+            playback?.selectSlide(next, manual: true)
+        }
     }
 
     private func toggleFullScreen() {
@@ -416,7 +445,7 @@ struct WorkDetailView: View {
         guard press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
         switch press.key {
         case .space:
-            if summary?.workType == .video { stageControls.togglePlay() }
+            if summary?.workType == .video || playback?.isLiveAlbum == true { stageControls.togglePlay() }
             else { stageControls.toggleMusic() }
         case "m": stageControls.toggleMute()
         case "f": toggleFullScreen()

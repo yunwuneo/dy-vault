@@ -21,7 +21,7 @@ struct AlbumStageView: View {
     private var slide: AlbumSlideItem {
         album.slides[min(max(0, index), album.slides.count - 1)]
     }
-    private var live: AssetView? { work.workType == .liveAlbum ? slide.liveVideo : nil }
+    private var live: AssetView? { slide.liveVideo }
     private var scale: CGFloat { min(4, max(1, zoom * magnification)) }
 
     var body: some View {
@@ -37,7 +37,11 @@ struct AlbumStageView: View {
         .onChange(of: slide.id) { resetSlide() }
         .onChange(of: active) { if !active { resetSlide() } }
         .onChange(of: scale > 1.05) { _, enlarged in
-            if !enlarged { pan = .zero }
+            if enlarged {
+                controls.lockSlide()
+            } else {
+                pan = .zero
+            }
         }
         .onChange(of: controls.livePlaying) { _, playing in
             if playing { zoom = 1; pan = .zero }
@@ -77,7 +81,11 @@ struct AlbumStageView: View {
                     if !controls.livePlaying { state = value.magnification }
                 }
                 .onEnded { value in
-                    if !controls.livePlaying { zoom = min(4, max(1, zoom * value.magnification)) }
+                    if !controls.livePlaying {
+                        let next = min(4, max(1, zoom * value.magnification))
+                        if next > 1.05 { controls.lockSlide() }
+                        zoom = next
+                    }
                 })
             .simultaneousGesture(DragGesture(minimumDistance: 14)
                 .updating($dragging) { value, state, _ in
@@ -99,7 +107,9 @@ struct AlbumStageView: View {
                 })
             .onTapGesture(count: 2) {
                 guard !controls.livePlaying else { return }
-                zoom = zoom > 1.05 ? 1 : 2
+                let next: CGFloat = zoom > 1.05 ? 1 : 2
+                if next > 1.05 { controls.lockSlide() }
+                zoom = next
                 pan = .zero
             }
             .onTapGesture { tap?() }
@@ -117,16 +127,55 @@ struct AlbumStageView: View {
                 if !immersive {
                     VaultGlassGroup(spacing: 8) {
                         HStack(spacing: 8) {
+                            if controls.isLiveAlbum && album.slides.count > 1 {
+                                let autoRunning = !controls.slideLocked && controls.playing
+                                Button {
+                                    if autoRunning { controls.lockSlide() }
+                                    else { zoom = 1; pan = .zero; controls.resumeAutoSlide() }
+                                } label: {
+                                    Label(autoRunning ? "自动连播" : "已停在当前页",
+                                          systemImage: autoRunning ? "pause.fill" : "play.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 9)
+                                        .vaultHitTarget()
+                                }
+                                .buttonStyle(.plain)
+                                .vaultGlass(in: .capsule, variant: .clear,
+                                            tint: autoRunning ? VaultColors.accent.opacity(0.35) : nil,
+                                            interactive: true)
+                            }
                             if let live { liveControl(live) }
                             stageButton(zoom > 1.05 ? "还原缩放" : "放大", icon: zoom > 1.05 ? "minus.magnifyingglass" : "plus.magnifyingglass") {
-                                zoom = zoom > 1.05 ? 1 : 2
+                                if zoom <= 1.05 {
+                                    controls.lockSlide()
+                                    zoom = 2
+                                } else {
+                                    zoom = 1
+                                }
                                 pan = .zero
-                            }.disabled(controls.livePlaying)
+                            }
                         }
                     }
                     .padding(12)
                     .padding(.top, 48)
                     .background { VaultColors.overlayScrimTop.allowsHitTesting(false) }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if !immersive && controls.isLiveAlbum && album.slides.count > 1 {
+                    AlbumSegmentedProgressBar(
+                        slideCount: album.slides.count,
+                        currentIndex: index,
+                        isLiveAlbum: controls.isLiveAlbum,
+                        slideLocked: controls.slideLocked,
+                        livePlaying: controls.livePlaying && controls.playing,
+                        dwellProgress: controls.slideProgress,
+                        videoPlayer: controls.video?.player,
+                        passive: false,
+                        onSelect: { selected in index = selected }
+                    )
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 6)
                 }
             }
         }

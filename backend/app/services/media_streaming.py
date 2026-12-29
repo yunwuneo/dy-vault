@@ -13,7 +13,7 @@ from app.api.errors import AppError
 from app.db.models import MediaAsset, Work
 from app.repositories.works_repo import WorksRepository
 from app.storage.atomic import run_file_io
-from app.storage.layout import LibraryLayout
+from app.storage.layout import LibraryLayout, canonical_mime_type
 from app.storage.manager import StorageUnavailableError
 
 _RANGE = re.compile(r"bytes=([0-9]{0,20})-([0-9]{0,20})", re.IGNORECASE)
@@ -122,15 +122,16 @@ class MediaStreaming:
                 headers["Content-Range"] = f"bytes {start}-{end}/{size}"
             length = end - start + 1
             headers["Content-Length"] = str(length)
+            media_type = canonical_mime_type(path.suffix, asset.mime_type)
             if method == "HEAD":
-                return Response(status_code=status, headers=headers, media_type=asset.mime_type)
+                return Response(status_code=status, headers=headers, media_type=media_type)
             active_lease = lease.pop_all()
             return _MediaResponse(
                 self._chunks(path, start, length, layout.root, active_lease),
                 lease=active_lease,
                 status_code=status,
                 headers=headers,
-                media_type=asset.mime_type,
+                media_type=media_type,
             )
 
     async def _chunks(

@@ -5,24 +5,47 @@ import SwiftUI
 
 private final class AudioSessionWorker: Sendable {
     private let queue = DispatchQueue(label: "com.dyvault.audio-session", qos: .userInitiated)
-    private let desired = OSAllocatedUnfairLock(initialState: false)
-    private let applied = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    private struct State: Sendable {
+        var desired = false
+        var applied: Bool?
+        var generation: UInt64 = 0
+    }
 
     func schedule(audible: Bool) {
-        desired.withLock { $0 = audible }
-        queue.async { [self] in
-            let target = desired.withLock { $0 }
-            let previous = applied.withLock { $0 }
-            guard previous != target else { return }
-            let session = AVAudioSession.sharedInstance()
-            if target {
-                try? session.setCategory(.playback, mode: .moviePlayback)
-                try? session.setActive(true)
-            } else {
-                try? session.setActive(false, options: .notifyOthersOnDeactivation)
-                try? session.setCategory(.ambient)
+        let token = state.withLock { s -> UInt64 in
+            s.desired = audible
+            s.generation &+= 1
+            return s.generation
+        }
+
+        if audible {
+            queue.async { [self] in
+                applyIfNeeded(target: true, token: token)
             }
-            applied.withLock { $0 = target }
+        } else {
+            // Debounce deactivation so brief scroll settles between works do not thrash CoreAudio HAL and silence BGM.
+            queue.asyncAfter(deadline: .now() + .milliseconds(350)) { [self] in
+                applyIfNeeded(target: false, token: token)
+            }
+        }
+    }
+
+    private func applyIfNeeded(target: Bool, token: UInt64) {
+        let shouldApply = state.withLock { s -> Bool in
+            guard s.generation == token, s.desired == target, s.applied != target else { return false }
+            s.applied = target
+            return true
+        }
+        guard shouldApply else { return }
+        let session = AVAudioSession.sharedInstance()
+        if target {
+            try? session.setCategory(.playback, mode: .moviePlayback)
+            try? session.setActive(true)
+        } else {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            try? session.setCategory(.ambient)
         }
     }
 }

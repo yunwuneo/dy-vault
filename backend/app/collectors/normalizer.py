@@ -86,8 +86,27 @@ def _urls(value: Any) -> list[str]:
     )
 
 
+def _music_urls(value: Any) -> list[str]:
+    urls = _urls(value)
+    if urls:
+        return urls
+    uri = _text(_obj(value).get("uri"))
+    if uri and uri.lower().startswith(("http://", "https://")):
+        return [uri]
+    return []
+
+
 def _first_address(*addresses: Any) -> dict[str, Any]:
     return next((address for address in addresses if _urls(address)), {})
+
+
+def _music_address(raw_item: dict[str, Any], music: dict[str, Any]) -> dict[str, Any]:
+    added = _obj(raw_item.get("added_sound_music_info"))
+    for candidate in (music.get("play_url"), music.get("audio_track"), added.get("play_url")):
+        urls = _music_urls(candidate)
+        if urls:
+            return {"url_list": urls}
+    return {}
 
 
 def _asset(
@@ -362,7 +381,7 @@ def normalize_aweme_item(
         avatar = _first_address(
             author.get("avatar_larger"), author.get("avatar_medium"), author.get("avatar_thumb")
         )
-        music_address = _obj(music.get("play_url"))
+        music_address = _music_address(raw_item, music)
         if _urls(music_address):
             media.append(
                 _asset("audio_bgm", 0, music_address, headers, duration_ms=music_duration_ms)

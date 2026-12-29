@@ -44,6 +44,12 @@ import Testing
         #expect(CodecCompatibility.check(codec: name, supports: { _ in false }) == .unsupportedVVC)
         #expect(CodecCompatibility.check(codec: name, allowOverride: true, supports: { _ in false }).canPlay)
     }
+    #expect(GuardedMediaResourceLoader.resolveContentType(for: "audio/m4a") == "public.mpeg-4-audio")
+    #expect(GuardedMediaResourceLoader.resolveContentType(for: "audio/x-m4a") == "public.mpeg-4-audio")
+    #expect(GuardedMediaResourceLoader.resolveContentType(for: "audio/mp4") == "public.mpeg-4-audio")
+    #expect(GuardedMediaResourceLoader.resolveContentType(for: "audio/mp3") == "public.mp3")
+    #expect(GuardedMediaResourceLoader.resolveContentType(for: "audio/mpeg") == "public.mp3")
+    #expect(GuardedMediaResourceLoader.resolveContentType(for: "application/x-unknown-dyvault") == nil)
     #expect(ContentDispositionParser.filename("attachment; filename*=UTF-8''..%2F%EF%BC%88a%EF%BC%89.jpg", fallback: "a.jpg") == "（a）.jpg")
     #expect(ContentDispositionParser.filename("attachment; filename=\"../\"", fallback: "9_video_primary.mp4") == "9_video_primary.mp4")
     let assets: [AssetView] = try [

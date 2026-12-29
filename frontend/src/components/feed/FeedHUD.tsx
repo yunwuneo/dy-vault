@@ -1,4 +1,4 @@
-import { ChevronLeft, CircleDot, Clock, Ellipsis, Heart, Info, Music2, RefreshCw, Shuffle, Star, Volume2, VolumeX } from 'lucide-react'
+import { ChevronLeft, CircleDot, Clock, Ellipsis, Heart, Info, Music2, Play, RefreshCw, Shuffle, Star, Volume2, VolumeX } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { WorkDetail, WorkSummary } from '../../api/types'
 import { formatCompact } from '../../utils/format'
@@ -110,9 +110,17 @@ export function FeedHUD({
   hasLiveVideo,
   livePlaying,
   onToggleLive,
+  slideCount,
+  slideIndex,
+  slideLocked,
+  paused,
+  isLiveAlbum,
+  onResumeAutoSlide,
   hasBgm,
   bgmPlaying,
+  audioBlocked,
   onToggleBgm,
+  onUnlockAudio,
   onOpenAuthor,
   onOpenDetails,
   onOpenMore,
@@ -132,9 +140,17 @@ export function FeedHUD({
   hasLiveVideo: boolean
   livePlaying: boolean
   onToggleLive: () => void
+  slideCount: number
+  slideIndex: number
+  slideLocked: boolean
+  paused: boolean
+  isLiveAlbum: boolean
+  onResumeAutoSlide?: () => void
   hasBgm: boolean
   bgmPlaying: boolean
+  audioBlocked: boolean
   onToggleBgm: () => void
+  onUnlockAudio?: () => void
   onOpenAuthor: () => void
   onOpenDetails: () => void
   onOpenMore: () => void
@@ -149,6 +165,8 @@ export function FeedHUD({
   const avatarSrc = mediaUrl(work.author_avatar_url)
   const digg = diggCount !== undefined ? diggCount : (detail?.statistics?.digg ?? work.digg_count)
   const collect = collectCount !== undefined ? collectCount : (detail?.statistics?.collect ?? work.collect_count)
+  const musicLabel = [detail?.music?.title ?? work.music_title, detail?.music?.author ?? detail?.music_author]
+    .filter(Boolean).join(' · ')
 
   useEffect(() => {
     const el = descRef.current
@@ -160,12 +178,57 @@ export function FeedHUD({
     return () => observer.disconnect()
   }, [desc, expanded])
 
-  const showAudioSlot = isVideo || hasLiveVideo || hasBgm
+  const showAudioSlot = isVideo || hasBgm || hasLiveVideo
+  const bgmAudible = hasBgm && bgmPlaying && !muted && !audioBlocked
+  const showAlbumPills = hasLiveVideo || slideCount > 1 || (audioBlocked && !muted && !paused)
 
   return (
     <div className="feed-hud">
       {/* Left info: strictly <= 3 lines */}
       <div className="feed-info" onClick={(e) => e.stopPropagation()}>
+        {showAlbumPills && (
+          <div className="feed-status-pills">
+            {hasLiveVideo && (
+              <button
+                type="button"
+                className={`feed-live-pill${livePlaying && !paused ? ' is-active' : ''}`}
+                aria-pressed={livePlaying && !paused}
+                aria-label={livePlaying && !paused ? '停止实况动图并停在当前页' : '播放当前实况动图'}
+                onClick={onToggleLive}
+              >
+                <CircleDot size={12} />
+                <span>实况 LIVE</span>
+              </button>
+            )}
+            {slideCount > 1 && (
+              <span className="feed-slide-pill" aria-label={`第 ${slideIndex + 1} 张，共 ${slideCount} 张`}>
+                {slideIndex + 1} / {slideCount}
+              </span>
+            )}
+            {isLiveAlbum && slideCount > 1 && slideLocked && !paused && onResumeAutoSlide && (
+              <button
+                type="button"
+                className="feed-resume-pill"
+                onClick={onResumeAutoSlide}
+                aria-label="继续逐张自动播放实况图"
+              >
+                <Play size={11} fill="currentColor" />
+                <span>继续连播</span>
+              </button>
+            )}
+            {audioBlocked && !muted && !paused && onUnlockAudio && (
+              <button
+                type="button"
+                className="feed-audio-pill"
+                onClick={onUnlockAudio}
+                aria-label="开启背景音乐声音"
+              >
+                <Volume2 size={12} />
+                <span>{hasBgm ? '轻触开启配乐' : '轻触开启声音'}</span>
+              </button>
+            )}
+          </div>
+        )}
         {canOpenAuthor ? (
           <button
             type="button"
@@ -193,6 +256,12 @@ export function FeedHUD({
                 {expanded ? '收起' : '展开'}
               </button>
             )}
+          </div>
+        )}
+        {hasBgm && musicLabel && (
+          <div className={`feed-music-line${bgmAudible ? ' is-playing' : ''}`} title={musicLabel}>
+            <Music2 size={13} />
+            <span className="truncate">{musicLabel}</span>
           </div>
         )}
       </div>
@@ -240,18 +309,18 @@ export function FeedHUD({
         </button>
 
         {showAudioSlot && (
-          hasLiveVideo ? (
+          hasBgm ? (
             <button
               type="button"
-              className={`feed-rail-btn ${livePlaying ? '' : 'muted-icon'}`}
-              aria-pressed={livePlaying}
-              aria-label={livePlaying ? '关闭实况动图' : '播放实况动图'}
-              onClick={onToggleLive}
+              className={`feed-rail-btn ${bgmAudible ? '' : 'muted-icon'}`}
+              aria-pressed={bgmAudible}
+              aria-label={bgmAudible ? '暂停背景音乐' : muted ? '取消静音并播放背景音乐' : '播放背景音乐'}
+              onClick={onToggleBgm}
             >
-              <CircleDot size={26} />
-              <span>LIVE</span>
+              <Music2 size={26} />
+              <span>{bgmAudible ? '配乐' : muted ? '静音' : '已停'}</span>
             </button>
-          ) : isVideo ? (
+          ) : (
             <button
               type="button"
               className={`feed-rail-btn ${muted ? 'muted-icon' : ''}`}
@@ -261,17 +330,6 @@ export function FeedHUD({
             >
               {muted ? <VolumeX size={26} /> : <Volume2 size={26} />}
               <span>{muted ? '静音' : '声音'}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={`feed-rail-btn ${bgmPlaying && !muted ? '' : 'muted-icon'}`}
-              aria-pressed={bgmPlaying && !muted}
-              aria-label={bgmPlaying ? '暂停背景音乐' : '播放背景音乐'}
-              onClick={onToggleBgm}
-            >
-              <Music2 size={26} />
-              <span>{bgmPlaying && !muted ? '配乐' : '静音'}</span>
             </button>
           )
         )}
