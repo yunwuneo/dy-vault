@@ -65,6 +65,14 @@ enum VaultColors {
     static let codecBg = color(0x6D59AD, 0xA78BFA, 0.10, 0.14)
     static let codecBorder = color(0x6D59AD, 0xA78BFA, 0.26, 0.30)
 
+    static let likeActive = rgba(0xFE2C55)
+    static let likeActiveBg = color(0xFE2C55, 0xFE2C55, 0.12, 0.18)
+    static let likeActiveBorder = color(0xFE2C55, 0xFE2C55, 0.34, 0.44)
+    static let bookmarkActive = rgba(0xFACE15)
+    static let bookmarkActiveText = color(0xB47B00, 0xFACE15)
+    static let bookmarkActiveBg = color(0xEAB308, 0xFACE15, 0.13, 0.18)
+    static let bookmarkActiveBorder = color(0xD97706, 0xFACE15, 0.34, 0.44)
+
     static let overlayPillBg = rgba(0x0C0E12, 0.72)
     static let overlayPillBorder = Color.white.opacity(0.14)
     static let overlayPillText = rgba(0xF8FAFC)

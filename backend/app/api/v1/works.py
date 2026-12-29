@@ -28,6 +28,10 @@ from app.api.v1.schemas import (
     Source,
     WorkAccountSummary,
     WorkDetail,
+    WorkInteractionInput,
+    WorkInteractionResult,
+    WorkInteractionSyncInput,
+    WorkInteractionView,
     WorkRelationView,
     WorksPage,
     WorkSummary,
@@ -43,6 +47,7 @@ from app.db.models import (
     DownloadTask,
     MediaAsset,
     Work,
+    WorkInteraction,
     WorkRelation,
     WorkSnapshot,
 )
@@ -58,6 +63,7 @@ from app.services.download_retry import (
     retry_summary,
     scheduled_retry_condition,
 )
+from app.services.interaction_service import InteractionMutationResult, interaction_view_dict
 from app.storage.layout import is_local_work_id
 
 router = APIRouter(tags=["works"], dependencies=Protected)
@@ -114,7 +120,49 @@ _ACCOUNT_SOURCES = {
 }
 
 
-async def _summaries(request: Request, session, works: list[Work]) -> list[WorkSummary]:
+def _interaction_result_view(result: InteractionMutationResult) -> WorkInteractionResult:
+    row = result.interaction
+    return WorkInteractionResult(
+        work_id=result.work.id,
+        aweme_id=result.work.aweme_id,
+        availability=result.work.availability,
+        account_id=row.account_id,
+        liked=bool(row.liked),
+        bookmarked=bool(row.bookmarked),
+        liked_sync_status=row.liked_sync_status,
+        bookmarked_sync_status=row.bookmarked_sync_status,
+        digg_count=result.work.digg_count,
+        collect_count=result.work.collect_count,
+        sync_outcome=result.sync_outcome,
+        video_available=result.video_available,
+        sync_error_code=result.sync_error_code,
+        message=result.message,
+        interaction=WorkInteractionView(**interaction_view_dict(row, result.account)),
+        interactions=[WorkInteractionView(**item) for item in result.interactions],
+    )
+
+
+def _pick_sync_status(
+    items: list[WorkInteractionView], field: Literal["liked", "bookmarked"]
+) -> str | None:
+    if not items:
+        return None
+    status_attr = f"{field}_sync_status"
+    active_statuses = [getattr(item, status_attr) for item in items if getattr(item, field)]
+    pool = active_statuses or [getattr(item, status_attr) for item in items]
+    for priority in ("sync_failed", "pending_sync", "synced", "upstream_unavailable", "local_only"):
+        if priority in pool:
+            return priority
+    return pool[0]
+
+
+async def _summaries(
+    request: Request,
+    session,
+    works: list[Work],
+    *,
+    scope_account_id: int | None = None,
+) -> list[WorkSummary]:
     if not works:
         return []
     ids = [work.id for work in works]
@@ -151,6 +199,76 @@ async def _summaries(request: Request, session, works: list[Work]) -> list[WorkS
         if source not in summary.sources:
             summary.sources.append(source)
         summary.has_present_relation |= bool(present)
+
+    interaction_rows = (
+        await session.execute(
+            select(WorkInteraction, Account)
+            .outerjoin(Account, Account.id == WorkInteraction.account_id)
+            .where(WorkInteraction.work_id.in_(ids))
+            .order_by(WorkInteraction.account_id.is_(None), WorkInteraction.account_id)
+        )
+    ).all()
+    interactions_by_work: dict[int, dict[int | None, WorkInteractionView]] = defaultdict(dict)
+    for row, account in interaction_rows:
+        interactions_by_work[row.work_id][row.account_id] = WorkInteractionView(
+            **interaction_view_dict(row, account)
+        )
+
+    # Fallback for legacy/direct WorkRelation rows that do not yet have a WorkInteraction row.
+    rel_rows = (
+        await session.execute(
+            select(WorkRelation, Account)
+            .join(Account, Account.id == WorkRelation.account_id)
+            .where(
+                WorkRelation.work_id.in_(ids),
+                WorkRelation.account_id.is_not(None),
+                WorkRelation.source_type.in_(("like", "bookmark")),
+            )
+            .order_by(WorkRelation.account_id, WorkRelation.id)
+        )
+    ).all()
+    work_by_id = {work.id: work for work in works}
+    fallback_rel: dict[tuple[int, int], dict[str, Any]] = {}
+    for rel, account in rel_rows:
+        if rel.account_id is None or rel.account_id in interactions_by_work[rel.work_id]:
+            continue
+        work_obj = work_by_id[rel.work_id]
+        is_active_rel = rel.state == "present" or work_obj.availability != "active"
+        if not is_active_rel:
+            continue
+        entry = fallback_rel.setdefault(
+            (rel.work_id, rel.account_id),
+            {
+                "account_id": rel.account_id,
+                **account_fields(account),
+                "liked": False,
+                "bookmarked": False,
+                "liked_updated_at": None,
+                "bookmarked_updated_at": None,
+                "liked_sync_status": "local_only",
+                "bookmarked_sync_status": "local_only",
+                "liked_synced_at": None,
+                "bookmarked_synced_at": None,
+                "last_sync_error": None,
+                "updated_at": rel.last_seen_at,
+            },
+        )
+        status = "synced" if work_obj.availability == "active" else "upstream_unavailable"
+        if rel.source_type == "like":
+            entry["liked"] = True
+            entry["liked_updated_at"] = rel.last_seen_at
+            entry["liked_sync_status"] = status
+            if work_obj.availability == "active":
+                entry["liked_synced_at"] = rel.last_seen_at
+        else:
+            entry["bookmarked"] = True
+            entry["bookmarked_updated_at"] = rel.last_seen_at
+            entry["bookmarked_sync_status"] = status
+            if work_obj.availability == "active":
+                entry["bookmarked_synced_at"] = rel.last_seen_at
+    for (work_id, account_id), entry in fallback_rel.items():
+        interactions_by_work[work_id][account_id] = WorkInteractionView(**entry)
+
     tombstones = await has_tombstones(request.app.state.storage_manager, works)
     result = []
     for work in works:
@@ -166,6 +284,17 @@ async def _summaries(request: Request, session, works: list[Work]) -> list[WorkS
         view.cover_origin_url = by_work.get((work.id, "cover_origin"))
         view.author_avatar_url = by_work.get((work.id, "author_avatar"))
         view.has_raw_tombstone = work.id in tombstones
+        all_interactions = list(interactions_by_work[work.id].values())
+        view.interactions = all_interactions
+        scoped = (
+            [item for item in all_interactions if item.account_id == scope_account_id]
+            if scope_account_id is not None
+            else all_interactions
+        )
+        view.liked = any(item.liked for item in scoped)
+        view.bookmarked = any(item.bookmarked for item in scoped)
+        view.liked_sync_status = _pick_sync_status(scoped, "liked")
+        view.bookmarked_sync_status = _pick_sync_status(scoped, "bookmarked")
         result.append(view)
     return result
 
@@ -177,7 +306,9 @@ async def list_works(request: Request, query: Annotated[WorksQuery, Query()]) ->
     try:
         async with request.app.state.db_manager.read_session() as session:
             result = await query_works(session, **query.model_dump())
-            summaries = await _summaries(request, session, result.items)
+            summaries = await _summaries(
+                request, session, result.items, scope_account_id=query.account_id
+            )
     except (ValueError, OverflowError):
         raise AppError(422, "VALIDATION_ERROR", "Invalid works filter or pagination") from None
     return WorksPage(
@@ -198,7 +329,11 @@ async def ingest(request: Request, data: IngestInput, response: Response) -> Ing
 
 
 @router.get("/works/{work_id}")
-async def work_detail(request: Request, work_id: IdPath) -> WorkDetail:
+async def work_detail(
+    request: Request,
+    work_id: IdPath,
+    account_id: RecordId | None = None,
+) -> WorkDetail:
     state = request.app.state
     async with state.db_manager.read_session() as session:
         work = await session.get(Work, work_id)
@@ -242,7 +377,9 @@ async def work_detail(request: Request, work_id: IdPath) -> WorkDetail:
                 .limit(30)
             )
         )
-        (summary,) = await _summaries(request, session, [work])
+        (summary,) = await _summaries(
+            request, session, [work], scope_account_id=account_id
+        )
         newest = (
             select(func.coalesce(
                 func.max(case((scheduled_retry_condition(), DownloadTask.id))),
@@ -356,6 +493,31 @@ async def raw(
     if work is None:
         raise not_found("Work not found")
     return await read_raw(state.storage_manager, work, variant)
+
+
+@router.put("/works/{work_id}/interaction")
+async def set_work_interaction(
+    request: Request, work_id: IdPath, data: WorkInteractionInput
+) -> WorkInteractionResult:
+    result = await request.app.state.interactions.set_interaction(
+        work_id,
+        account_id=data.account_id,
+        liked=data.liked,
+        bookmarked=data.bookmarked,
+    )
+    return _interaction_result_view(result)
+
+
+@router.post("/works/{work_id}/interaction/sync")
+async def sync_work_interaction(
+    request: Request, work_id: IdPath, data: WorkInteractionSyncInput | None = None
+) -> WorkInteractionResult:
+    result = await request.app.state.interactions.sync_interaction(
+        work_id,
+        account_id=data.account_id if data else None,
+        direction=data.direction if data else "auto",
+    )
+    return _interaction_result_view(result)
 
 
 @router.post("/works/{work_id}/retry", status_code=202)

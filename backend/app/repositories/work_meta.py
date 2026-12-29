@@ -14,6 +14,7 @@ from app.db.models import (
     CreatorWork,
     MediaAsset,
     Work,
+    WorkInteraction,
     WorkRelation,
     utc_now,
 )
@@ -64,6 +65,14 @@ async def export_committed_work(
             select(MediaAsset)
             .where(MediaAsset.work_id == work.id)
             .order_by(MediaAsset.role, MediaAsset.sort_order)
+        )
+    ).all()
+    interaction_rows = (
+        await session.execute(
+            select(WorkInteraction, Account)
+            .outerjoin(Account, Account.id == WorkInteraction.account_id)
+            .where(WorkInteraction.work_id == work.id)
+            .order_by(WorkInteraction.id)
         )
     ).all()
     relations = []
@@ -163,6 +172,29 @@ async def export_committed_work(
         },
         "music": {name: getattr(work, f"music_{name}") for name in ("id", "title", "author")},
         "statistics": statistics(work),
+        "interactions": [
+            {
+                "account": (
+                    {
+                        "platform": account.platform,
+                        "sec_uid": account.sec_uid,
+                        "label": account.label,
+                    }
+                    if account is not None
+                    else None
+                ),
+                "liked": bool(interaction.liked),
+                "bookmarked": bool(interaction.bookmarked),
+                "liked_sync_status": interaction.liked_sync_status,
+                "bookmarked_sync_status": interaction.bookmarked_sync_status,
+                "liked_updated_at": interaction.liked_updated_at,
+                "bookmarked_updated_at": interaction.bookmarked_updated_at,
+                "liked_synced_at": interaction.liked_synced_at,
+                "bookmarked_synced_at": interaction.bookmarked_synced_at,
+                "updated_at": interaction.updated_at,
+            }
+            for interaction, account in interaction_rows
+        ],
         "relations": relations,
         "assets": entries,
         "timestamps": {

@@ -89,7 +89,7 @@ struct WorkDetailView: View {
         .onChange(of: compact, initial: true) { _, compact in
             if !fullStage { showInspector = !compact }
         }
-        .task(id: DetailLoad(id: selectedID, revision: refreshID, epoch: session.authEpoch)) { await fetch() }
+        .task(id: DetailLoad(id: selectedID, revision: refreshID, epoch: session.authEpoch, accountID: session.selectedAccountID)) { await fetch() }
         .task(id: loadingNext) {
             if loadingNext { await loadNextWorks() }
         }
@@ -118,7 +118,7 @@ struct WorkDetailView: View {
         #endif
     }
 
-    private struct DetailLoad: Equatable { let id: RecordID; let revision: Int; let epoch: UInt64 }
+    private struct DetailLoad: Equatable { let id: RecordID; let revision: Int; let epoch: UInt64; let accountID: RecordID? }
     private struct PlaybackScope: Equatable { let detail: WorkDetail?; let epoch: UInt64; let active: Bool }
 
     private var stage: some View {
@@ -272,8 +272,23 @@ struct WorkDetailView: View {
                     .labelStyle(.iconOnly).buttonStyle(.plain).vaultHitTarget()
             }.padding(.horizontal, 12).padding(.top, 6)
             if let current {
-                WorkInspectorView(workspace: workspace, detail: current, tab: $tab, rawExpanded: $rawExpanded,
-                                  rawVariant: $rawVariant, onNavigate: router.closeWorkPresentation)
+                WorkInspectorView(
+                    workspace: workspace,
+                    detail: current,
+                    tab: $tab,
+                    rawExpanded: $rawExpanded,
+                    rawVariant: $rawVariant,
+                    onInteractionUpdated: { result in
+                        let accountID = session.selectedAccountID
+                        if detail?.id == result.workID {
+                            detail = detail?.applying(result, accountID: accountID)
+                        }
+                        if let idx = items.firstIndex(where: { $0.id == result.workID }) {
+                            items[idx] = items[idx].applying(result, accountID: accountID)
+                        }
+                    },
+                    onNavigate: router.closeWorkPresentation
+                )
                     .id(current.id)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
@@ -302,7 +317,7 @@ struct WorkDetailView: View {
         let id = selectedID
         issue = nil
         do {
-            let data = try await session.api.work(id)
+            let data = try await session.api.work(id, accountID: session.selectedAccountID)
             guard !Task.isCancelled, selectedID == id else { return }
             detail = data
             storageFailure = false

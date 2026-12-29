@@ -826,6 +826,15 @@ class SyncCoordinator:
             await self.works.ignore_unsupported_work(work.id)
             return False
         current = await self._persist(detail)
+        if current.availability == "active" and (
+            detail.user_digged is not None or detail.user_collected is not None
+        ):
+            await self.works.sync_upstream_interaction(
+                run.account.id,
+                current.id,
+                liked=detail.user_digged,
+                bookmarked=detail.user_collected,
+            )
         if current.availability == "active":
             async with self.jobs.db.read_session() as session:
                 usable = await session.scalar(
@@ -903,6 +912,15 @@ class SyncCoordinator:
             if ignored:
                 async with self.works.work_lock(aweme_id):
                     await self.works.ignore_unsupported_work(work.id)
+            elif work.availability == "active" and (
+                detail.user_digged is not None or detail.user_collected is not None
+            ):
+                await self.works.sync_upstream_interaction(
+                    run.account.id,
+                    work.id,
+                    liked=detail.user_digged,
+                    bookmarked=detail.user_collected,
+                )
         await self._change(
             run.job,
             works_seen=1,
@@ -1517,6 +1535,18 @@ class SyncCoordinator:
                     job_id=job.id,
                     **position,
                 )
+            if not item.is_ignored:
+                observed_liked = True if dimension.key == "like" else item.user_digged
+                observed_bookmarked = (
+                    True if dimension.key == "bookmark" else item.user_collected
+                )
+                if observed_liked is not None or observed_bookmarked is not None:
+                    await self.works.sync_upstream_interaction(
+                        job.account_id,
+                        work.id,
+                        liked=observed_liked,
+                        bookmarked=observed_bookmarked,
+                    )
         for work in downloads.values():
             await self._download(run, work)
         return created, updated, early or streak

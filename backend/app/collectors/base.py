@@ -103,6 +103,9 @@ class CollectedWork:
     media_candidates: list[MediaCandidate] = field(default_factory=list)
     is_ignored: bool = False
     is_top: bool = False
+    user_digged: bool | None = None
+    user_collected: bool | None = None
+    aweme_type: int | None = None
 
     def as_upsert_kwargs(self, include_video_audio_track: bool = False) -> dict[str, Any]:
         """Build keyword arguments for the M1 WorksRepository.upsert_work method."""
@@ -116,6 +119,9 @@ class CollectedWork:
             "media_candidates",
             "is_ignored",
             "is_top",
+            "user_digged",
+            "user_collected",
+            "aweme_type",
         }
         return {
             "aweme_id": self.aweme_id,
@@ -200,6 +206,19 @@ class CollectorAdapter(Protocol):
     async def fetch_work_detail(
         self, credentials: AccountCredentials, aweme_id: str
     ) -> CollectedWork: ...
+
+    async def set_work_like(
+        self, credentials: AccountCredentials, aweme_id: str, *, liked: bool
+    ) -> None: ...
+
+    async def set_work_bookmark(
+        self,
+        credentials: AccountCredentials,
+        aweme_id: str,
+        *,
+        bookmarked: bool,
+        aweme_type: int = 0,
+    ) -> None: ...
 
 
     async def fetch_user_profile(

@@ -3,7 +3,13 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.db.models import ACCOUNT_AUTH_STATUSES, DOWNLOAD_STATUSES, EVENT_CATEGORIES, EVENT_LEVELS
+from app.db.models import (
+    ACCOUNT_AUTH_STATUSES,
+    DOWNLOAD_STATUSES,
+    EVENT_CATEGORIES,
+    EVENT_LEVELS,
+    INTERACTION_SYNC_STATUSES,
+)
 from app.services.download_retry import RetryState
 from app.services.quiet_hours import DEFAULT_TZ_OFFSET_MINUTES, parse_time_minutes
 
@@ -24,6 +30,10 @@ type ArchiveStatus = Literal[
     "archived", "pending", "downloading", "partial", "metadata_only", "failed"
 ]
 type RelationState = Literal["present", "removed_from_source"]
+type InteractionSyncStatus = Literal[*INTERACTION_SYNC_STATUSES]
+type InteractionSyncOutcome = Literal[
+    "synced", "local_only", "upstream_unavailable", "sync_failed"
+]
 type AssetRole = Literal[
     "video_primary",
     "image_slide",
@@ -379,6 +389,59 @@ class WorkAccountSummary(BaseModel):
     has_present_relation: bool
 
 
+class WorkInteractionView(RowModel):
+    account_id: int | None = None
+    account_label: str | None = None
+    account_nickname: str | None = None
+    account_archived_at: str | None = None
+    liked: bool = False
+    bookmarked: bool = False
+    liked_updated_at: str | None = None
+    bookmarked_updated_at: str | None = None
+    liked_sync_status: InteractionSyncStatus = "local_only"
+    bookmarked_sync_status: InteractionSyncStatus = "local_only"
+    liked_synced_at: str | None = None
+    bookmarked_synced_at: str | None = None
+    last_sync_error: str | None = None
+    updated_at: str | None = None
+
+
+class WorkInteractionInput(InputModel):
+    account_id: RecordId | None = None
+    liked: bool | None = None
+    bookmarked: bool | None = None
+
+    @model_validator(mode="after")
+    def validate_at_least_one(self) -> "WorkInteractionInput":
+        if self.liked is None and self.bookmarked is None:
+            raise ValueError("Specify at least one of liked or bookmarked")
+        return self
+
+
+class WorkInteractionSyncInput(InputModel):
+    account_id: RecordId | None = None
+    direction: Literal["auto", "pull", "push"] = "auto"
+
+
+class WorkInteractionResult(BaseModel):
+    work_id: int
+    aweme_id: str
+    availability: Availability
+    account_id: int | None
+    liked: bool
+    bookmarked: bool
+    liked_sync_status: InteractionSyncStatus
+    bookmarked_sync_status: InteractionSyncStatus
+    digg_count: int | None = None
+    collect_count: int | None = None
+    sync_outcome: InteractionSyncOutcome
+    video_available: bool | None = None
+    sync_error_code: str | None = None
+    message: str | None = None
+    interaction: WorkInteractionView
+    interactions: list[WorkInteractionView] = Field(default_factory=list)
+
+
 class WorkSummary(RowModel):
     accounts: list[WorkAccountSummary] = Field(default_factory=list)
     id: int
@@ -421,6 +484,13 @@ class WorkSummary(RowModel):
     total_size_bytes: int
     is_h265: bool
     share_url: str | None
+    digg_count: int | None = None
+    collect_count: int | None = None
+    liked: bool = False
+    bookmarked: bool = False
+    liked_sync_status: InteractionSyncStatus | None = None
+    bookmarked_sync_status: InteractionSyncStatus | None = None
+    interactions: list[WorkInteractionView] = Field(default_factory=list)
 
 
 class RelatedWork(RowModel):

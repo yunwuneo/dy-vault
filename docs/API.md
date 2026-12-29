@@ -87,7 +87,9 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/api/v1/works` | 分页查询作品库，支持多维筛选与排序（详见下方参数） |
-| `GET` | `/api/v1/works/{work_id}` | 获取单作品完整标准化详情（含作者/音乐/统计快照、全部 `relations`、所属 `collections`、`media_assets` 清单与播放/缩略图 URL、近期 `snapshots`、编码兼容标志） |
+| `GET` | `/api/v1/works/{work_id}` | 获取单作品完整标准化详情（支持可选查询参数 `account_id` 作用域计算顶层 `liked`/`bookmarked`；含作者/音乐/统计快照、全部 `relations`、所属 `collections`、全部 `interactions`、`media_assets` 清单与播放/缩略图 URL、近期 `snapshots`、编码兼容标志） |
+| `PUT` | `/api/v1/works/{work_id}/interaction` | 切换作品点赞或收藏状态并按可用性自动与抖音双向同步（详见第 6 节） |
+| `POST` | `/api/v1/works/{work_id}/interaction/sync` | 手动向抖音探测并同步该作品的点赞与收藏状态（详见第 6 节） |
 | `GET` | `/api/v1/works/{work_id}/raw` | 读取原始上游 JSON；查询参数 `variant=latest \| initial \| tombstone`（默认 `latest`），返回原样 JSON 内容；文件不存在（例如 stub 作品请求 `latest` / `initial`）返回 `404 NOT_FOUND` |
 | `POST` | `/api/v1/works/ingest` | 手动粘贴单条作品链接或抖音分享口令文本入队归档（Body：`{ "account_id": 1, "input_text": "..." }`）。先校验账号状态（`unconfigured`/`session_expired`/`verification_required` 直接返回对应 `ACCOUNT_*` 错误码），再同步展开短链（`connect=5s, read=10s`，经 `url_guard` 校验提取 `aweme_id`）。幂等语义：已 `archived` 则仅补建/恢复 `manual_url` 关系并返回 `200 OK`（`{ "status": "already_archived" \| "relation_added", "work_id": ..., "aweme_id": "...", "job_id": null }`，不打上游）；`pending`/`downloading` 补关系并返回 `202 Accepted` 指向现有任务；其余（未收录/`partial`/`failed`/`metadata_only`/`is_stub=1`）补关系并排入新 `manual_url` 任务返回 `202 Accepted` |
 | `POST` | `/api/v1/works/{work_id}/retry` | 为该作品处于 `media_assets.status IN ('pending', 'failed')`（含最近下载任务为 `url_expired`）的资产重新入队重试（`cover_thumb` 角色走本地缩略图重生而非 HTTP 下载）；可选 Body `{ "account_id": 1 }`，缺省时优先选用与该作品存在 `present`（其次任意）关系且 `auth_status == 'active'` 的账号凭据，返回 `202 Accepted` |
@@ -138,7 +140,7 @@
 |---|---|---|
 | `GET` | `/api/v1/events` | 分页查询 `system_events`（默认 `page_size=50`，上限 `100`；支持 `level`、`category`、`unacknowledged_only` 过滤） |
 | `POST` | `/api/v1/events/{event_id}/ack` | 确认/已读单条告警事件（也可提供 `POST /api/v1/events/ack-all`） |
-| `GET` | `/api/v1/events/stream` | `text/event-stream` 长连接（附 `Cache-Control: no-cache, no-transform` 与 `X-Accel-Buffering: no`），定时发送心跳 `: ping\n\n`（默认 `20s`）。事件类型：`job.updated`、`download.updated`（**无损状态跃迁**：启动/`succeeded`/`failed`/`url_expired`/`canceled`，绕过节流立即推送并清理节流键）、`download.progress`（仅 `running` 中间字节进度，服务端每资产节流 ≤ ~2 次/秒，**不进入**重放缓冲）、`work.archived`、`account.status_changed`、`event.created`、`resync.required`。事件 ID 采用 `<boot_id>:<seq>`，近期 `500` 条状态事件入环形缓冲；`Last-Event-ID` 的 `boot_id` 不匹配或已滑出窗口时发送 `resync.required` 引导前端回拉快照。限制全局并发连接数（默认 `20`，超限返回 `503`）与每订阅者有界队列（满队优先丢弃 `download.progress`，仍满则断开连接促其重连同步）；`lifespan` 停机时主动通知所有连接退出 |
+| `GET` | `/api/v1/events/stream` | `text/event-stream` 长连接（附 `Cache-Control: no-cache, no-transform` 与 `X-Accel-Buffering: no`），定时发送心跳 `: ping\n\n`（默认 `20s`）。事件类型：`job.updated`、`download.updated`（**无损状态跃迁**：启动/`succeeded`/`failed`/`url_expired`/`canceled`，绕过节流立即推送并清理节流键）、`download.progress`（仅 `running` 中间字节进度，服务端每资产节流 ≤ ~2 次/秒，**不进入**重放缓冲）、`work.archived`、`work.interaction_updated`、`account.status_changed`、`event.created`、`resync.required`。事件 ID 采用 `<boot_id>:<seq>`，近期 `500` 条状态事件入环形缓冲；`Last-Event-ID` 的 `boot_id` 不匹配或已滑出窗口时发送 `resync.required` 引导前端回拉快照。限制全局并发连接数（默认 `20`，超限返回 `503`）与每订阅者有界队列（满队优先丢弃 `download.progress`，仍满则断开连接促其重连同步）；`lifespan` 停机时主动通知所有连接退出 |
 
 ### 2.8 全局设置
 | 方法 | 路径 | 说明 |
@@ -443,3 +445,120 @@ interface StorageSwitchResponse {
 - `storage.migration.updated` 的 `data` 等于 `StorageMigrationView`。清理期间按文件更新计数，至多每秒发送一次进度快照，开始和终态另行发送。
 - `storage.migration.progress` 的 `data` 包含 `id`、`current_stage`（固定为 `copying`）、`cancel_requested`、`files_total`、`files_copied`、`files_skipped`、`files_failed`、`bytes_total`、`bytes_copied`、`bytes_skipped`、`bytes_verified`、`works_processed`、`works_copied`、`works_skipped`、`works_failed`。进度消息节流发送。重连后可请求迁移详情读取当前计数。
 - 存储系统事件以 `event.created` 推送。`data` 包含 `id`、`account_id`、`job_id`、`work_id`、`level`、`category`、`code`、`message`、`detail`、`acknowledged_at`、`created_at`、`account_label`、`account_nickname`、`account_archived_at`。`category` 固定为 `system`，账号、任务和作品关联字段为 `null`，新事件的 `acknowledged_at` 为 `null`。存储状态变化的 `detail` 使用 `storage_status`，迁移终态使用 `migration_id` 和 `status`，清理终态使用 `migration_id` 和 `cleanup_status`，启动中断恢复记录使用 `migration_id`。`STORAGE_RECOVERED` 的 `detail` 为 `null`。
+
+---
+
+## 6. 作品点赞 / 收藏互动与双向同步
+
+### 6.1 `WorkSummary` / `WorkDetail` 新增互动元数据字段
+
+`GET /api/v1/works` 与 `GET /api/v1/works/{work_id}` 返回的作品对象新增以下字段（当传入 `account_id` 时，顶层布尔与同步状态按该账号作用域计算；缺省时聚合全部账号与全局本地记录）：
+
+```ts
+type InteractionSyncStatus =
+  | "synced"
+  | "local_only"
+  | "pending_sync"
+  | "sync_failed"
+  | "upstream_unavailable"
+
+interface WorkInteractionView {
+  account_id: number | null
+  account_label: string | null
+  account_nickname: string | null
+  account_archived_at: string | null
+  liked: boolean
+  bookmarked: boolean
+  liked_updated_at: string | null
+  bookmarked_updated_at: string | null
+  liked_sync_status: InteractionSyncStatus
+  bookmarked_sync_status: InteractionSyncStatus
+  liked_synced_at: string | null
+  bookmarked_synced_at: string | null
+  last_sync_error: string | null
+  updated_at: string | null
+}
+```
+
+- 作品顶层字段：`digg_count: number | null`、`collect_count: number | null`、`liked: boolean`、`bookmarked: boolean`、`liked_sync_status: InteractionSyncStatus | null`、`bookmarked_sync_status: InteractionSyncStatus | null`、`interactions: WorkInteractionView[]`。
+- `GET /api/v1/works?source=like|bookmark`：自动合并 `work_relations` 与 `work_interactions`——本地或双向点赞/收藏的博主作品会出现在对应列表中；当某活跃作品已明确在 `work_interactions` 取消点赞/收藏（`0`）时，不再命中对应 `source` 筛选；失效作品则始终以 ReDou 本地保存状态为准。
+
+### 6.2 `PUT /api/v1/works/{work_id}/interaction`
+
+请求体（`liked` 与 `bookmarked` 至少传一个）：
+
+```json
+{
+  "account_id": 1,
+  "liked": true,
+  "bookmarked": null
+}
+```
+
+- **目标账号解析**：
+  - 本地离线作品（`aweme_id` 匹配 `local_*`）：固定 `account_id = null`，仅更新本地数据库并重写 `meta.json`，返回 `sync_outcome = "local_only"`，**绝不触发任何抖音上游请求**。
+  - 若显式传入已归档账号 ID：拒绝并返回 `409 ACCOUNT_ARCHIVED`。
+  - 若省略 `account_id`：优先选取与该作品存在关联（关系 / 博主 / 收藏夹 / 互动记录）的 `active` 账号，其次回退到任一 `active` 账号、关联未归档账号或唯一未归档账号；无可用账号时以全局本地记录（`account_id = null`）保存。
+- **执行与双向同步策略**：
+  1. 先在短写事务内持久化本地 `work_interactions`（状态置 `pending_sync` 或 `local_only`），保证本地状态即时落盘不丢失。
+  2. 若为抖音作品且解析到可用 `active` 账号（未处于限流冷却期）：先调用上游 `fetch_work_detail` 探测原作品是否仍存在。
+     - **原作品仍存在（`active`）**：非破坏性刷新元数据，若上游 `user_digged`/`collect_stat` 与目标状态不同则调用抖音点赞/收藏接口写回，更新 `digg_count`/`collect_count` 与已有关系状态，标记 `synced` 并返回 `sync_outcome = "synced"`、`video_available = true`。
+     - **原作品已失效/删除/私密/受限**：更新 `works.availability` 并原子写入 `raw_tombstone.json`（不覆写 `raw_initial.json`/`raw_latest.json` 及已归档媒体），**保留本地状态为准**，标记 `upstream_unavailable` 并返回 `sync_outcome = "upstream_unavailable"`、`video_available = false`。
+     - **遇到登录过期、平台验证或限流**：立即按安全底线熔断账号（`session_expired` / `verification_required`）或设置退避冷却（`cooldown_until`），同时保留本地状态并返回 `200 OK` + `sync_outcome = "sync_failed"` 及脱敏 `sync_error_code`。
+
+响应体 `WorkInteractionResult`：
+
+```json
+{
+  "work_id": 42,
+  "aweme_id": "7432109876543210987",
+  "availability": "active",
+  "account_id": 1,
+  "liked": true,
+  "bookmarked": false,
+  "liked_sync_status": "synced",
+  "bookmarked_sync_status": "local_only",
+  "digg_count": 1201,
+  "collect_count": 88,
+  "sync_outcome": "synced",
+  "video_available": true,
+  "sync_error_code": null,
+  "message": "已点赞并同步至抖音",
+  "interaction": { "...": "WorkInteractionView" },
+  "interactions": [{ "...": "WorkInteractionView" }]
+}
+```
+
+### 6.3 `POST /api/v1/works/{work_id}/interaction/sync`
+
+请求体：
+
+```json
+{
+  "account_id": 1,
+  "direction": "auto"
+}
+```
+
+- `direction` 支持 `"auto"`（默认：检测视频是否存在；若本地存在 `sync_failed`/`pending_sync` 变更则推送到抖音，否则以抖音当前 `user_digged`/`collect_stat` 拉取对齐）、`"pull"`（仅在视频仍存在时拉取上游状态）、`"push"`（将本地状态推送到抖音）。
+- 若上游探测发现视频已失效，同样保留 ReDou 本地已存状态不变，标记 `upstream_unavailable` 并返回 `WorkInteractionResult`。
+
+### 6.4 SSE `work.interaction_updated` 事件
+
+点赞/收藏变更或手动同步完成后通过 `/api/v1/events/stream` 推送：
+
+```json
+{
+  "id": 42,
+  "work_id": 42,
+  "aweme_id": "7432109876543210987",
+  "account_id": 1,
+  "liked": true,
+  "bookmarked": false,
+  "liked_sync_status": "synced",
+  "bookmarked_sync_status": "local_only",
+  "availability": "active",
+  "digg_count": 1201,
+  "collect_count": 88
+}
+```

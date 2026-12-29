@@ -213,6 +213,38 @@ public final class ImmersiveFeedEngine {
         invalidate()
     }
 
+    public func applyOptimisticInteraction(
+        workID: RecordID,
+        liked: Bool?,
+        bookmarked: Bool?,
+        accountID: RecordID?
+    ) {
+        if let index = items.firstIndex(where: { $0.id == workID }) {
+            items[index] = items[index].applyingOptimistic(liked: liked, bookmarked: bookmarked, accountID: accountID)
+        }
+        if let detail = details[workID] {
+            details[workID] = detail.applyingOptimistic(liked: liked, bookmarked: bookmarked, accountID: accountID)
+        }
+    }
+
+    public func restoreWorkSnapshot(workID: RecordID, summary: WorkSummary, detail: WorkDetail?) {
+        if let index = items.firstIndex(where: { $0.id == workID }) {
+            items[index] = summary
+        }
+        if let detail {
+            details[workID] = detail
+        }
+    }
+
+    public func applyInteractionResult(_ result: WorkInteractionResult, accountID: RecordID?) {
+        if let index = items.firstIndex(where: { $0.id == result.workID }) {
+            items[index] = items[index].applying(result, accountID: accountID)
+        }
+        if let detail = details[result.workID] {
+            details[result.workID] = detail.applying(result, accountID: accountID)
+        }
+    }
+
     public func setBackgrounded(_ value: Bool) {
         guard value != backgrounded else { return }
         backgrounded = value
@@ -356,6 +388,9 @@ public final class ImmersiveFeedEngine {
         needsDetailRefresh.remove(id)
         if let detail {
             details[id] = detail
+            if let idx = items.firstIndex(where: { $0.id == id }) {
+                items[idx] = detail.summary
+            }
             touch(id)
             if accessOrder.count > 24 {
                 details.removeValue(forKey: accessOrder.removeFirst())

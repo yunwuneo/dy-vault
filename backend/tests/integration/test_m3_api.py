@@ -508,7 +508,7 @@ async def test_account_archival_and_account_scoped_views(tmp_path):
         deleted = await client.delete(first_path)
         assert deleted.status_code == 409
         assert deleted.json()["error"]["details"]["references"] == {
-            "work_relations": 2, "collections": 0, "sync_cursors": 0, "sync_jobs": 0,
+            "work_relations": 2, "work_interactions": 1, "collections": 0, "sync_cursors": 0, "sync_jobs": 0,
             "download_tasks": 1, "notification_channels": 0, "creators": 0, "import_batches": 0,
         }
         restored = (await client.post(first_path + "/unarchive")).json()
