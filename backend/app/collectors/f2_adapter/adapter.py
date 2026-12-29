@@ -3,14 +3,16 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import inspect
 import json
 import re
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable
 from types import ModuleType
 from typing import Any, NamedTuple
-from urllib.parse import quote, unquote_to_bytes
+from urllib.parse import quote, unquote_to_bytes, urlencode
 
 import httpx
 
@@ -27,6 +29,7 @@ from app.collectors.base import (
 from app.collectors.classifier import classify_response
 from app.collectors.errors import (
     CollectorError,
+    ContentUnavailableError,
     CreatorUnavailableError,
     RateLimitedError,
     VerificationRequiredError,
@@ -36,6 +39,7 @@ from app.collectors.normalizer import (
     normalize_aweme_item,
     normalize_collection_item,
     normalize_creator_profile,
+    work_unavailability,
 )
 from app.collectors.pacer import CompositeRequestPacer, RequestPacer
 from app.security import url_guard
@@ -46,6 +50,11 @@ _CURSOR = re.compile(r"[0-9]{1,32}")
 _MAX_TRACKED_SESSIONS = 32
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 _SELF_PROFILE_URL = f"{MEDIA_REFERER}aweme/v1/web/user/profile/self/"
+_ITEM_DIGG_URL = f"{MEDIA_REFERER}aweme/v1/web/commit/item/digg/"
+_AWEME_COLLECT_URL = f"{MEDIA_REFERER}aweme/v1/web/aweme/collect/"
+_CSRF_VERSION = "1.2.22"
+_CSRF_TTL_SECONDS = 600.0
+_UNAVAILABLE_ACTION_STATUS_CODES = frozenset({2053, 2149})
 _F2_LOCK = threading.Lock()
 
 
@@ -246,6 +255,7 @@ class F2DouyinAdapter:
         self._client: httpx.AsyncClient | None = None
         self._argus_threshold = argus_threshold
         self._argus_streaks: OrderedDict[bytes, int] = OrderedDict()
+        self._csrf_tokens: OrderedDict[tuple[bytes, str], tuple[str, float]] = OrderedDict()
 
     async def aclose(self) -> None:
         client, self._client = self._client, None
@@ -267,17 +277,222 @@ class F2DouyinAdapter:
         endpoint_name: str,
         model_name: str,
         params: dict[str, Any],
+        *,
+        body: str = "",
+        base_url: str | None = None,
     ) -> tuple[str, dict[str, Any]]:
         request_data = getattr(f2.models, model_name)(msToken=ms_token, **params).model_dump()
         # F2 joins values verbatim. Encode before signing so query separators stay literal.
         query = {key: quote(str(value), safe="-_.~") for key, value in request_data.items()}
         query["msToken"] = quote(unquote_to_bytes(ms_token), safe="-_.~")
-        base_url = (
-            _SELF_PROFILE_URL
-            if endpoint_name == "SELF_PROFILE"
-            else getattr(f2.endpoints, endpoint_name)
+        target_url = (
+            base_url
+            if base_url is not None
+            else (
+                _SELF_PROFILE_URL
+                if endpoint_name == "SELF_PROFILE"
+                else getattr(f2.endpoints, endpoint_name)
+            )
         )
-        return f2.signer.model_2_endpoint(user_agent, base_url, query), request_data
+        if body and len(inspect.signature(f2.signer.model_2_endpoint).parameters) >= 4:
+            return f2.signer.model_2_endpoint(user_agent, target_url, query, body), request_data
+        return f2.signer.model_2_endpoint(user_agent, target_url, query), request_data
+
+    @staticmethod
+    def _parse_csrf_token(header_value: str | None) -> str | None:
+        if not header_value:
+            return None
+        parts = [part.strip() for part in header_value.split(",")]
+        if len(parts) > 1 and parts[1]:
+            return parts[1]
+        return next((part for part in parts if part), None)
+
+    async def _fetch_csrf_token(
+        self,
+        session_key: bytes,
+        base_url: str,
+        base_headers: dict[str, str],
+    ) -> str | None:
+        cache_key = (session_key, base_url)
+        now = time.monotonic()
+        cached = self._csrf_tokens.get(cache_key)
+        if cached is not None and cached[1] > now:
+            self._csrf_tokens.move_to_end(cache_key)
+            return cached[0]
+        self._csrf_tokens.pop(cache_key, None)
+
+        head_headers = {
+            **base_headers,
+            "Origin": MEDIA_REFERER.rstrip("/"),
+            "x-secsdk-csrf-request": "1",
+            "x-secsdk-csrf-version": _CSRF_VERSION,
+        }
+        try:
+            if self._transport is None:
+                validated = url_guard.sanitize_and_validate_url(
+                    base_url,
+                    allowed_domains=url_guard.DOUYIN_ALLOWED_DOMAINS,
+                    upgrade_http=False,
+                )
+                client = self._get_or_create_client()
+                response = await client.head(validated, headers=head_headers)
+            else:
+                async with httpx.AsyncClient(
+                    transport=self._transport,
+                    follow_redirects=False,
+                    trust_env=False,
+                    timeout=15.0,
+                ) as client:
+                    response = await client.head(base_url, headers=head_headers)
+        except (AppError, httpx.RequestError, httpx.InvalidURL, UnicodeError):
+            return None
+        token = self._parse_csrf_token(response.headers.get("x-ware-csrf-token"))
+        if token:
+            self._csrf_tokens[cache_key] = (token, now + _CSRF_TTL_SECONDS)
+            if len(self._csrf_tokens) > _MAX_TRACKED_SESSIONS * 2:
+                self._csrf_tokens.popitem(last=False)
+        return token
+
+    async def _post_form_action(
+        self,
+        credentials: AccountCredentials,
+        base_url: str,
+        form_data: dict[str, str],
+    ) -> dict[str, Any]:
+        if not credentials.cookie_header:
+            raise CollectorError("Douyin credentials are missing", code="MISSING_CREDENTIALS")
+        body_str = urlencode(form_data)
+        try:
+            session_key = hashlib.sha256(credentials.cookie_header.encode("ascii")).digest()
+            f2 = _load_f2()
+            cookies = {name.lower(): value for name, value in credentials.cookies.items()}
+            user_agent = credentials.user_agent or f2.user_agent
+            ms_token = cookies.get("mstoken") or f2.tokens.gen_false_msToken()
+            endpoint, _ = self._get_signed_request(
+                f2,
+                user_agent,
+                ms_token,
+                "",
+                "BaseRequestModel",
+                {},
+                body=body_str,
+                base_url=base_url,
+            )
+        except (ValueError, RuntimeError):
+            raise CollectorError(
+                "Could not prepare Douyin request", code="REQUEST_PREPARATION_FAILED"
+            ) from None
+
+        headers = {
+            "Cookie": credentials.cookie_header,
+            "User-Agent": user_agent,
+            "Referer": MEDIA_REFERER,
+            "Origin": MEDIA_REFERER.rstrip("/"),
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+            "Accept-Encoding": "identity",
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Dest": "empty",
+        }
+        uifid = cookies.get("uifid") or cookies.get("uifid_temp")
+        if uifid:
+            headers["uifid"] = uifid
+        headers = f2.gateway_headers.merge_headers(headers, credentials.cookie_header)
+        async with self.pacer.request_slot():
+            csrf_token = await self._fetch_csrf_token(session_key, base_url, headers)
+            if csrf_token:
+                headers["x-secsdk-csrf-token"] = csrf_token
+            try:
+                if self._transport is None:
+                    endpoint = url_guard.sanitize_and_validate_url(
+                        endpoint,
+                        allowed_domains=url_guard.DOUYIN_ALLOWED_DOMAINS,
+                        upgrade_http=False,
+                    )
+                    client = self._get_or_create_client()
+                    async with client.stream(
+                        "POST",
+                        endpoint,
+                        headers=headers,
+                        content=body_str.encode("utf-8"),
+                    ) as response:
+                        body_text = await _read_response_text(response)
+                else:
+                    async with (
+                        httpx.AsyncClient(
+                            transport=self._transport,
+                            follow_redirects=False,
+                            trust_env=False,
+                            timeout=15.0,
+                        ) as client,
+                        client.stream(
+                            "POST",
+                            endpoint,
+                            headers=headers,
+                            content=body_str.encode("utf-8"),
+                        ) as response,
+                    ):
+                        body_text = await _read_response_text(response)
+            except AppError as error:
+                self._argus_streaks.pop(session_key, None)
+                raise CollectorError("Douyin destination was blocked", code=error.code) from None
+            except CollectorError:
+                self._argus_streaks.pop(session_key, None)
+                raise
+            except (httpx.RequestError, httpx.InvalidURL, UnicodeError):
+                self._argus_streaks.pop(session_key, None)
+                self.pacer.record_throttle(1.3)
+                raise CollectorError(
+                    "Douyin request failed before a response was received",
+                    code="UPSTREAM_NETWORK_ERROR",
+                ) from None
+
+            previous = self._argus_streaks.pop(session_key, 0)
+            try:
+                payload = classify_response(
+                    response.status_code,
+                    body_text,
+                    response.headers,
+                )
+            except RateLimitedError as error:
+                self._csrf_tokens.pop((session_key, base_url), None)
+                self.pacer.record_throttle(1.6)
+                if error.code == "ARGUS_REJECTED":
+                    streak = previous + 1
+                    self._argus_streaks[session_key] = streak
+                    if len(self._argus_streaks) > _MAX_TRACKED_SESSIONS:
+                        self._argus_streaks.popitem(last=False)
+                    if streak >= self._argus_threshold:
+                        raise VerificationRequiredError(
+                            "Repeated Douyin Argus rejections require manual verification",
+                            code="ARGUS_VERIFICATION_REQUIRED",
+                            http_status=error.http_status,
+                            upstream_status_code=error.upstream_status_code,
+                        ) from None
+                raise
+            except CollectorError as error:
+                if error.upstream_status_code in _UNAVAILABLE_ACTION_STATUS_CODES:
+                    raise ContentUnavailableError(
+                        "deleted_upstream",
+                        f"status_code_{error.upstream_status_code}",
+                        http_status=error.http_status,
+                        upstream_status_code=error.upstream_status_code,
+                    ) from None
+                if error.code in {"UPSTREAM_HTTP_ERROR", "UPSTREAM_STATUS_ERROR", "INVALID_RESPONSE"}:
+                    self.pacer.record_throttle(1.4)
+                raise
+            unavailable = work_unavailability(payload, has_playable_media=False)
+            if unavailable is not None:
+                raise ContentUnavailableError(
+                    *unavailable,
+                    raw_payload=payload,
+                    http_status=response.status_code,
+                    upstream_status_code=_cursor_number(payload.get("status_code")),
+                )
+            self.pacer.record_success()
+            return payload
 
     async def _request(
         self,
@@ -581,3 +796,43 @@ class F2DouyinAdapter:
         if work.aweme_id != aweme_id:
             raise CollectorError("Douyin returned a different work", code="UNEXPECTED_WORK_ID")
         return work
+
+    async def set_work_like(
+        self, credentials: AccountCredentials, aweme_id: str, *, liked: bool
+    ) -> None:
+        try:
+            validate_aweme_id(aweme_id)
+        except ValueError:
+            raise CollectorError("Invalid Douyin work ID", code="INVALID_WORK_ID") from None
+        await self._post_form_action(
+            credentials,
+            _ITEM_DIGG_URL,
+            {
+                "aweme_id": aweme_id,
+                "item_type": "0",
+                "type": "1" if liked else "0",
+            },
+        )
+
+    async def set_work_bookmark(
+        self,
+        credentials: AccountCredentials,
+        aweme_id: str,
+        *,
+        bookmarked: bool,
+        aweme_type: int = 0,
+    ) -> None:
+        try:
+            validate_aweme_id(aweme_id)
+        except ValueError:
+            raise CollectorError("Invalid Douyin work ID", code="INVALID_WORK_ID") from None
+        normalized_type = aweme_type if type(aweme_type) is int and aweme_type >= 0 else 0
+        await self._post_form_action(
+            credentials,
+            _AWEME_COLLECT_URL,
+            {
+                "action": "1" if bookmarked else "0",
+                "aweme_id": aweme_id,
+                "aweme_type": str(normalized_type),
+            },
+        )

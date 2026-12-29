@@ -12,12 +12,14 @@
 ```mermaid
 erDiagram
     accounts ||--o{ work_relations : "has"
+    accounts ||--o{ work_interactions : "interacts"
     accounts ||--o{ collections : "owns"
     accounts ||--o{ sync_cursors : "tracks"
     accounts ||--o{ sync_jobs : "runs"
     accounts ||--o{ system_events : "emits"
 
     works ||--o{ work_relations : "linked_by"
+    works ||--o{ work_interactions : "tracks_interaction"
     works ||--o{ collection_items : "grouped_in"
     works ||--o{ media_assets : "contains"
     works ||--o{ work_snapshots : "records"
@@ -311,6 +313,39 @@ CREATE VIRTUAL TABLE works_fts USING fts5(
 | `idx_storage_migrations_created` | `(id DESC)` |
 | `idx_storage_migrations_status` | `(status, id DESC)` |
 
+### 2.11 `work_interactions` — 作品点赞 / 收藏状态与双向同步元数据
+
+由 Alembic `0007` 创建，并从既有 `work_relations`（`source_type IN ('like', 'bookmark')`）自动回填。与用于记录上游采集来源和深扫列表成员的 `work_relations` 解耦，单独承载每个账号（或本地离线作品的全局视角）在 ReDou 与抖音之间的权威点赞/收藏状态：
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | 主键 |
+| `account_id` | `INTEGER REFERENCES accounts(id) ON DELETE RESTRICT` | 所属账号；本地离线作品（`local_*`）或无可用抖音账号时为 `NULL` |
+| `work_id` | `INTEGER NOT NULL REFERENCES works(id) ON DELETE RESTRICT` | 关联作品 |
+| `liked` | `INTEGER NOT NULL DEFAULT 0 CHECK (liked IN (0, 1))` | 当前是否已点赞 |
+| `bookmarked` | `INTEGER NOT NULL DEFAULT 0 CHECK (bookmarked IN (0, 1))` | 当前是否已收藏 |
+| `liked_updated_at` | `TEXT` | 点赞状态最近变更时间（UTC ISO-8601） |
+| `bookmarked_updated_at` | `TEXT` | 收藏状态最近变更时间（UTC ISO-8601） |
+| `liked_sync_status` | `TEXT NOT NULL DEFAULT 'local_only'` | `synced` / `local_only` / `pending_sync` / `sync_failed` / `upstream_unavailable` |
+| `bookmarked_sync_status` | `TEXT NOT NULL DEFAULT 'local_only'` | 同上 |
+| `liked_synced_at` | `TEXT` | 最近一次与抖音成功同步点赞状态的时间 |
+| `bookmarked_synced_at` | `TEXT` | 最近一次与抖音成功同步收藏状态的时间 |
+| `last_sync_error` | `TEXT` | 最近一次同步失败的脱敏错误码或摘要 |
+| `created_at` | `TEXT NOT NULL` | 创建时间 |
+| `updated_at` | `TEXT NOT NULL` | 更新时间 |
+
+- **部分唯一索引**（兼容 SQLite `NULL != NULL`）：
+  - `uq_work_interactions_account_work ON work_interactions(account_id, work_id) WHERE account_id IS NOT NULL`
+  - `uq_work_interactions_global_work ON work_interactions(work_id) WHERE account_id IS NULL`
+- **查询索引**：
+  - `idx_work_interactions_work ON work_interactions(work_id)`
+  - `idx_work_interactions_account_liked ON work_interactions(account_id, liked, work_id)`
+  - `idx_work_interactions_account_bookmarked ON work_interactions(account_id, bookmarked, work_id)`
+- **双向同步与本地权威语义**：
+  - 当作品仍在抖音可访问（`works.availability == 'active'`）时，上游列表采集（`like`/`bookmark`/`collections`/`creators` 与单作品详情中的 `user_digged`、`collect_stat`）、深扫对账以及 ReDou 内的点按操作实行双向同步；上游深扫确认某活跃作品已取消点赞/收藏时同步将对应状态置 `0`（`synced`）。
+  - 当原作品上游失效（`works.availability != 'active'`）或属于本地离线作品（`local_*`）时，以 ReDou 本地 `work_interactions` 状态为准：上游未命中或失效**绝不覆盖**已保存的本地点赞/收藏状态，同步状态标记为 `upstream_unavailable` 或 `local_only`，用户仍可在本地自由切换。
+  - 迁移 `0007` 回填规则：活跃且 `state='present'` 的 `like`/`bookmark` 关系回填为 `1`（`synced`）；非 `active` 作品（即使 `removed_from_source`）保留 `1`（`upstream_unavailable`）；活跃且已 `removed_from_source` 的关系回填为 `0`（`synced`）。
+
 ---
 
 ## 3. 关键状态迁移规则
@@ -348,6 +383,7 @@ CREATE VIRTUAL TABLE works_fts USING fts5(
 - 顶层标识：`schema_version`、`platform`、`aweme_id`、`work_type`、`availability`、`archive_status`、`is_stub`、`upstream_reason`、`share_url`
 - 内容元数据：`desc_text`、`hashtags`、`published_at`、`published_at_unix`、`author`（`sec_uid`/`uid`/`unique_id`/`nickname`/`signature`）、`music`、`ip_label`、`statistics`
 - 来源关系：`relations`（每条含账号快照 `{platform, sec_uid, label}`、`source_type` 或收藏夹 `{remote_id, name, collection_state}`、`state`、`sort_position`、`source_input_url`、`first_seen_at`、`last_seen_at`、`removed_at`）
+- 互动状态：`interactions`（每条含账号快照 `account` 或 `null`、`liked`、`bookmarked`、`liked_sync_status`、`bookmarked_sync_status`、`liked_updated_at`、`bookmarked_updated_at`、`liked_synced_at`、`bookmarked_synced_at`、`updated_at`）
 - 资产清单：`assets`（相对当前作品目录的文件名、`role`、`sort_order`、`status`、`mime_type`、`sha256`、`file_size_bytes`、`width`、`height`、`duration_ms`、`video_codec`、`audio_codec`、`bitrate`、`fps`、`gear_name`、`is_h265`）
 - 时间戳：`timestamps`（`first_seen_at`、`last_seen_at`、`archived_at`、`disappeared_at`、`exported_at`）
 

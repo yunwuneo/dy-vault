@@ -10,7 +10,7 @@ from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import case, func, literal, select
+from sqlalchemy import case, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.selectable import CTE, FromClause
@@ -29,6 +29,7 @@ from app.db.models import (
     SyncJob,
     SystemEvent,
     Work,
+    WorkInteraction,
     WorkRelation,
     format_utc,
 )
@@ -110,7 +111,11 @@ def scoped_works(account_id: int | None) -> FromClause:
         .where(Collection.account_id == account_id)
     )
     creator_links = select(CreatorWork.work_id).join(Creator).where(Creator.account_id == account_id)
-    owned = relations.union(memberships, creator_links).cte("owned_works")
+    interactions = select(WorkInteraction.work_id).where(
+        WorkInteraction.account_id == account_id,
+        or_(WorkInteraction.liked == 1, WorkInteraction.bookmarked == 1),
+    )
+    owned = relations.union(memberships, creator_links, interactions).cte("owned_works")
     return works.join(owned, owned.c.work_id == Work.id)
 
 
@@ -192,7 +197,7 @@ async def read_sources(session: AsyncSession, account_id: int | None) -> dict[st
     counts = dict.fromkeys(("like", "bookmark", "collection", "manual_url", "local_import", "creator"), 0)
     relations = select(
         WorkRelation.source_type, func.count(WorkRelation.work_id.distinct()),
-    ).group_by(WorkRelation.source_type)
+    ).where(WorkRelation.source_type.not_in(("like", "bookmark"))).group_by(WorkRelation.source_type)
     memberships = select(func.count(CollectionItem.work_id.distinct()))
     creator_links = select(func.count(CreatorWork.work_id.distinct()))
     if account_id is not None:
@@ -202,6 +207,28 @@ async def read_sources(session: AsyncSession, account_id: int | None) -> dict[st
         memberships = memberships.join(Collection).where(Collection.account_id == account_id)
         creator_links = creator_links.join(Creator).where(Creator.account_id == account_id)
     counts.update((await session.execute(relations)).all())
+    for source_type, flag in (("like", WorkInteraction.liked), ("bookmark", WorkInteraction.bookmarked)):
+        cleared = (
+            select(WorkInteraction.id)
+            .where(
+                WorkInteraction.work_id == WorkRelation.work_id,
+                WorkInteraction.account_id == WorkRelation.account_id,
+                flag == 0,
+            )
+            .exists()
+        )
+        rel_ids = select(WorkRelation.work_id).where(
+            WorkRelation.source_type == source_type,
+            ~cleared,
+        )
+        int_ids = select(WorkInteraction.work_id).where(flag == 1)
+        if account_id is not None:
+            rel_ids = rel_ids.where(
+                WorkRelation.account_id.is_not(None), WorkRelation.account_id == account_id,
+            )
+            int_ids = int_ids.where(WorkInteraction.account_id == account_id)
+        union_ids = rel_ids.union(int_ids).subquery()
+        counts[source_type] = await session.scalar(select(func.count()).select_from(union_ids)) or 0
     counts["collection"] = await session.scalar(memberships)
     counts["creator"] = await session.scalar(creator_links)
     return counts

@@ -323,6 +323,9 @@ public final class VaultSession {
         case .workArchived(let work):
             feed?.invalidate(workID: work.workID)
             await invalidations.invalidateSoon([.stats, .collections, .work(work.workID)])
+        case .workInteractionUpdated(let event):
+            feed?.invalidate(workID: event.workID)
+            await invalidations.invalidateSoon([.stats, .library, .work(event.workID)])
         case .accountStatusChanged:
             await invalidations.invalidateNow([.accounts])
             await invalidations.invalidateSoon([.downloads])

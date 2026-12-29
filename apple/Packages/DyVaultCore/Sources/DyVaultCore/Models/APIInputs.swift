@@ -197,6 +197,55 @@ public struct RetryInput: Encodable, Sendable {
     }
 }
 
+public struct WorkInteractionInput: Encodable, Sendable {
+    public var accountID: RecordID?
+    public var liked: Bool?
+    public var bookmarked: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case accountID = "account_id"
+        case liked
+        case bookmarked
+    }
+
+    public init(accountID: RecordID? = nil, liked: Bool? = nil, bookmarked: Bool? = nil) {
+        self.accountID = accountID
+        self.liked = liked
+        self.bookmarked = bookmarked
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try validate(accountID.map { $0 > 0 } ?? true, "Invalid account_id")
+        try validate(liked != nil || bookmarked != nil, "Specify liked or bookmarked")
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(accountID, forKey: .accountID)
+        try values.encodeIfPresent(liked, forKey: .liked)
+        try values.encodeIfPresent(bookmarked, forKey: .bookmarked)
+    }
+}
+
+public struct WorkInteractionSyncInput: Encodable, Sendable {
+    public var accountID: RecordID?
+    public var direction: InteractionSyncDirection
+
+    private enum CodingKeys: String, CodingKey {
+        case accountID = "account_id"
+        case direction
+    }
+
+    public init(accountID: RecordID? = nil, direction: InteractionSyncDirection = .auto) {
+        self.accountID = accountID
+        self.direction = direction
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try validate(accountID.map { $0 > 0 } ?? true, "Invalid account_id")
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(accountID, forKey: .accountID)
+        try values.encode(direction, forKey: .direction)
+    }
+}
+
 public struct AckAllInput: Encodable, Sendable {
     public var accountID: RecordID?
     public var level: EventLevel?

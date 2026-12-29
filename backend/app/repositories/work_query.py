@@ -22,6 +22,7 @@ from app.db.models import (
     Creator,
     CreatorWork,
     Work,
+    WorkInteraction,
     WorkRelation,
     format_utc,
     parse_utc,
@@ -111,7 +112,7 @@ def _correlated_sources(
     collection_id: int | None,
     include_removed: bool,
     creator_id: int | None = None,
-) -> tuple[Select, Select, Select]:
+) -> tuple[Select, Select, Select, Select]:
     relations = select(WorkRelation.sort_position).where(WorkRelation.work_id == Work.id)
     memberships = (
         select(CollectionItem.sort_position)
@@ -122,16 +123,42 @@ def _correlated_sources(
         select(CreatorWork.sort_position).join(Creator, Creator.id == CreatorWork.creator_id)
         .where(CreatorWork.work_id == Work.id)
     )
+    interactions = select(WorkInteraction.id).where(WorkInteraction.work_id == Work.id)
     if creator_id is not None:
         creator_links = creator_links.where(CreatorWork.creator_id == creator_id)
     if account_id is not None:
         creator_links = creator_links.where(Creator.account_id == account_id)
         relations = relations.where(WorkRelation.account_id == account_id)
         memberships = memberships.where(Collection.account_id == account_id)
+        interactions = interactions.where(WorkInteraction.account_id == account_id)
     if source == "local_import" and account_id is None:
         relations = relations.where(WorkRelation.account_id.is_(None))
     if source != "all":
         relations = relations.where(WorkRelation.source_type == source)
+    if source == "like":
+        interactions = interactions.where(WorkInteraction.liked == 1)
+        if not include_removed:
+            interactions = interactions.where(WorkInteraction.liked_sync_status == "synced")
+    elif source == "bookmark":
+        interactions = interactions.where(WorkInteraction.bookmarked == 1)
+        if not include_removed:
+            interactions = interactions.where(WorkInteraction.bookmarked_sync_status == "synced")
+    elif source == "all":
+        interactions = interactions.where(
+            or_(WorkInteraction.liked == 1, WorkInteraction.bookmarked == 1)
+        )
+        if not include_removed:
+            interactions = interactions.where(
+                or_(
+                    and_(WorkInteraction.liked == 1, WorkInteraction.liked_sync_status == "synced"),
+                    and_(
+                        WorkInteraction.bookmarked == 1,
+                        WorkInteraction.bookmarked_sync_status == "synced",
+                    ),
+                )
+            )
+    else:
+        interactions = interactions.where(False)
     if collection_id is not None:
         memberships = memberships.where(CollectionItem.collection_id == collection_id)
     if not include_removed:
@@ -140,7 +167,23 @@ def _correlated_sources(
         memberships = memberships.where(
             CollectionItem.state == "present", Collection.state == "present"
         )
-    return relations, memberships, creator_links
+    return relations, memberships, creator_links, interactions
+
+
+def _effective_interaction_relation(relations: Select, source: str) -> Select:
+    if source not in {"like", "bookmark"}:
+        return relations
+    flag = WorkInteraction.liked if source == "like" else WorkInteraction.bookmarked
+    cleared = (
+        select(WorkInteraction.id)
+        .where(
+            WorkInteraction.work_id == Work.id,
+            WorkInteraction.account_id == WorkRelation.account_id,
+            flag == 0,
+        )
+        .exists()
+    )
+    return relations.where(~cleared)
 
 
 def work_belongs_to_account(account_id: int, *, include_removed: bool = True):
@@ -218,10 +261,17 @@ async def list_works(
     search_filter = build_search_filter(q)
     if search_filter is not None:
         filters.append(search_filter)
-    relations, memberships, creator_links = _correlated_sources(
+    relations, memberships, creator_links, interactions = _correlated_sources(
         account_id, source, collection_id, include_removed_relations, creator_id,
     )
-    if source not in {"all", "creator"}:
+    if source in {"like", "bookmark"}:
+        filters.append(
+            or_(
+                interactions.exists(),
+                _effective_interaction_relation(relations, source).exists(),
+            )
+        )
+    elif source not in {"all", "creator"}:
         filters.append(relations.exists())
     if collection_id is not None:
         filters.append(memberships.exists())
@@ -233,7 +283,14 @@ async def list_works(
         and creator_id is None
         and (account_id is not None or not include_removed_relations)
     ):
-        filters.append(or_(relations.exists(), memberships.exists(), creator_links.exists()))
+        filters.append(
+            or_(
+                relations.exists(),
+                memberships.exists(),
+                creator_links.exists(),
+                interactions.exists(),
+            )
+        )
 
     if availability == "unavailable":
         filters.append(Work.availability != "active")

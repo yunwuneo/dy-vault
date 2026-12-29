@@ -369,3 +369,99 @@ import Testing
     #expect(!unknown.contains("secretTokenValue"))
     #expect(unknown.contains("[REDACTED]"))
 }
+
+@Test func workInteractionDecodingOptimisticAndWireContracts() async throws {
+    let legacySummary: WorkSummary = try fixture(summaryFixture(1))
+    #expect(!legacySummary.liked && !legacySummary.bookmarked && legacySummary.interactions.isEmpty)
+
+    let optimistic = legacySummary.applyingOptimistic(liked: true, bookmarked: nil, accountID: 7)
+    let resolvedScoped = optimistic.resolvedInteraction(accountID: 7)
+    #expect(resolvedScoped.liked && !resolvedScoped.bookmarked)
+    #expect(resolvedScoped.likedSyncStatus == .pendingSync)
+    #expect(!optimistic.resolvedInteraction(accountID: 9).liked)
+
+    let resultJSON = """
+    {
+      "work_id": 1,
+      "aweme_id": "1",
+      "availability": "active",
+      "account_id": 7,
+      "liked": true,
+      "bookmarked": false,
+      "liked_sync_status": "synced",
+      "bookmarked_sync_status": "local_only",
+      "digg_count": 120,
+      "collect_count": 30,
+      "sync_outcome": "synced",
+      "video_available": true,
+      "sync_error_code": null,
+      "message": "ok",
+      "interaction": {
+        "account_id": 7,
+        "account_label": "主号",
+        "account_nickname": "测试",
+        "account_archived_at": null,
+        "liked": true,
+        "bookmarked": false,
+        "liked_updated_at": "\(testTime)",
+        "bookmarked_updated_at": null,
+        "liked_sync_status": "synced",
+        "bookmarked_sync_status": "local_only",
+        "liked_synced_at": "\(testTime)",
+        "bookmarked_synced_at": null,
+        "last_sync_error": null,
+        "updated_at": "\(testTime)"
+      },
+      "interactions": [{
+        "account_id": 7,
+        "account_label": "主号",
+        "account_nickname": "测试",
+        "account_archived_at": null,
+        "liked": true,
+        "bookmarked": false,
+        "liked_updated_at": "\(testTime)",
+        "bookmarked_updated_at": null,
+        "liked_sync_status": "synced",
+        "bookmarked_sync_status": "local_only",
+        "liked_synced_at": "\(testTime)",
+        "bookmarked_synced_at": null,
+        "last_sync_error": null,
+        "updated_at": "\(testTime)"
+      }]
+    }
+    """
+    let interactionResult: WorkInteractionResult = try fixture(resultJSON)
+    let applied = optimistic.applying(interactionResult, accountID: 7)
+    #expect(applied.liked && !applied.bookmarked)
+    #expect(applied.diggCount == 120 && applied.collectCount == 30)
+    #expect(applied.likedSyncStatus == .synced)
+
+    let profile = try testProfile()
+    let detailPayload = """
+    \(summaryFixture(1).dropLast()),
+    "storage_rel_dir":"works/1","author":{"nickname":"Sample"},"music":{},"statistics":{},
+    "relations":[],"collections":[],"media_assets":[],"snapshots":[]}
+    """
+    let mock = MockHTTP { request in
+        let path = request.url?.path ?? ""
+        if path.hasSuffix("/interaction") || path.hasSuffix("/interaction/sync") {
+            return .json(resultJSON)
+        }
+        return .json(detailPayload)
+    }
+    MockURLProtocol.register(mock, for: profile.baseURL)
+    defer { MockURLProtocol.unregister(profile.baseURL) }
+    let api = try APIClient(profile: profile, secrets: InMemorySecretStore(), protocolClasses: [MockURLProtocol.self])
+
+    _ = try await api.work(1, accountID: 7)
+    let setRes = try await api.setWorkInteraction(1, .init(accountID: 7, liked: true))
+    let syncRes = try await api.syncWorkInteraction(1, .init(accountID: 7, direction: .auto))
+    #expect(setRes.syncOutcome == .synced && syncRes.syncOutcome == .synced)
+    #expect(mock.requests.count == 3)
+    #expect(mock.requests[0].httpMethod == "GET")
+    #expect(mock.requests[0].url?.query() == "account_id=7")
+    #expect(mock.requests[1].httpMethod == "PUT")
+    #expect(mock.requests[1].url?.path.hasSuffix("/works/1/interaction") == true)
+    #expect(mock.requests[2].httpMethod == "POST")
+    #expect(mock.requests[2].url?.path.hasSuffix("/works/1/interaction/sync") == true)
+}

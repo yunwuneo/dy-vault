@@ -18,13 +18,109 @@ public struct WorkAccountSummary: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct WorkInteractionView: Codable, Equatable, Sendable {
+    public let accountID: RecordID?
+    public let accountLabel: String?
+    public let accountNickname: String?
+    public let accountArchivedAt: Date?
+    public let liked: Bool
+    public let bookmarked: Bool
+    public let likedUpdatedAt: Date?
+    public let bookmarkedUpdatedAt: Date?
+    public let likedSyncStatus: InteractionSyncStatus
+    public let bookmarkedSyncStatus: InteractionSyncStatus
+    public let likedSyncedAt: Date?
+    public let bookmarkedSyncedAt: Date?
+    public let lastSyncError: String?
+    public let updatedAt: Date?
+
+    private enum CodingKeys: String, CodingKey {
+        case accountID = "account_id"
+        case accountLabel = "account_label"
+        case accountNickname = "account_nickname"
+        case accountArchivedAt = "account_archived_at"
+        case liked
+        case bookmarked
+        case likedUpdatedAt = "liked_updated_at"
+        case bookmarkedUpdatedAt = "bookmarked_updated_at"
+        case likedSyncStatus = "liked_sync_status"
+        case bookmarkedSyncStatus = "bookmarked_sync_status"
+        case likedSyncedAt = "liked_synced_at"
+        case bookmarkedSyncedAt = "bookmarked_synced_at"
+        case lastSyncError = "last_sync_error"
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct WorkInteractionResult: Codable, Equatable, Sendable {
+    public let workID: RecordID
+    public let awemeID: String
+    public let availability: Availability
+    public let accountID: RecordID?
+    public let liked: Bool
+    public let bookmarked: Bool
+    public let likedSyncStatus: InteractionSyncStatus
+    public let bookmarkedSyncStatus: InteractionSyncStatus
+    public let diggCount: Int64?
+    public let collectCount: Int64?
+    public let syncOutcome: InteractionSyncOutcome
+    public let videoAvailable: Bool?
+    public let syncErrorCode: String?
+    public let message: String?
+    public let interaction: WorkInteractionView
+    public let interactions: [WorkInteractionView]
+
+    private enum CodingKeys: String, CodingKey {
+        case workID = "work_id"
+        case awemeID = "aweme_id"
+        case availability
+        case accountID = "account_id"
+        case liked
+        case bookmarked
+        case likedSyncStatus = "liked_sync_status"
+        case bookmarkedSyncStatus = "bookmarked_sync_status"
+        case diggCount = "digg_count"
+        case collectCount = "collect_count"
+        case syncOutcome = "sync_outcome"
+        case videoAvailable = "video_available"
+        case syncErrorCode = "sync_error_code"
+        case message
+        case interaction
+        case interactions
+    }
+}
+
+public struct ResolvedWorkInteraction: Equatable, Sendable {
+    public let liked: Bool
+    public let bookmarked: Bool
+    public let likedSyncStatus: InteractionSyncStatus?
+    public let bookmarkedSyncStatus: InteractionSyncStatus?
+    public let diggCount: Int64?
+    public let collectCount: Int64?
+
+    public static func pickStatus(
+        from items: [WorkInteractionView],
+        isLike: Bool
+    ) -> InteractionSyncStatus? {
+        guard !items.isEmpty else { return nil }
+        let active = items.filter { isLike ? $0.liked : $0.bookmarked }.map {
+            isLike ? $0.likedSyncStatus : $0.bookmarkedSyncStatus
+        }
+        let pool = active.isEmpty ? items.map { isLike ? $0.likedSyncStatus : $0.bookmarkedSyncStatus } : active
+        for priority: InteractionSyncStatus in [.syncFailed, .pendingSync, .synced, .upstreamUnavailable, .localOnly] {
+            if pool.contains(priority) { return priority }
+        }
+        return pool.first
+    }
+}
+
 public struct WorkSummary: Codable, Equatable, Sendable, Identifiable {
     public let accounts: [WorkAccountSummary]
     public let id: RecordID
     public let platform: String
     public let awemeID: String
     public let workType: WorkType
-    public let availability: Availability
+    public var availability: Availability
     public let archiveStatus: ArchiveStatus
     public let isStub: Bool
     public let descText: String
@@ -60,6 +156,13 @@ public struct WorkSummary: Codable, Equatable, Sendable, Identifiable {
     public let totalSizeBytes: Int64
     public let isH265: Bool
     public let shareURL: String?
+    public var diggCount: Int64?
+    public var collectCount: Int64?
+    public var liked: Bool
+    public var bookmarked: Bool
+    public var likedSyncStatus: InteractionSyncStatus?
+    public var bookmarkedSyncStatus: InteractionSyncStatus?
+    public var interactions: [WorkInteractionView]
 
     private enum CodingKeys: String, CodingKey {
         case accounts
@@ -103,6 +206,205 @@ public struct WorkSummary: Codable, Equatable, Sendable, Identifiable {
         case totalSizeBytes = "total_size_bytes"
         case isH265 = "is_h265"
         case shareURL = "share_url"
+        case diggCount = "digg_count"
+        case collectCount = "collect_count"
+        case liked
+        case bookmarked
+        case likedSyncStatus = "liked_sync_status"
+        case bookmarkedSyncStatus = "bookmarked_sync_status"
+        case interactions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        accounts = try values.decodeIfPresent([WorkAccountSummary].self, forKey: .accounts) ?? []
+        id = try values.decode(RecordID.self, forKey: .id)
+        platform = try values.decode(String.self, forKey: .platform)
+        awemeID = try values.decode(String.self, forKey: .awemeID)
+        workType = try values.decode(WorkType.self, forKey: .workType)
+        availability = try values.decode(Availability.self, forKey: .availability)
+        archiveStatus = try values.decode(ArchiveStatus.self, forKey: .archiveStatus)
+        isStub = try values.decode(Bool.self, forKey: .isStub)
+        descText = try values.decode(String.self, forKey: .descText)
+        hashtags = try values.decodeIfPresent([String].self, forKey: .hashtags) ?? []
+        authorSecUID = try values.decodeIfPresent(String.self, forKey: .authorSecUID)
+        authorUID = try values.decodeIfPresent(String.self, forKey: .authorUID)
+        authorUniqueID = try values.decodeIfPresent(String.self, forKey: .authorUniqueID)
+        authorNickname = try values.decode(String.self, forKey: .authorNickname)
+        musicTitle = try values.decodeIfPresent(String.self, forKey: .musicTitle)
+        publishedAt = try values.decodeIfPresent(Date.self, forKey: .publishedAt)
+        publishedAtUnix = try values.decodeIfPresent(Int64.self, forKey: .publishedAtUnix)
+        firstSeenAt = try values.decode(Date.self, forKey: .firstSeenAt)
+        lastSeenAt = try values.decode(Date.self, forKey: .lastSeenAt)
+        archivedAt = try values.decodeIfPresent(Date.self, forKey: .archivedAt)
+        disappearedAt = try values.decodeIfPresent(Date.self, forKey: .disappearedAt)
+        upstreamReason = try values.decodeIfPresent(String.self, forKey: .upstreamReason)
+        isLocalID = try values.decodeIfPresent(Bool.self, forKey: .isLocalID) ?? false
+        hasImportSource = try values.decodeIfPresent(Bool.self, forKey: .hasImportSource) ?? false
+        hasRawInitial = try values.decode(Bool.self, forKey: .hasRawInitial)
+        hasRawLatest = try values.decode(Bool.self, forKey: .hasRawLatest)
+        hasRawTombstone = try values.decodeIfPresent(Bool.self, forKey: .hasRawTombstone) ?? false
+        coverThumbURL = try values.decodeIfPresent(String.self, forKey: .coverThumbURL)
+        coverOriginURL = try values.decodeIfPresent(String.self, forKey: .coverOriginURL)
+        authorAvatarURL = try values.decodeIfPresent(String.self, forKey: .authorAvatarURL)
+        imageCount = try values.decode(Int64.self, forKey: .imageCount)
+        livePhotoCount = try values.decode(Int64.self, forKey: .livePhotoCount)
+        durationMS = try values.decodeIfPresent(Int64.self, forKey: .durationMS)
+        primaryCodec = try values.decodeIfPresent(String.self, forKey: .primaryCodec)
+        primaryWidth = try values.decodeIfPresent(Int.self, forKey: .primaryWidth)
+        primaryHeight = try values.decodeIfPresent(Int.self, forKey: .primaryHeight)
+        primaryFps = try values.decodeIfPresent(Double.self, forKey: .primaryFps)
+        primaryBitrate = try values.decodeIfPresent(Int64.self, forKey: .primaryBitrate)
+        totalSizeBytes = try values.decode(Int64.self, forKey: .totalSizeBytes)
+        isH265 = try values.decode(Bool.self, forKey: .isH265)
+        shareURL = try values.decodeIfPresent(String.self, forKey: .shareURL)
+        diggCount = try values.decodeIfPresent(Int64.self, forKey: .diggCount)
+        collectCount = try values.decodeIfPresent(Int64.self, forKey: .collectCount)
+        liked = try values.decodeIfPresent(Bool.self, forKey: .liked) ?? false
+        bookmarked = try values.decodeIfPresent(Bool.self, forKey: .bookmarked) ?? false
+        likedSyncStatus = try values.decodeIfPresent(InteractionSyncStatus.self, forKey: .likedSyncStatus)
+        bookmarkedSyncStatus = try values.decodeIfPresent(InteractionSyncStatus.self, forKey: .bookmarkedSyncStatus)
+        interactions = try values.decodeIfPresent([WorkInteractionView].self, forKey: .interactions) ?? []
+    }
+
+    public func resolvedInteraction(accountID: RecordID?, detail: WorkDetail? = nil) -> ResolvedWorkInteraction {
+        let source = detail?.summary ?? self
+        let all = source.interactions
+        let scoped = accountID.map { id in all.filter { $0.accountID == id } } ?? all
+        let isLiked: Bool = if accountID != nil {
+            scoped.contains(where: \.liked)
+        } else {
+            all.isEmpty ? source.liked : all.contains(where: \.liked)
+        }
+        let isBookmarked: Bool = if accountID != nil {
+            scoped.contains(where: \.bookmarked)
+        } else {
+            all.isEmpty ? source.bookmarked : all.contains(where: \.bookmarked)
+        }
+        let likeStatus = accountID != nil
+            ? ResolvedWorkInteraction.pickStatus(from: scoped, isLike: true)
+            : (all.isEmpty ? source.likedSyncStatus : ResolvedWorkInteraction.pickStatus(from: all, isLike: true))
+        let bookmarkStatus = accountID != nil
+            ? ResolvedWorkInteraction.pickStatus(from: scoped, isLike: false)
+            : (all.isEmpty ? source.bookmarkedSyncStatus : ResolvedWorkInteraction.pickStatus(from: all, isLike: false))
+        return ResolvedWorkInteraction(
+            liked: isLiked,
+            bookmarked: isBookmarked,
+            likedSyncStatus: likeStatus,
+            bookmarkedSyncStatus: bookmarkStatus,
+            diggCount: detail?.statistics.digg ?? source.diggCount,
+            collectCount: detail?.statistics.collect ?? source.collectCount
+        )
+    }
+
+    public func applying(_ result: WorkInteractionResult, accountID: RecordID?) -> WorkSummary {
+        var copy = self
+        copy.availability = result.availability
+        copy.diggCount = result.diggCount ?? copy.diggCount
+        copy.collectCount = result.collectCount ?? copy.collectCount
+        copy.interactions = result.interactions
+        let scoped = accountID.map { id in result.interactions.filter { $0.accountID == id } } ?? result.interactions
+        copy.liked = scoped.contains(where: \.liked)
+        copy.bookmarked = scoped.contains(where: \.bookmarked)
+        copy.likedSyncStatus = ResolvedWorkInteraction.pickStatus(from: scoped, isLike: true)
+        copy.bookmarkedSyncStatus = ResolvedWorkInteraction.pickStatus(from: scoped, isLike: false)
+        return copy
+    }
+
+    public func applyingOptimistic(liked nextLiked: Bool?, bookmarked nextBookmarked: Bool?, accountID: RecordID?) -> WorkSummary {
+        var copy = self
+        let current = resolvedInteraction(accountID: accountID)
+        if let nextLiked {
+            let delta: Int64 = nextLiked == current.liked ? 0 : (nextLiked ? 1 : -1)
+            copy.liked = nextLiked
+            if let digg = copy.diggCount { copy.diggCount = max(0, digg + delta) }
+        }
+        if let nextBookmarked {
+            let delta: Int64 = nextBookmarked == current.bookmarked ? 0 : (nextBookmarked ? 1 : -1)
+            copy.bookmarked = nextBookmarked
+            if let collect = copy.collectCount { copy.collectCount = max(0, collect + delta) }
+        }
+        if let accountID {
+            if let idx = copy.interactions.firstIndex(where: { $0.accountID == accountID }) {
+                let item = copy.interactions[idx]
+                copy.interactions[idx] = WorkInteractionView(
+                    accountID: item.accountID,
+                    accountLabel: item.accountLabel,
+                    accountNickname: item.accountNickname,
+                    accountArchivedAt: item.accountArchivedAt,
+                    liked: nextLiked ?? item.liked,
+                    bookmarked: nextBookmarked ?? item.bookmarked,
+                    likedUpdatedAt: item.likedUpdatedAt,
+                    bookmarkedUpdatedAt: item.bookmarkedUpdatedAt,
+                    likedSyncStatus: nextLiked != nil ? .pendingSync : item.likedSyncStatus,
+                    bookmarkedSyncStatus: nextBookmarked != nil ? .pendingSync : item.bookmarkedSyncStatus,
+                    likedSyncedAt: item.likedSyncedAt,
+                    bookmarkedSyncedAt: item.bookmarkedSyncedAt,
+                    lastSyncError: item.lastSyncError,
+                    updatedAt: item.updatedAt
+                )
+            } else {
+                copy.interactions.append(WorkInteractionView(
+                    accountID: accountID,
+                    accountLabel: nil,
+                    accountNickname: nil,
+                    accountArchivedAt: nil,
+                    liked: nextLiked ?? false,
+                    bookmarked: nextBookmarked ?? false,
+                    likedUpdatedAt: nil,
+                    bookmarkedUpdatedAt: nil,
+                    likedSyncStatus: nextLiked != nil ? .pendingSync : .localOnly,
+                    bookmarkedSyncStatus: nextBookmarked != nil ? .pendingSync : .localOnly,
+                    likedSyncedAt: nil,
+                    bookmarkedSyncedAt: nil,
+                    lastSyncError: nil,
+                    updatedAt: nil
+                ))
+            }
+        } else if copy.interactions.isEmpty {
+            copy.interactions.append(WorkInteractionView(
+                accountID: nil,
+                accountLabel: nil,
+                accountNickname: nil,
+                accountArchivedAt: nil,
+                liked: nextLiked ?? false,
+                bookmarked: nextBookmarked ?? false,
+                likedUpdatedAt: nil,
+                bookmarkedUpdatedAt: nil,
+                likedSyncStatus: nextLiked != nil ? .pendingSync : .localOnly,
+                bookmarkedSyncStatus: nextBookmarked != nil ? .pendingSync : .localOnly,
+                likedSyncedAt: nil,
+                bookmarkedSyncedAt: nil,
+                lastSyncError: nil,
+                updatedAt: nil
+            ))
+        } else {
+            let targetIndex: Int = if nextLiked == false, let i = copy.interactions.firstIndex(where: \.liked) {
+                i
+            } else if nextBookmarked == false, let i = copy.interactions.firstIndex(where: \.bookmarked) {
+                i
+            } else {
+                0
+            }
+            let item = copy.interactions[targetIndex]
+            copy.interactions[targetIndex] = WorkInteractionView(
+                accountID: item.accountID,
+                accountLabel: item.accountLabel,
+                accountNickname: item.accountNickname,
+                accountArchivedAt: item.accountArchivedAt,
+                liked: nextLiked ?? item.liked,
+                bookmarked: nextBookmarked ?? item.bookmarked,
+                likedUpdatedAt: item.likedUpdatedAt,
+                bookmarkedUpdatedAt: item.bookmarkedUpdatedAt,
+                likedSyncStatus: nextLiked != nil ? .pendingSync : item.likedSyncStatus,
+                bookmarkedSyncStatus: nextBookmarked != nil ? .pendingSync : item.bookmarkedSyncStatus,
+                likedSyncedAt: item.likedSyncedAt,
+                bookmarkedSyncedAt: item.bookmarkedSyncedAt,
+                lastSyncError: item.lastSyncError,
+                updatedAt: item.updatedAt
+            )
+        }
+        return copy
     }
 }
 
@@ -229,9 +531,9 @@ public struct AssetView: Codable, Equatable, Sendable, Identifiable {
 }
 
 public struct Counts: Codable, Equatable, Sendable {
-    public let digg: Int64?
+    public var digg: Int64?
     public let comment: Int64?
-    public let collect: Int64?
+    public var collect: Int64?
     public let share: Int64?
 
     private enum CodingKeys: String, CodingKey {
@@ -362,11 +664,11 @@ public struct CreatorMembershipView: Codable, Equatable, Sendable, Identifiable 
 }
 
 public struct WorkDetail: Codable, Equatable, Sendable, Identifiable {
-    public let summary: WorkSummary
+    public var summary: WorkSummary
     public let storageRelDir: String
     public let author: AuthorView
     public let music: MusicView
-    public let statistics: Counts
+    public var statistics: Counts
     public let authorSignature: String?
     public let musicID: String?
     public let musicAuthor: String?
@@ -377,6 +679,29 @@ public struct WorkDetail: Codable, Equatable, Sendable, Identifiable {
     public let mediaAssets: [AssetView]
     public let snapshots: [SnapshotView]
     public var id: RecordID { summary.id }
+
+    public func applying(_ result: WorkInteractionResult, accountID: RecordID?) -> WorkDetail {
+        var copy = self
+        copy.summary = summary.applying(result, accountID: accountID)
+        if let digg = result.diggCount { copy.statistics.digg = digg }
+        if let collect = result.collectCount { copy.statistics.collect = collect }
+        return copy
+    }
+
+    public func applyingOptimistic(liked nextLiked: Bool?, bookmarked nextBookmarked: Bool?, accountID: RecordID?) -> WorkDetail {
+        var copy = self
+        let current = summary.resolvedInteraction(accountID: accountID, detail: self)
+        copy.summary = summary.applyingOptimistic(liked: nextLiked, bookmarked: nextBookmarked, accountID: accountID)
+        if let nextLiked, let digg = copy.statistics.digg {
+            let delta: Int64 = nextLiked == current.liked ? 0 : (nextLiked ? 1 : -1)
+            copy.statistics.digg = max(0, digg + delta)
+        }
+        if let nextBookmarked, let collect = copy.statistics.collect {
+            let delta: Int64 = nextBookmarked == current.bookmarked ? 0 : (nextBookmarked ? 1 : -1)
+            copy.statistics.collect = max(0, collect + delta)
+        }
+        return copy
+    }
 
     private enum CodingKeys: String, CodingKey {
         case storageRelDir = "storage_rel_dir"

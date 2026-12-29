@@ -32,6 +32,7 @@ from app.db.models import (
     NotificationChannel,
     SyncCursor,
     SyncJob,
+    WorkInteraction,
     WorkRelation,
     format_utc,
     parse_utc,
@@ -65,7 +66,8 @@ AUTH_FAILURES = {
 
 
 ACCOUNT_REFERENCE_MODELS = (
-    (WorkRelation, WorkRelation.account_id), (Collection, Collection.account_id),
+    (WorkRelation, WorkRelation.account_id), (WorkInteraction, WorkInteraction.account_id),
+    (Collection, Collection.account_id),
     (SyncCursor, SyncCursor.account_id), (SyncJob, SyncJob.account_id),
     (DownloadTask, DownloadTask.account_id), (NotificationChannel, NotificationChannel.account_id),
     (Creator, Creator.account_id), (ImportBatch, ImportBatch.target_account_id),

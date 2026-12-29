@@ -1,12 +1,14 @@
 import { ArrowDown, ArrowLeft, ArrowUp, X } from 'lucide-react'
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api } from '../../api/client'
+import { api, ApiError } from '../../api/client'
 import type { RawVariant, WorkSummary } from '../../api/types'
 import { useAction } from '../../hooks/useAction'
 import { useResource } from '../../hooks/useResource'
 import { updates, invalidate, invalidateSoon, onStream } from '../../stores/updates'
 import { pickRetryAccount, withAccountParam } from '../../utils/accounts'
+import { applyInteractionResult, formatInteractionToast, resolveInteractionState } from '../../utils/interactions'
+import { errorText } from '../../utils/labels'
 import { AccountSelect } from '../AccountSelect'
 import { editing, positiveId } from '../../utils/safety'
 import { refreshAfterJob, useVault } from '../Layout/VaultProvider'
@@ -23,9 +25,10 @@ type Tab = 'overview' | 'technical'
 const tabs: Record<Tab, string> = { overview: '概览', technical: '文件与详情' }
 
 function DetailContent({ workId, summary, close, previous, next, position, modal = false }: DetailProps & { modal?: boolean }) {
-  const { activeAccounts, selectedAccount, selectedAccountId, updateJob, notify, writePause } = useVault()
+  const { activeAccounts, accountMap, showAccountContext, selectedAccount, selectedAccountId, updateJob, notify, writePause } = useVault()
   const heading = useId()
-  const data = useResource(String(workId), (signal) => api.work(workId, signal), `work:${workId}`)
+  const data = useResource(`${workId}:${selectedAccountId ?? 'all'}`, (signal) => api.work(workId, signal, selectedAccountId), `work:${workId}`)
+  const [interactionPending, setInteractionPending] = useState(false)
   const reload = data.reload
   useEffect(() => {
     updates.addEventListener('work-creators', reload)
@@ -135,6 +138,30 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
       notify(`重试任务 #${job.id} 已入队`)
     })
   }
+  async function handleInteraction(kind: 'like' | 'bookmark' | 'sync', nextValue?: boolean) {
+    if (!work || interactionPending) return
+    if (selectedAccount?.is_archived) {
+      notify('当前所选账号已归档，请切换账号后操作。', 'warn')
+      return
+    }
+    setInteractionPending(true)
+    try {
+      const result = kind === 'sync'
+        ? await api.syncWorkInteraction(work.id, { account_id: selectedAccountId ?? null, direction: 'auto' })
+        : await api.setWorkInteraction(work.id, {
+            account_id: selectedAccountId ?? null,
+            ...(kind === 'like' ? { liked: nextValue } : { bookmarked: nextValue }),
+          })
+      data.mutate((current) => current ? applyInteractionResult(current, result, selectedAccountId) : current)
+      const toast = formatInteractionToast(kind, nextValue, result, accountMap, showAccountContext)
+      notify(toast.text, toast.tone)
+      invalidate(`work:${work.id}`, 'library', 'stats')
+    } catch (error) {
+      notify(error instanceof ApiError ? errorText(error.code, error.message) : '操作失败，请稍后重试。', 'danger')
+    } finally {
+      setInteractionPending(false)
+    }
+  }
   function openRaw(variant: RawVariant) {
     setRawRequest({ variant })
     setTechnicalVisited(true)
@@ -174,7 +201,24 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
           <div className="skeleton skeleton-line" /><div className="skeleton skeleton-line short" />
         </div>}
         {work && <>
-          {tab === 'overview' && <Overview work={work} retry={retry} retryDisabled={retryDisabled} retrySelector={retrySelector} error={action.error} openImportRaw={() => openRaw('import_source')} />}
+          {tab === 'overview' && <Overview
+            work={work}
+            retry={retry}
+            retryDisabled={retryDisabled}
+            retrySelector={retrySelector}
+            error={action.error}
+            openImportRaw={() => openRaw('import_source')}
+            interactionPending={interactionPending}
+            onToggleLike={() => {
+              const state = resolveInteractionState(work, work, selectedAccountId)
+              void handleInteraction('like', !state.liked)
+            }}
+            onToggleBookmark={() => {
+              const state = resolveInteractionState(work, work, selectedAccountId)
+              void handleInteraction('bookmark', !state.bookmarked)
+            }}
+            onSyncInteraction={() => void handleInteraction('sync')}
+          />}
           {technicalVisited && <div className="stack" hidden={tab !== 'technical'}>
             <ErrorNotice error={action.error} />
             <Technical work={work} retry={retry} retryDisabled={retryDisabled} retrySelector={retrySelector} />

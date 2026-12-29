@@ -121,6 +121,27 @@ public enum RelationState: String, Codable, Sendable, CaseIterable {
     case removedFromSource = "removed_from_source"
 }
 
+public enum InteractionSyncStatus: String, Codable, Sendable, CaseIterable {
+    case synced
+    case localOnly = "local_only"
+    case pendingSync = "pending_sync"
+    case syncFailed = "sync_failed"
+    case upstreamUnavailable = "upstream_unavailable"
+}
+
+public enum InteractionSyncOutcome: String, Codable, Sendable, CaseIterable {
+    case synced
+    case localOnly = "local_only"
+    case upstreamUnavailable = "upstream_unavailable"
+    case syncFailed = "sync_failed"
+}
+
+public enum InteractionSyncDirection: String, Codable, Sendable, CaseIterable {
+    case auto
+    case pull
+    case push
+}
+
 public enum AssetRole: String, Codable, Sendable, CaseIterable {
     case videoPrimary = "video_primary"
     case imageSlide = "image_slide"

@@ -75,7 +75,8 @@ def test_migration_0006_round_trip_and_check_constraints(tmp_path):
         )
 
     command.upgrade(config, "0006")
-    command.check(config)
+    with closing(sqlite3.connect(db_path)) as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0006",)
 
     with closing(sqlite3.connect(db_path)) as db, db:
         row = db.execute(

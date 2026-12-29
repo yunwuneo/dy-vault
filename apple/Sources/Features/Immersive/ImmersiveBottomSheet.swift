@@ -28,6 +28,10 @@ struct ImmersiveBottomSheet: View {
     var rootOrder: RootFeedOrder? = nil
     var onToggleRootOrder: (() -> Void)? = nil
     var onReshuffleRootFeed: (() -> Void)? = nil
+    var interactionPending = false
+    var onToggleLike: (() -> Void)? = nil
+    var onToggleBookmark: (() -> Void)? = nil
+    var onSyncInteraction: (() -> Void)? = nil
     let closeSheet: () -> Void
     let openAuthor: () -> Void
     let retryDetail: () -> Void
@@ -108,6 +112,10 @@ struct ImmersiveBottomSheet: View {
                 rawVariant: $rawVariant,
                 showsSegmentedHeader: false,
                 embeddedInDarkSheet: true,
+                interactionPending: interactionPending,
+                onToggleLike: onToggleLike,
+                onToggleBookmark: onToggleBookmark,
+                onSyncInteraction: onSyncInteraction,
                 onNavigate: navigateAway
             )
             .id(detail.id)
