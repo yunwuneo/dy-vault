@@ -34,6 +34,7 @@ from app.db.models import (
     SyncJob,
     SystemEvent,
     Work,
+    WorkInteraction,
     WorkRelation,
     WorkSnapshot,
     format_utc,
@@ -1048,6 +1049,17 @@ class WorksRepository:
             self._seen(relation, now, job_id)
             if source_input_url:
                 relation.source_input_url = source_input_url
+            if source_type in {"like", "bookmark"} and account_id is not None:
+                work = await session.get(Work, work_id)
+                if work is not None:
+                    await self._apply_upstream_interaction(
+                        session,
+                        account_id,
+                        work,
+                        now,
+                        liked=True if source_type == "like" else None,
+                        bookmarked=True if source_type == "bookmark" else None,
+                    )
             await session.flush()
             record_change(
                 session,
@@ -1058,6 +1070,383 @@ class WorksRepository:
             )
             affected.add(work_id)
         return relation
+
+    @staticmethod
+    async def _get_interaction(
+        session: AsyncSession, account_id: int | None, work_id: int
+    ) -> WorkInteraction | None:
+        owner = (
+            WorkInteraction.account_id.is_(None)
+            if account_id is None
+            else WorkInteraction.account_id == account_id
+        )
+        return await session.scalar(
+            select(WorkInteraction).where(owner, WorkInteraction.work_id == work_id)
+        )
+
+    @classmethod
+    async def _apply_upstream_interaction(
+        cls,
+        session: AsyncSession,
+        account_id: int,
+        work: Work,
+        now: str,
+        *,
+        liked: bool | None = None,
+        bookmarked: bool | None = None,
+        clear_present_relations: bool = False,
+    ) -> WorkInteraction | None:
+        if liked is None and bookmarked is None:
+            return None
+        row = await cls._get_interaction(session, account_id, work.id)
+        is_active = work.availability == "active" and not is_local_work_id(work.aweme_id)
+        if not is_active:
+            # Unavailable videos keep the state stored in ReDou; only seed a missing row
+            # when an upstream list first reveals an already-unavailable stub.
+            if row is None:
+                if not (liked is True or bookmarked is True):
+                    return None
+                row = WorkInteraction(
+                    account_id=account_id,
+                    work_id=work.id,
+                    liked=int(liked is True),
+                    bookmarked=int(bookmarked is True),
+                    liked_updated_at=now if liked is True else None,
+                    bookmarked_updated_at=now if bookmarked is True else None,
+                    liked_sync_status="upstream_unavailable" if liked is True else "local_only",
+                    bookmarked_sync_status=(
+                        "upstream_unavailable" if bookmarked is True else "local_only"
+                    ),
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(row)
+                await session.flush()
+                return row
+            changed = False
+            if liked is not None and row.liked_sync_status not in {
+                "upstream_unavailable",
+                "local_only",
+            }:
+                row.liked_sync_status = "upstream_unavailable"
+                changed = True
+            if bookmarked is not None and row.bookmarked_sync_status not in {
+                "upstream_unavailable",
+                "local_only",
+            }:
+                row.bookmarked_sync_status = "upstream_unavailable"
+                changed = True
+            if changed:
+                row.updated_at = now
+                await session.flush()
+            return row
+
+        if row is None:
+            if not (liked is True or bookmarked is True):
+                return None
+            row = WorkInteraction(
+                account_id=account_id,
+                work_id=work.id,
+                liked=int(liked is True),
+                bookmarked=int(bookmarked is True),
+                liked_updated_at=now if liked is not None else None,
+                bookmarked_updated_at=now if bookmarked is not None else None,
+                liked_sync_status="synced" if liked is not None else "local_only",
+                bookmarked_sync_status="synced" if bookmarked is not None else "local_only",
+                liked_synced_at=now if liked is not None else None,
+                bookmarked_synced_at=now if bookmarked is not None else None,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(row)
+            await session.flush()
+            return row
+
+        changed = False
+        if liked is not None:
+            next_liked = int(liked)
+            local_override = row.liked_sync_status == "local_only" and row.liked_updated_at is not None
+            if local_override and row.liked != next_liked:
+                # Preserve explicit local-only toggle made while upstream write sync is disabled.
+                pass
+            else:
+                if row.liked != next_liked:
+                    row.liked = next_liked
+                    row.liked_updated_at = now
+                    changed = True
+                if row.liked_sync_status != "synced" or row.liked_synced_at is None:
+                    row.liked_sync_status = "synced"
+                    changed = True
+                row.liked_synced_at = now
+        if bookmarked is not None:
+            next_bookmarked = int(bookmarked)
+            local_override = (
+                row.bookmarked_sync_status == "local_only"
+                and row.bookmarked_updated_at is not None
+            )
+            if local_override and row.bookmarked != next_bookmarked:
+                pass
+            else:
+                if row.bookmarked != next_bookmarked:
+                    row.bookmarked = next_bookmarked
+                    row.bookmarked_updated_at = now
+                    changed = True
+                if row.bookmarked_sync_status != "synced" or row.bookmarked_synced_at is None:
+                    row.bookmarked_sync_status = "synced"
+                    changed = True
+                row.bookmarked_synced_at = now
+        if (
+            row.liked_sync_status != "sync_failed"
+            and row.bookmarked_sync_status != "sync_failed"
+            and row.last_sync_error is not None
+        ):
+            row.last_sync_error = None
+            changed = True
+        if changed:
+            row.updated_at = now
+
+        if clear_present_relations:
+            for source_type, observed in (("like", liked), ("bookmark", bookmarked)):
+                if observed is False:
+                    rel = await session.scalar(
+                        select(WorkRelation).where(
+                            WorkRelation.account_id == account_id,
+                            WorkRelation.work_id == work.id,
+                            WorkRelation.source_type == source_type,
+                            WorkRelation.state == "present",
+                        )
+                    )
+                    if rel is not None:
+                        rel.state = "removed_from_source"
+                        rel.removed_at = now
+                        record_change(session, "work_relation", rel.id, "state_changed", now)
+        await session.flush()
+        return row
+
+    async def sync_upstream_interaction(
+        self,
+        account_id: int,
+        work_id: int,
+        *,
+        liked: bool | None = None,
+        bookmarked: bool | None = None,
+        clear_present_relations: bool = True,
+    ) -> WorkInteraction | None:
+        if liked is None and bookmarked is None:
+            return None
+        async with self.archive_transaction() as (session, affected):
+            work = await session.get(Work, work_id)
+            if work is None:
+                return None
+            now = utc_now()
+            previous_state = await self._get_interaction(session, account_id, work_id)
+            before = (
+                (
+                    previous_state.liked,
+                    previous_state.bookmarked,
+                    previous_state.liked_sync_status,
+                    previous_state.bookmarked_sync_status,
+                )
+                if previous_state is not None
+                else None
+            )
+            row = await self._apply_upstream_interaction(
+                session,
+                account_id,
+                work,
+                now,
+                liked=liked,
+                bookmarked=bookmarked,
+                clear_present_relations=clear_present_relations,
+            )
+            after = (
+                (row.liked, row.bookmarked, row.liked_sync_status, row.bookmarked_sync_status)
+                if row is not None
+                else None
+            )
+            if before != after:
+                record_change(session, "work", work.id, "upsert", now)
+                affected.add(work.id)
+        return row
+
+    async def set_local_interaction(
+        self,
+        account_id: int | None,
+        work_id: int,
+        *,
+        liked: bool | None = None,
+        bookmarked: bool | None = None,
+        liked_sync_status: str | None = None,
+        bookmarked_sync_status: str | None = None,
+        last_sync_error: str | None = None,
+        clear_last_sync_error: bool = False,
+    ) -> WorkInteraction:
+        async with self.archive_transaction() as (session, affected):
+            work = await session.get(Work, work_id)
+            if work is None:
+                raise LookupError("Work does not exist")
+            now = utc_now()
+            row = await self._get_interaction(session, account_id, work_id)
+            if row is None:
+                # Seed unedited side from any existing present relation if this is the first row.
+                existing_rel_types: set[str] = set()
+                if account_id is not None:
+                    existing_rel_types = set(
+                        await session.scalars(
+                            select(WorkRelation.source_type).where(
+                                WorkRelation.account_id == account_id,
+                                WorkRelation.work_id == work_id,
+                                WorkRelation.source_type.in_(("like", "bookmark")),
+                                WorkRelation.state == "present",
+                            )
+                        )
+                    )
+                default_other_status = (
+                    "upstream_unavailable"
+                    if work.availability != "active"
+                    else "synced"
+                    if account_id is not None and not is_local_work_id(work.aweme_id)
+                    else "local_only"
+                )
+                row = WorkInteraction(
+                    account_id=account_id,
+                    work_id=work_id,
+                    liked=int("like" in existing_rel_types),
+                    bookmarked=int("bookmark" in existing_rel_types),
+                    liked_sync_status=(
+                        default_other_status if "like" in existing_rel_types else "local_only"
+                    ),
+                    bookmarked_sync_status=(
+                        default_other_status if "bookmark" in existing_rel_types else "local_only"
+                    ),
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(row)
+            if liked is not None:
+                row.liked = int(liked)
+                row.liked_updated_at = now
+                if liked_sync_status is not None:
+                    row.liked_sync_status = liked_sync_status
+                    if liked_sync_status == "synced":
+                        row.liked_synced_at = now
+            if bookmarked is not None:
+                row.bookmarked = int(bookmarked)
+                row.bookmarked_updated_at = now
+                if bookmarked_sync_status is not None:
+                    row.bookmarked_sync_status = bookmarked_sync_status
+                    if bookmarked_sync_status == "synced":
+                        row.bookmarked_synced_at = now
+            if clear_last_sync_error:
+                row.last_sync_error = None
+            elif last_sync_error is not None:
+                row.last_sync_error = redact_text(last_sync_error)
+            row.updated_at = now
+            await session.flush()
+            record_change(session, "work", work.id, "upsert", now)
+            affected.add(work.id)
+        return row
+
+    async def finish_interaction_sync(
+        self,
+        account_id: int,
+        work_id: int,
+        *,
+        liked_changed: bool = False,
+        bookmarked_changed: bool = False,
+        liked_value: bool | None = None,
+        bookmarked_value: bool | None = None,
+        sync_status: str,
+        last_sync_error: str | None = None,
+        digg_delta: int = 0,
+        collect_delta: int = 0,
+        other_observed_liked: bool | None = None,
+        other_observed_bookmarked: bool | None = None,
+    ) -> tuple[Work, WorkInteraction]:
+        async with self.archive_transaction() as (session, affected):
+            work = await session.get(Work, work_id)
+            if work is None:
+                raise LookupError("Work does not exist")
+            now = utc_now()
+            row = await self._get_interaction(session, account_id, work_id)
+            if row is None:
+                row = WorkInteraction(
+                    account_id=account_id,
+                    work_id=work_id,
+                    liked=int(liked_value is True),
+                    bookmarked=int(bookmarked_value is True),
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(row)
+            if liked_changed:
+                if liked_value is not None:
+                    row.liked = int(liked_value)
+                row.liked_sync_status = sync_status
+                if sync_status == "synced":
+                    row.liked_synced_at = now
+            elif other_observed_liked is not None and work.availability == "active":
+                row.liked = int(other_observed_liked)
+                row.liked_sync_status = "synced"
+                row.liked_synced_at = now
+                row.liked_updated_at = row.liked_updated_at or now
+            if bookmarked_changed:
+                if bookmarked_value is not None:
+                    row.bookmarked = int(bookmarked_value)
+                row.bookmarked_sync_status = sync_status
+                if sync_status == "synced":
+                    row.bookmarked_synced_at = now
+            elif other_observed_bookmarked is not None and work.availability == "active":
+                row.bookmarked = int(other_observed_bookmarked)
+                row.bookmarked_sync_status = "synced"
+                row.bookmarked_synced_at = now
+                row.bookmarked_updated_at = row.bookmarked_updated_at or now
+
+            if sync_status == "sync_failed" and last_sync_error is not None:
+                row.last_sync_error = redact_text(last_sync_error)
+            elif (
+                row.liked_sync_status != "sync_failed"
+                and row.bookmarked_sync_status != "sync_failed"
+            ):
+                row.last_sync_error = None
+            row.updated_at = now
+
+            if digg_delta and work.digg_count is not None:
+                work.digg_count = max(0, work.digg_count + digg_delta)
+                work.updated_at = now
+            if collect_delta and work.collect_count is not None:
+                work.collect_count = max(0, work.collect_count + collect_delta)
+                work.updated_at = now
+
+            if sync_status == "synced":
+                for source_type, changed, value in (
+                    ("like", liked_changed, bool(row.liked)),
+                    ("bookmark", bookmarked_changed, bool(row.bookmarked)),
+                ):
+                    if not changed:
+                        continue
+                    rel = await session.scalar(
+                        select(WorkRelation).where(
+                            WorkRelation.account_id == account_id,
+                            WorkRelation.work_id == work_id,
+                            WorkRelation.source_type == source_type,
+                        )
+                    )
+                    if rel is not None:
+                        if value and rel.state == "removed_from_source":
+                            rel.state = "present"
+                            rel.removed_at = None
+                            rel.last_seen_at = now
+                            record_change(session, "work_relation", rel.id, "state_changed", now)
+                        elif not value and rel.state == "present":
+                            rel.state = "removed_from_source"
+                            rel.removed_at = now
+                            record_change(session, "work_relation", rel.id, "state_changed", now)
+
+            await session.flush()
+            record_change(session, "work", work.id, "upsert", now)
+            affected.add(work.id)
+        return work, row
 
     async def upsert_collection(
         self,
@@ -1299,7 +1688,7 @@ class WorksRepository:
             if not (sources or catalog_completed or collection_ids or creator_ids):
                 return set()
             now = utc_now()
-            await self._reconcile_relations(
+            removed_interactions = await self._reconcile_relations(
                 session,
                 affected,
                 job,
@@ -1336,10 +1725,12 @@ class WorksRepository:
                         CreatorWork.state == "removed_from_source",
                     ).exists(),
                 )
-            return await self._settle_missing(
+            missing = await self._settle_missing(
                 session, affected, now, previously_removed=previously_removed,
                 layout=layout if write_missing_tombstones else None,
             )
+            await self._reconcile_interactions(session, affected, removed_interactions, now)
+            return missing
 
     @asynccontextmanager
     async def _report_reconcile_storage_errors(self, layout: LibraryLayout) -> AsyncIterator[None]:
@@ -1361,7 +1752,8 @@ class WorksRepository:
         collection_ids: set[int],
         creator_ids: set[int],
         now: str,
-    ) -> None:
+    ) -> list[tuple[int, int, str]]:
+        removed_interactions: list[tuple[int, int, str]] = []
         if catalog_completed:
             # A disappeared parent preserves its item snapshots verbatim.
             parents = (
@@ -1435,8 +1827,37 @@ class WorksRepository:
                 row.removed_at = now
                 if isinstance(row, CreatorWork):
                     row.is_pinned = 0
+                elif (
+                    isinstance(row, WorkRelation)
+                    and row.account_id is not None
+                    and row.source_type in {"like", "bookmark"}
+                ):
+                    removed_interactions.append((row.account_id, row.work_id, row.source_type))
                 affected.add(row.work_id)
                 record_change(session, entity, row.id, "state_changed", now)
+        return removed_interactions
+
+    @classmethod
+    async def _reconcile_interactions(
+        cls,
+        session: AsyncSession,
+        affected: set[int],
+        removed_interactions: list[tuple[int, int, str]],
+        now: str,
+    ) -> None:
+        for account_id, work_id, source_type in removed_interactions:
+            work = await session.get(Work, work_id)
+            if work is None:
+                continue
+            await cls._apply_upstream_interaction(
+                session,
+                account_id,
+                work,
+                now,
+                liked=False if source_type == "like" else None,
+                bookmarked=False if source_type == "bookmark" else None,
+            )
+            affected.add(work_id)
 
     async def _settle_missing(
         self,

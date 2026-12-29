@@ -3,7 +3,8 @@ import type {
   CreatorBatchInput, CreatorBatchResult, CreatorBindInput, CreatorBindResult, CreatorCreateInput, CreatorCreateResult,
   CreatorMergeResult, CreatorPatch, CreatorQuery, CreatorSyncMode, CreatorView, FollowingView, ResolveCreatorInput, ResolveCreatorView,
   DashboardResponse, DownloadQuery, DownloadView, EventQuery, EventView, Health, IngestView, IssuedKey, JobInput, JobQuery, JobView,
-  Json, Page, PageParams, RawVariant, RuntimeSettings, Stats, WorkDetail, WorksPage, WorksQuery,
+  Json, Page, PageParams, RawVariant, RuntimeSettings, Stats, WorkDetail, WorkInteractionInput, WorkInteractionResult,
+  WorkInteractionSyncInput, WorksPage, WorksQuery,
   StorageCleanupInput, StorageMigrationDetailView, StorageMigrationInput, StorageMigrationListResponse, StorageMountsResponse,
   StorageProbeView, StorageResetInput, StorageStatusView, StorageSwitchInput, StorageSwitchResponse,
 } from './types'
@@ -138,7 +139,11 @@ export const api = {
       confirm_source_path: confirmSourcePath,
     } satisfies StorageCleanupInput),
   works: (params: WorksQuery, signal?: AbortSignal) => request<WorksPage>(path('/works', params), signal),
-  work: (id: number, signal?: AbortSignal) => request<WorkDetail>(`/works/${id}`, signal),
+  work: (id: number, signal?: AbortSignal, account_id?: number) => request<WorkDetail>(path(`/works/${id}`, { account_id }), signal),
+  setWorkInteraction: (id: number, data: WorkInteractionInput) =>
+    request<WorkInteractionResult>(`/works/${id}/interaction`, undefined, 'PUT', data),
+  syncWorkInteraction: (id: number, data?: WorkInteractionSyncInput) =>
+    request<WorkInteractionResult>(`/works/${id}/interaction/sync`, undefined, 'POST', data ?? {}),
   raw: (id: number, variant: RawVariant, signal?: AbortSignal) => request<string>(path(`/works/${id}/raw`, { variant }), signal, 'GET', undefined, true),
   authors: (params: PageParams & { q?: string; account_id?: number; include_removed_relations?: boolean }, signal?: AbortSignal) => request<Page<AuthorAggregate>>(path('/authors', params), signal),
   collections: (account_id?: number, signal?: AbortSignal) => request<CollectionView[]>(path('/collections', { account_id }), signal),

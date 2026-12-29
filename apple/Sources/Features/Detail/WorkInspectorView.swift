@@ -14,6 +14,11 @@ struct WorkInspectorView: View {
     @Binding var rawVariant: RawVariant
     var showsSegmentedHeader = true
     var embeddedInDarkSheet = false
+    var interactionPending = false
+    var onToggleLike: (() -> Void)? = nil
+    var onToggleBookmark: (() -> Void)? = nil
+    var onSyncInteraction: (() -> Void)? = nil
+    var onInteractionUpdated: ((WorkInteractionResult) -> Void)? = nil
     var onNavigate: () -> Void = {}
     @State private var moreTopics = false
     @State private var moreRelations = false
@@ -82,6 +87,16 @@ struct WorkInspectorView: View {
                 Label([title, detail.music.author ?? detail.musicAuthor].compactMap { $0 }.joined(separator: " — "),
                       systemImage: "music.note").font(.subheadline)
             }
+            WorkInteractionBar(
+                workspace: workspace,
+                detail: detail,
+                embeddedInDarkSheet: embeddedInDarkSheet,
+                externalPending: interactionPending,
+                onToggleLike: onToggleLike,
+                onToggleBookmark: onToggleBookmark,
+                onSyncInteraction: onSyncInteraction,
+                onInteractionUpdated: onInteractionUpdated
+            )
             WorkSnapshotMetrics(counts: detail.statistics, capturedAt: detail.snapshots.first?.capturedAt ?? work.lastSeenAt)
             sources
             if let url = work.shareURL, work.trustedShareURL == nil {

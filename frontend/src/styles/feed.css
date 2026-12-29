@@ -356,12 +356,12 @@
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
 }
 
-/* ── Right Action Rail (strictly <= 4 actions, NO thick glass spheres) ── */
+/* ── Right Action Rail ── */
 .feed-rail {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 18px;
+  gap: 14px;
   padding-bottom: 4px;
 }
 
@@ -399,7 +399,7 @@
   min-width: 44px;
   color: #ffffff;
   filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.55));
-  transition: transform var(--duration-fast) var(--ease-spring), opacity var(--duration-fast);
+  transition: transform var(--duration-fast) var(--ease-spring), opacity var(--duration-fast), color var(--duration-fast);
 }
 
 .feed-rail-btn:active { transform: scale(0.88); }
@@ -414,6 +414,34 @@
 
 .feed-rail-btn[aria-pressed="true"] {
   color: #ffffff;
+}
+
+.feed-rail-btn.is-liked,
+.feed-rail-btn.is-liked[aria-pressed="true"] {
+  color: #fe2c55;
+}
+
+.feed-rail-btn.is-liked svg {
+  animation: feed-interaction-pop 240ms var(--ease-spring);
+}
+
+.feed-rail-btn.is-bookmarked,
+.feed-rail-btn.is-bookmarked[aria-pressed="true"] {
+  color: #face15;
+}
+
+.feed-rail-btn.is-bookmarked svg {
+  animation: feed-interaction-pop 240ms var(--ease-spring);
+}
+
+.feed-rail-btn.is-pending {
+  opacity: 0.72;
+}
+
+@keyframes feed-interaction-pop {
+  0% { transform: scale(0.82); }
+  55% { transform: scale(1.18); }
+  100% { transform: scale(1); }
 }
 
 .feed-rail-btn.muted-icon {

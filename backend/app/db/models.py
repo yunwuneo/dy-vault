@@ -37,6 +37,13 @@ AVAILABILITIES = (
 ARCHIVE_STATUSES = ("pending", "downloading", "archived", "partial", "metadata_only", "failed")
 SOURCE_TYPES = ("like", "bookmark", "manual_url", "local_import")
 RELATION_STATES = ("present", "removed_from_source")
+INTERACTION_SYNC_STATUSES = (
+    "synced",
+    "local_only",
+    "pending_sync",
+    "sync_failed",
+    "upstream_unavailable",
+)
 ASSET_ROLES = (
     "video_primary",
     "image_slide",
@@ -274,6 +281,65 @@ class WorkRelation(RowId, SourceObservation, Base):
     source_type: Mapped[str]
     sort_position: Mapped[int | None]
     source_input_url: Mapped[str | None]
+
+
+class WorkInteraction(RowId, Base):
+    __tablename__ = "work_interactions"
+    __table_args__ = (
+        Index(
+            "uq_work_interactions_account_work",
+            "account_id",
+            "work_id",
+            unique=True,
+            sqlite_where=text("account_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_work_interactions_global_work",
+            "work_id",
+            unique=True,
+            sqlite_where=text("account_id IS NULL"),
+        ),
+        Index("idx_work_interactions_work", "work_id", "account_id"),
+        Index(
+            "idx_work_interactions_account_liked",
+            "account_id",
+            "liked",
+            "work_id",
+            sqlite_where=text("liked = 1"),
+        ),
+        Index(
+            "idx_work_interactions_account_bookmarked",
+            "account_id",
+            "bookmarked",
+            "work_id",
+            sqlite_where=text("bookmarked = 1"),
+        ),
+        CheckConstraint("liked IN (0, 1)", name="ck_work_interactions_liked"),
+        CheckConstraint("bookmarked IN (0, 1)", name="ck_work_interactions_bookmarked"),
+        CheckConstraint(
+            f"liked_sync_status IN {INTERACTION_SYNC_STATUSES!r}",
+            name="ck_work_interactions_liked_sync_status",
+        ),
+        CheckConstraint(
+            f"bookmarked_sync_status IN {INTERACTION_SYNC_STATUSES!r}",
+            name="ck_work_interactions_bookmarked_sync_status",
+        ),
+        {"sqlite_autoincrement": True},
+    )
+
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    work_id: Mapped[int] = mapped_column(ForeignKey("works.id", ondelete="RESTRICT"))
+    liked: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    bookmarked: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    liked_updated_at: Mapped[str | None]
+    bookmarked_updated_at: Mapped[str | None]
+    liked_sync_status: Mapped[str] = mapped_column(server_default="local_only")
+    bookmarked_sync_status: Mapped[str] = mapped_column(server_default="local_only")
+    liked_synced_at: Mapped[str | None]
+    bookmarked_synced_at: Mapped[str | None]
+    last_sync_error: Mapped[str | None]
+    created_at: Mapped[str] = mapped_column(default=utc_now)
+    updated_at: Mapped[str] = mapped_column(default=utc_now)
 
 
 class Collection(RowId, SourceObservation, Base):

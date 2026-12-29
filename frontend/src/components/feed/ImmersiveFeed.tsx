@@ -4,11 +4,13 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { api } from '../../api/client'
+import { api, ApiError } from '../../api/client'
 import type { RawVariant, WorkDetail, WorkSummary } from '../../api/types'
 import { useAction } from '../../hooks/useAction'
 import { invalidate, onStream } from '../../stores/updates'
 import { pickRetryAccount, withAccountParam } from '../../utils/accounts'
+import { applyInteractionResult, applyOptimisticInteraction, formatInteractionToast, resolveInteractionState } from '../../utils/interactions'
+import { errorText } from '../../utils/labels'
 import { editing, mediaUrl, readPreference, savePreference, trustedShareUrl } from '../../utils/safety'
 import { AccountSelect } from '../AccountSelect'
 import { Disclosure } from '../Disclosure'
@@ -81,12 +83,15 @@ export function ImmersiveFeed({
   contextTitle?: string
 }) {
   const navigate = useNavigate()
-  const { activeAccounts, selectedAccount, selectedAccountId, updateJob, notify, writePause } = useVault()
+  const { activeAccounts, accountMap, showAccountContext, selectedAccount, selectedAccountId, updateJob, notify, writePause } = useVault()
   const { clearScreen, setClearScreen } = useShellUI()
 
   const initialIdx = initialWorkId ? Math.max(0, works.findIndex((w) => w.id === initialWorkId)) : 0
   const [activeIndex, setActiveIndex] = useState(initialIdx)
   const [detailsMap, setDetailsMap] = useState<Map<number, WorkDetail>>(() => new Map())
+  const [summaryOverrides, setSummaryOverrides] = useState<Map<number, WorkSummary>>(() => new Map())
+  const [pendingInteractions, setPendingInteractions] = useState<ReadonlySet<number>>(() => new Set())
+  const pendingInteractionRef = useRef<Set<number>>(new Set())
   const [activeSlidePos, setActiveSlidePos] = useState<{ workId: number; index: number } | null>(null)
   const inflightRef = useRef<Set<number>>(new Set())
   const scrollerRef = useRef<HTMLDivElement>(null)
@@ -117,7 +122,8 @@ export function ImmersiveFeed({
   const [chosenRetryId, setChosenRetryId] = useState<number>()
 
   const safeIndex = Math.min(activeIndex, Math.max(0, works.length - 1))
-  const currentWork = works[safeIndex]
+  const baseWork = works[safeIndex]
+  const currentWork = baseWork ? (summaryOverrides.get(baseWork.id) ?? baseWork) : undefined
   const currentDetail = currentWork ? detailsMap.get(currentWork.id) : undefined
 
   // Clean up clearScreen on unmount
@@ -176,14 +182,14 @@ export function ImmersiveFeed({
     if (!force && (detailsRef.current.has(id) || inflightRef.current.has(id))) return
     inflightRef.current.add(id)
     try {
-      const detail = await api.work(id)
+      const detail = await api.work(id, undefined, selectedAccountId)
       setDetailsMap((prev) => putDetailLru(prev, id, detail))
     } catch {
       // Errors surface silently in slide fallback; user can retry opening detail
     } finally {
       inflightRef.current.delete(id)
     }
-  }, [])
+  }, [selectedAccountId])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -192,7 +198,7 @@ export function ImmersiveFeed({
       const item = works[idx]
       if (!item || detailsRef.current.has(item.id) || inflightRef.current.has(item.id)) continue
       inflightRef.current.add(item.id)
-      api.work(item.id, controller.signal)
+      api.work(item.id, controller.signal, selectedAccountId)
         .then((detail) => {
           if (controller.signal.aborted) return
           setDetailsMap((prev) => putDetailLru(prev, item.id, detail))
@@ -203,12 +209,72 @@ export function ImmersiveFeed({
         })
     }
     return () => controller.abort()
-  }, [safeIndex, works])
+  }, [safeIndex, works, selectedAccountId])
 
-  // Refresh active work on SSE archive update
-  useEffect(() => onStream('work.archived', ({ work_id }) => {
-    if (detailsRef.current.has(work_id)) void fetchDetail(work_id, true)
-  }), [fetchDetail])
+  // Refresh active work on SSE archive / interaction updates
+  useEffect(() => {
+    const stopArchived = onStream('work.archived', ({ work_id }) => {
+      if (detailsRef.current.has(work_id)) void fetchDetail(work_id, true)
+    })
+    const stopInteraction = onStream('work.interaction_updated', (event) => {
+      if (detailsRef.current.has(event.work_id)) void fetchDetail(event.work_id, true)
+    })
+    return () => { stopArchived(); stopInteraction() }
+  }, [fetchDetail])
+
+  const mutateInteraction = useCallback(async (
+    work: WorkSummary,
+    actionKind: 'like' | 'bookmark' | 'sync',
+    nextValue?: boolean,
+  ) => {
+    if (pendingInteractionRef.current.has(work.id)) return
+    if (selectedAccount?.is_archived) {
+      notify('当前所选账号已归档，请切换账号后操作。', 'warn')
+      return
+    }
+    const existingSummary = summaryOverrides.get(work.id) ?? work
+    const existingDetail = detailsRef.current.get(work.id)
+    pendingInteractionRef.current.add(work.id)
+    setPendingInteractions(new Set(pendingInteractionRef.current))
+
+    // Optimistic toggle for responsive feel
+    if (actionKind !== 'sync' && nextValue !== undefined) {
+      setSummaryOverrides((prev) => new Map(prev).set(work.id, applyOptimisticInteraction(existingSummary, actionKind, nextValue, selectedAccountId)))
+      if (existingDetail) {
+        setDetailsMap((prev) => putDetailLru(prev, work.id, applyOptimisticInteraction(existingDetail, actionKind, nextValue, selectedAccountId)))
+      }
+    }
+
+    try {
+      const result = actionKind === 'sync'
+        ? await api.syncWorkInteraction(work.id, { account_id: selectedAccountId ?? null, direction: 'auto' })
+        : await api.setWorkInteraction(work.id, {
+            account_id: selectedAccountId ?? null,
+            ...(actionKind === 'like' ? { liked: nextValue } : { bookmarked: nextValue }),
+          })
+      setSummaryOverrides((prev) => new Map(prev).set(work.id, applyInteractionResult(existingSummary, result, selectedAccountId)))
+      const latestDetail = detailsRef.current.get(work.id)
+      if (latestDetail) {
+        setDetailsMap((prev) => putDetailLru(prev, work.id, applyInteractionResult(latestDetail, result, selectedAccountId)))
+      }
+      const toast = formatInteractionToast(actionKind, nextValue, result, accountMap, showAccountContext)
+      notify(toast.text, toast.tone)
+      invalidate(`work:${work.id}`, 'library', 'stats')
+    } catch (error) {
+      setSummaryOverrides((prev) => {
+        const next = new Map(prev)
+        next.set(work.id, existingSummary)
+        return next
+      })
+      if (existingDetail) {
+        setDetailsMap((prev) => putDetailLru(prev, work.id, existingDetail))
+      }
+      notify(error instanceof ApiError ? errorText(error.code, error.message) : '操作失败，请稍后重试。', 'danger')
+    } finally {
+      pendingInteractionRef.current.delete(work.id)
+      setPendingInteractions(new Set(pendingInteractionRef.current))
+    }
+  }, [accountMap, notify, selectedAccount?.is_archived, selectedAccountId, showAccountContext, summaryOverrides])
 
   // Trigger infinite loading when near end
   useEffect(() => {
@@ -406,15 +472,24 @@ export function ImmersiveFeed({
       </div>
 
       <div ref={scrollerRef} className="feed-scroller">
-        {works.map((work, idx) => {
+        {works.map((rawWork, idx) => {
+          const work = summaryOverrides.get(rawWork.id) ?? rawWork
           const isActive = idx === safeIndex
           const isNear = Math.abs(idx - safeIndex) <= 1
           const detail = detailsMap.get(work.id)
+          const interaction = resolveInteractionState(work, detail, selectedAccountId)
           return (
             <div key={work.id} data-index={idx} style={{ scrollSnapAlign: 'start', scrollSnapStop: 'always' }}>
               <FeedSlide
                 work={work}
                 detail={detail}
+                liked={interaction.liked}
+                bookmarked={interaction.bookmarked}
+                diggCount={interaction.diggCount}
+                collectCount={interaction.collectCount}
+                interactionPending={pendingInteractions.has(work.id)}
+                onToggleLike={() => void mutateInteraction(work, 'like', !interaction.liked)}
+                onToggleBookmark={() => void mutateInteraction(work, 'bookmark', !interaction.bookmarked)}
                 active={isActive}
                 near={isNear}
                 muted={muted}
@@ -478,6 +553,16 @@ export function ImmersiveFeed({
                 retrySelector={retrySelector}
                 error={action.error}
                 openImportRaw={() => openRaw('import_source')}
+                interactionPending={currentWork ? pendingInteractions.has(currentWork.id) : false}
+                onToggleLike={currentWork ? () => {
+                  const s = resolveInteractionState(currentWork, currentDetail, selectedAccountId)
+                  void mutateInteraction(currentWork, 'like', !s.liked)
+                } : undefined}
+                onToggleBookmark={currentWork ? () => {
+                  const s = resolveInteractionState(currentWork, currentDetail, selectedAccountId)
+                  void mutateInteraction(currentWork, 'bookmark', !s.bookmarked)
+                } : undefined}
+                onSyncInteraction={currentWork ? () => void mutateInteraction(currentWork, 'sync') : undefined}
               />
               <Disclosure variant="surface" title="技术参数与资产清单" lazy>
                 <Technical

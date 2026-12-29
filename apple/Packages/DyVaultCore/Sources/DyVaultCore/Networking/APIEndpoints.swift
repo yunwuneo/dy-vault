@@ -114,7 +114,19 @@ public extension APIClient {
     }
 
     func work(_ id: RecordID) async throws -> WorkDetail {
-        try await json(.get, recordPath("/works", id))
+        try await work(id, accountID: nil)
+    }
+
+    func work(_ id: RecordID, accountID: RecordID?) async throws -> WorkDetail {
+        try await json(.get, recordPath("/works", id), query: query([("account_id", accountID)]))
+    }
+
+    func setWorkInteraction(_ id: RecordID, _ input: WorkInteractionInput) async throws -> WorkInteractionResult {
+        try await json(.put, recordPath("/works", id, "/interaction"), input: input)
+    }
+
+    func syncWorkInteraction(_ id: RecordID, _ input: WorkInteractionSyncInput? = nil) async throws -> WorkInteractionResult {
+        try await json(.post, recordPath("/works", id, "/interaction/sync"), input: input ?? .init())
     }
 
     func rawWork(_ id: RecordID, variant: RawVariant = .latest) async throws -> Data {

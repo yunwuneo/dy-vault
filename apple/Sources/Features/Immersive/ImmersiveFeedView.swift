@@ -162,6 +162,7 @@ private struct ImmersiveDeck: View {
     @State private var exited = false
     @State private var hasReportedInitial = false
     @State private var captionBounds: CGRect?
+    @State private var pendingInteractions: Set<RecordID> = []
 
     init(
         workspace: VaultWorkspace,
@@ -262,6 +263,10 @@ private struct ImmersiveDeck: View {
                             rootOrder: isRootTab ? rootOrder : nil,
                             onToggleRootOrder: isRootTab ? onToggleRootOrder : nil,
                             onReshuffleRootFeed: isRootTab ? onReshuffleRootFeed : nil,
+                            interactionPending: pendingInteractions.contains(current.id),
+                            onToggleLike: { toggleCurrentLike() },
+                            onToggleBookmark: { toggleCurrentBookmark() },
+                            onSyncInteraction: { syncCurrentInteraction() },
                             closeSheet: { activeSheet = nil },
                             openAuthor: {
                                 activeSheet = nil
@@ -343,6 +348,8 @@ private struct ImmersiveDeck: View {
         .accessibilityAction(named: "播放或暂停") { togglePlayback() }
         .accessibilityAction(named: "静音或取消静音") { engine.setGlobalMuted(!engine.audio.globalMuted) }
         .accessibilityAction(named: "展开作品详情") { openDetail() }
+        .accessibilityAction(named: "点赞或取消点赞") { toggleCurrentLike() }
+        .accessibilityAction(named: "收藏或取消收藏") { toggleCurrentBookmark() }
         .accessibilityAction(named: "切换清屏模式") { clearScreenBinding.wrappedValue.toggle() }
     }
 
@@ -410,6 +417,9 @@ private struct ImmersiveDeck: View {
                 openDetailSheet: openDetail,
                 openActionsSheet: openActions,
                 openAuthorProfile: openAuthorProfile,
+                interactionPending: pendingInteractions.contains(current.id),
+                onToggleLike: { toggleCurrentLike() },
+                onToggleBookmark: { toggleCurrentBookmark() },
                 step: step,
                 clearScreen: clearScreenBinding,
                 captionBounds: $captionBounds,
@@ -471,6 +481,77 @@ private struct ImmersiveDeck: View {
         }
     }
 
+    private func toggleCurrentLike() {
+        let target = detail?.summary ?? current
+        let state = target.resolvedInteraction(accountID: workspace.session.selectedAccountID, detail: detail)
+        mutateInteraction(work: target, action: .like(!state.liked))
+    }
+
+    private func toggleCurrentBookmark() {
+        let target = detail?.summary ?? current
+        let state = target.resolvedInteraction(accountID: workspace.session.selectedAccountID, detail: detail)
+        mutateInteraction(work: target, action: .bookmark(!state.bookmarked))
+    }
+
+    private func syncCurrentInteraction() {
+        let target = detail?.summary ?? current
+        mutateInteraction(work: target, action: .sync)
+    }
+
+    private func mutateInteraction(work: WorkSummary, action: WorkInteractionAction) {
+        let workID = work.id
+        guard !pendingInteractions.contains(workID) else { return }
+        if workspace.selectedAccount?.isArchived == true {
+            workspace.router.notify("当前所选账号已归档，请切换账号后操作。", tone: .warn)
+            return
+        }
+        let accountID = workspace.session.selectedAccountID
+        let previousSummary = engine.items.first(where: { $0.id == workID }) ?? work
+        let previousDetail = engine.details[workID]
+        pendingInteractions.insert(workID)
+
+        switch action {
+        case .like(let next):
+            engine.applyOptimisticInteraction(workID: workID, liked: next, bookmarked: nil, accountID: accountID)
+        case .bookmark(let next):
+            engine.applyOptimisticInteraction(workID: workID, liked: nil, bookmarked: next, accountID: accountID)
+        case .sync:
+            break
+        }
+
+        Task {
+            defer { pendingInteractions.remove(workID) }
+            do {
+                let result: WorkInteractionResult = switch action {
+                case .like(let next):
+                    try await workspace.session.api.setWorkInteraction(
+                        workID,
+                        .init(accountID: accountID, liked: next)
+                    )
+                case .bookmark(let next):
+                    try await workspace.session.api.setWorkInteraction(
+                        workID,
+                        .init(accountID: accountID, bookmarked: next)
+                    )
+                case .sync:
+                    try await workspace.session.api.syncWorkInteraction(
+                        workID,
+                        .init(accountID: accountID, direction: .auto)
+                    )
+                }
+                engine.applyInteractionResult(result, accountID: accountID)
+                let toast = formatInteractionToast(action: action, result: result, workspace: workspace)
+                workspace.router.notify(toast.message, tone: toast.tone)
+                await workspace.session.invalidations.invalidateSoon([.work(workID), .library, .stats])
+            } catch {
+                engine.restoreWorkSnapshot(workID: workID, summary: previousSummary, detail: previousDetail)
+                if workspace.session.authState == .authenticated && (error as? DyVaultError) != .cancelled {
+                    workspace.router.notify(vaultErrorMessage(error), tone: .danger)
+                }
+            }
+        }
+    }
+
     private func openAuthorProfile() {
         let work = detail?.summary ?? current
         saveCurrentSnapshot()
@@ -507,8 +588,18 @@ private struct ImmersiveDeck: View {
                     .labelStyle(.iconOnly).buttonStyle(.plain).vaultHitTarget()
             }.padding(10)
             if let detail {
-                WorkInspectorView(workspace: workspace, detail: detail, tab: $inspectorTab, rawExpanded: $rawExpanded,
-                                  rawVariant: $rawVariant, onNavigate: closeForNavigation).id(detail.id)
+                WorkInspectorView(
+                    workspace: workspace,
+                    detail: detail,
+                    tab: $inspectorTab,
+                    rawExpanded: $rawExpanded,
+                    rawVariant: $rawVariant,
+                    interactionPending: pendingInteractions.contains(detail.id),
+                    onToggleLike: { toggleCurrentLike() },
+                    onToggleBookmark: { toggleCurrentBookmark() },
+                    onSyncInteraction: { syncCurrentInteraction() },
+                    onNavigate: closeForNavigation
+                ).id(detail.id)
             } else if engine.failedDetails.contains(current.id) {
                 Button("重新加载") { engine.invalidate(workID: current.id) }
             } else { ProgressView("正在载入作品…").padding() }

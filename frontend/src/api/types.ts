@@ -5,6 +5,8 @@ export type WorkType = 'video' | 'image_album' | 'live_album' | 'unknown'
 export type Availability = 'active' | 'missing_from_source' | 'deleted_upstream' | 'private_upstream' | 'story_25_filtered' | 'restricted_upstream' | 'unknown'
 export type ArchiveStatus = 'archived' | 'pending' | 'downloading' | 'partial' | 'metadata_only' | 'failed'
 export type RelationState = 'present' | 'removed_from_source'
+export type InteractionSyncStatus = 'synced' | 'local_only' | 'pending_sync' | 'sync_failed' | 'upstream_unavailable'
+export type InteractionSyncOutcome = 'synced' | 'local_only' | 'upstream_unavailable' | 'sync_failed'
 export type AssetRole = 'video_primary' | 'image_slide' | 'live_photo_video' | 'audio_bgm' | 'cover_origin' | 'cover_thumb' | 'author_avatar'
 export type AssetStatus = 'pending' | 'downloading' | 'ready' | 'failed' | 'unavailable'
 export type JobScope = 'all' | 'like' | 'bookmark' | 'collections' | 'single_collection' | 'creators' | 'single_creator' | 'manual_url' | 'retry_downloads'
@@ -195,6 +197,7 @@ export interface RuntimeSettings {
   min_free_disk_mb: number
   download_video_audio_track: boolean
   download_author_avatar: boolean
+  interaction_upstream_sync_enabled: boolean
   jitter_minutes: number
 }
 export interface JobView {
@@ -292,6 +295,62 @@ export interface WorkAccountSummary {
   sources: ('like' | 'bookmark' | 'collection' | 'manual_url')[]
   has_present_relation: boolean
 }
+export interface WorkInteractionView {
+  account_id: number | null
+  account_label: string | null
+  account_nickname: string | null
+  account_archived_at: string | null
+  liked: boolean
+  bookmarked: boolean
+  liked_updated_at: string | null
+  bookmarked_updated_at: string | null
+  liked_sync_status: InteractionSyncStatus
+  bookmarked_sync_status: InteractionSyncStatus
+  liked_synced_at: string | null
+  bookmarked_synced_at: string | null
+  last_sync_error: string | null
+  updated_at: string | null
+}
+export interface WorkInteractionInput {
+  account_id?: number | null
+  liked?: boolean
+  bookmarked?: boolean
+}
+export interface WorkInteractionSyncInput {
+  account_id?: number | null
+  direction?: 'auto' | 'pull' | 'push'
+}
+export interface WorkInteractionResult {
+  work_id: number
+  aweme_id: string
+  availability: Availability
+  account_id: number | null
+  liked: boolean
+  bookmarked: boolean
+  liked_sync_status: InteractionSyncStatus
+  bookmarked_sync_status: InteractionSyncStatus
+  digg_count: number | null
+  collect_count: number | null
+  sync_outcome: InteractionSyncOutcome
+  video_available: boolean | null
+  sync_error_code: string | null
+  message: string | null
+  interaction: WorkInteractionView
+  interactions: WorkInteractionView[]
+}
+export interface WorkInteractionEvent {
+  id: number
+  work_id: number
+  aweme_id: string
+  account_id: number | null
+  liked: boolean
+  bookmarked: boolean
+  liked_sync_status: InteractionSyncStatus
+  bookmarked_sync_status: InteractionSyncStatus
+  availability: Availability
+  digg_count: number | null
+  collect_count: number | null
+}
 export interface WorkSummary {
   accounts: WorkAccountSummary[]
   id: number
@@ -334,6 +393,13 @@ export interface WorkSummary {
   total_size_bytes: number
   is_h265: boolean
   share_url: string | null
+  digg_count: number | null
+  collect_count: number | null
+  liked: boolean
+  bookmarked: boolean
+  liked_sync_status: InteractionSyncStatus | null
+  bookmarked_sync_status: InteractionSyncStatus | null
+  interactions: WorkInteractionView[]
 }
 interface RelatedWork {
   id: number
@@ -702,6 +768,7 @@ export interface StreamEvents {
   'download.updated': DownloadUpdate
   'download.progress': DownloadProgress
   'work.archived': { id: number; work_id: number; aweme_id: string; archive_status: ArchiveStatus }
+  'work.interaction_updated': WorkInteractionEvent
   'account.status_changed': Pick<AccountView, 'id' | 'auth_status' | 'auth_status_reason' | 'archived_at'> & { account_id: number }
   'creator.updated': { id: number; creator_id: number; account_id: number; state: CreatorState }
   'creator.merged': { id: number; creator_id: number; account_id: number; merged_from_creator_id: number; merged_into_creator_id: number }

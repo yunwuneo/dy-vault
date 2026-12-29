@@ -41,6 +41,7 @@ from app.services.creator_service import CreatorService
 from app.services.downloader import MediaDownloader
 from app.services.event_bus import EventBus
 from app.services.ingest_service import IngestService
+from app.services.interaction_service import InteractionService
 from app.services.media_streaming import MediaStreaming
 from app.services.notification_service import NotificationDispatcher
 from app.services.notifier import CompositeNotifier, InAppEventNotifier
@@ -284,6 +285,7 @@ async def _lifespan(app: FastAPI):
             cleanup.push_async_callback(coordinator.close)
             cleanup.push_async_callback(scheduler.close)
             state.ingest = IngestService(works, accounts, coordinator, client=state.resolver_client)
+            state.interactions = InteractionService(works, accounts, runtime_settings, event_bus)
             state.media = MediaStreaming(works)
             state.login_limiter = LoginLimiter()
             state.login_slots = asyncio.Semaphore(2)

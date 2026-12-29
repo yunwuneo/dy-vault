@@ -1,4 +1,4 @@
-import { ChevronLeft, CircleDot, Clock, Ellipsis, Info, Music2, Play, RefreshCw, Shuffle, Volume2, VolumeX } from 'lucide-react'
+import { ChevronLeft, CircleDot, Clock, Ellipsis, Heart, Info, Music2, Play, RefreshCw, Shuffle, Star, Volume2, VolumeX } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { WorkDetail, WorkSummary } from '../../api/types'
 import { formatCompact } from '../../utils/format'
@@ -97,6 +97,13 @@ export function FeedTopBar({
 export function FeedHUD({
   work,
   detail,
+  liked,
+  bookmarked,
+  diggCount,
+  collectCount,
+  interactionPending,
+  onToggleLike,
+  onToggleBookmark,
   isVideo,
   muted,
   onToggleMute,
@@ -120,6 +127,13 @@ export function FeedHUD({
 }: {
   work: WorkSummary
   detail?: WorkDetail
+  liked: boolean
+  bookmarked: boolean
+  diggCount?: number | null
+  collectCount?: number | null
+  interactionPending?: boolean
+  onToggleLike: () => void
+  onToggleBookmark: () => void
   isVideo: boolean
   muted: boolean
   onToggleMute: () => void
@@ -149,7 +163,8 @@ export function FeedHUD({
   const authorName = work.author_nickname || '未知作者'
   const canOpenAuthor = Boolean(detail?.creators?.[0] || work.author_sec_uid)
   const avatarSrc = mediaUrl(work.author_avatar_url)
-  const digg = detail?.statistics?.digg
+  const digg = diggCount !== undefined ? diggCount : (detail?.statistics?.digg ?? work.digg_count)
+  const collect = collectCount !== undefined ? collectCount : (detail?.statistics?.collect ?? work.collect_count)
   const musicLabel = [detail?.music?.title ?? work.music_title, detail?.music?.author ?? detail?.music_author]
     .filter(Boolean).join(' · ')
 
@@ -251,7 +266,7 @@ export function FeedHUD({
         )}
       </div>
 
-      {/* Right action rail: strictly <= 4 actions, pure white linear icons */}
+      {/* Right action rail */}
       <div className="feed-rail" onClick={(e) => e.stopPropagation()}>
         {canOpenAuthor ? (
           <button
@@ -269,6 +284,30 @@ export function FeedHUD({
           </span>
         )}
 
+        <button
+          type="button"
+          className={`feed-rail-btn${liked ? ' is-liked' : ''}${interactionPending ? ' is-pending' : ''}`}
+          aria-pressed={liked}
+          aria-label={liked ? '取消点赞' : '点赞'}
+          disabled={interactionPending}
+          onClick={onToggleLike}
+        >
+          <Heart size={28} fill={liked ? 'currentColor' : 'none'} />
+          <span>{digg != null ? formatCompact(digg) : '赞'}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`feed-rail-btn${bookmarked ? ' is-bookmarked' : ''}${interactionPending ? ' is-pending' : ''}`}
+          aria-pressed={bookmarked}
+          aria-label={bookmarked ? '取消收藏' : '收藏'}
+          disabled={interactionPending}
+          onClick={onToggleBookmark}
+        >
+          <Star size={28} fill={bookmarked ? 'currentColor' : 'none'} />
+          <span>{collect != null ? formatCompact(collect) : '收藏'}</span>
+        </button>
+
         {showAudioSlot && (
           hasBgm ? (
             <button
@@ -278,7 +317,7 @@ export function FeedHUD({
               aria-label={bgmAudible ? '暂停背景音乐' : muted ? '取消静音并播放背景音乐' : '播放背景音乐'}
               onClick={onToggleBgm}
             >
-              <Music2 size={28} />
+              <Music2 size={26} />
               <span>{bgmAudible ? '配乐' : muted ? '静音' : '已停'}</span>
             </button>
           ) : (
@@ -289,7 +328,7 @@ export function FeedHUD({
               aria-label={muted ? '取消静音' : '静音'}
               onClick={onToggleMute}
             >
-              {muted ? <VolumeX size={28} /> : <Volume2 size={28} />}
+              {muted ? <VolumeX size={26} /> : <Volume2 size={26} />}
               <span>{muted ? '静音' : '声音'}</span>
             </button>
           )
@@ -301,8 +340,8 @@ export function FeedHUD({
           aria-label="查看详情"
           onClick={onOpenDetails}
         >
-          <Info size={28} />
-          <span>{digg != null ? formatCompact(digg) : '详情'}</span>
+          <Info size={26} />
+          <span>详情</span>
         </button>
 
         <button
@@ -311,7 +350,7 @@ export function FeedHUD({
           aria-label="更多操作"
           onClick={onOpenMore}
         >
-          <Ellipsis size={28} />
+          <Ellipsis size={26} />
           <span>更多</span>
         </button>
       </div>

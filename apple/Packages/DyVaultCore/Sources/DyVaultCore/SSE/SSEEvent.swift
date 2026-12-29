@@ -124,6 +124,34 @@ public struct WorkArchivedEvent: Decodable, Equatable, Sendable {
     }
 }
 
+public struct WorkInteractionUpdatedEvent: Decodable, Equatable, Sendable {
+    public let id: RecordID
+    public let workID: RecordID
+    public let awemeID: String
+    public let accountID: RecordID?
+    public let liked: Bool
+    public let bookmarked: Bool
+    public let likedSyncStatus: InteractionSyncStatus
+    public let bookmarkedSyncStatus: InteractionSyncStatus
+    public let availability: Availability
+    public let diggCount: Int64?
+    public let collectCount: Int64?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case workID = "work_id"
+        case awemeID = "aweme_id"
+        case accountID = "account_id"
+        case liked
+        case bookmarked
+        case likedSyncStatus = "liked_sync_status"
+        case bookmarkedSyncStatus = "bookmarked_sync_status"
+        case availability
+        case diggCount = "digg_count"
+        case collectCount = "collect_count"
+    }
+}
+
 public struct AccountStatusEvent: Decodable, Equatable, Sendable {
     public let id: RecordID
     public let accountID: RecordID
@@ -245,6 +273,7 @@ public enum SSEEvent: Equatable, Sendable {
     case importUpdated(ImportBatchView)
     case importProgress(ImportProgressEvent)
     case workArchived(WorkArchivedEvent)
+    case workInteractionUpdated(WorkInteractionUpdatedEvent)
     case accountStatusChanged(AccountStatusEvent)
     case accountDeleted(AccountDeletedEvent)
     case eventCreated(EventView)
@@ -265,6 +294,8 @@ public enum SSEEvent: Equatable, Sendable {
         case "import.updated": self = try .importUpdated(decoder.decode(ImportBatchView.self, from: data))
         case "import.progress": self = try .importProgress(decoder.decode(ImportProgressEvent.self, from: data))
         case "work.archived": self = try .workArchived(decoder.decode(WorkArchivedEvent.self, from: data))
+        case "work.interaction_updated":
+            self = try .workInteractionUpdated(decoder.decode(WorkInteractionUpdatedEvent.self, from: data))
         case "account.status_changed": self = try .accountStatusChanged(decoder.decode(AccountStatusEvent.self, from: data))
         case "account.deleted": self = try .accountDeleted(decoder.decode(AccountDeletedEvent.self, from: data))
         case "event.created": self = try .eventCreated(decoder.decode(EventView.self, from: data))

@@ -621,3 +621,56 @@ async def test_creator_profile_and_posts_use_guarded_f2_endpoints(douyin_fixture
         "/aweme/v1/web/aweme/post/",
         "/aweme/v1/web/aweme/post/",
     ]
+
+
+async def test_set_work_like_and_bookmark_use_csrf_and_signed_form_post(credentials):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.method == "HEAD":
+            assert request.headers["x-secsdk-csrf-request"] == "1"
+            assert request.headers["x-secsdk-csrf-version"]
+            return httpx.Response(200, headers={"x-ware-csrf-token": "0,csrf-token-demo,1"})
+        return httpx.Response(200, json={"status_code": 0})
+
+    adapter = _mock_adapter(handler)
+    await adapter.set_work_like(credentials, "7100000000000000001", liked=True)
+    await adapter.set_work_like(credentials, "7100000000000000001", liked=False)
+    await adapter.set_work_bookmark(credentials, "7100000000000000002", bookmarked=True, aweme_type=68)
+
+    # First like sends HEAD + POST; second like reuses cached CSRF token for digg URL;
+    # bookmark sends HEAD + POST for collect URL.
+    assert [(req.method, req.url.path) for req in requests] == [
+        ("HEAD", "/aweme/v1/web/commit/item/digg/"),
+        ("POST", "/aweme/v1/web/commit/item/digg/"),
+        ("POST", "/aweme/v1/web/commit/item/digg/"),
+        ("HEAD", "/aweme/v1/web/aweme/collect/"),
+        ("POST", "/aweme/v1/web/aweme/collect/"),
+    ]
+    like_on, like_off, collect_on = requests[1], requests[2], requests[4]
+    assert like_on.content == b"aweme_id=7100000000000000001&item_type=0&type=1"
+    assert like_off.content == b"aweme_id=7100000000000000001&item_type=0&type=0"
+    assert collect_on.content == b"action=1&aweme_id=7100000000000000002&aweme_type=68"
+    for post in (like_on, like_off, collect_on):
+        assert post.url.params["a_bogus"]
+        assert post.headers["x-secsdk-csrf-token"] == "csrf-token-demo"
+        assert post.headers["x-tt-argus"] == "1"
+        assert post.headers["content-type"] == "application/x-www-form-urlencoded; charset=UTF-8"
+        assert post.headers["origin"] == "https://www.douyin.com"
+
+
+async def test_set_work_interaction_rejects_local_ids_and_maps_unavailable(credentials):
+    def handler(request):
+        if request.method == "HEAD":
+            return httpx.Response(200)
+        return httpx.Response(200, json={"status_code": 2053, "status_msg": "作品已删除"})
+
+    adapter = _mock_adapter(handler)
+    with pytest.raises(CollectorError) as bad_id:
+        await adapter.set_work_like(credentials, "local_0123456789abcdef", liked=True)
+    assert bad_id.value.code == "INVALID_WORK_ID"
+
+    with pytest.raises(ContentUnavailableError) as gone:
+        await adapter.set_work_bookmark(credentials, "7100000000000000001", bookmarked=True)
+    assert gone.value.availability == "deleted_upstream"

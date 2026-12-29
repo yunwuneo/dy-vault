@@ -68,7 +68,7 @@ async def test_archive_clears_credentials_and_blocks_mutations(vault):
 @pytest.mark.parametrize(
     "reference",
     [
-        "work_relations", "collections", "sync_cursors", "sync_jobs", "download_tasks",
+        "work_relations", "work_interactions", "collections", "sync_cursors", "sync_jobs", "download_tasks",
         "notification_channels", "creators", "import_batches",
     ],
 )
@@ -79,11 +79,13 @@ async def test_account_delete_checks_each_reference_independently(tmp_path, refe
     ))
     async with client_for(app) as client:
         account = (await client.post(f"{API}/accounts", json={"label": "Fixture"})).json()["id"]
-        if reference in ("work_relations", "download_tasks"):
+        if reference in ("work_relations", "work_interactions", "download_tasks"):
             work = await app.state.works.upsert_work(**album("100").as_upsert_kwargs())
         match reference:
             case "work_relations":
-                await app.state.works.upsert_work_relation(account, work.id, "like")
+                await app.state.works.upsert_work_relation(account, work.id, "manual_url")
+            case "work_interactions":
+                await app.state.works.set_local_interaction(account, work.id, liked=True)
             case "collections":
                 await app.state.works.upsert_collection(account, "folder", "Folder")
             case "sync_cursors":
@@ -118,7 +120,7 @@ async def test_account_delete_checks_each_reference_independently(tmp_path, refe
         assert error["code"] == "ACCOUNT_HAS_DATA"
         assert error["details"]["references"] == {
             name: int(name == reference) for name in (
-                "work_relations", "collections", "sync_cursors", "sync_jobs", "download_tasks",
+                "work_relations", "work_interactions", "collections", "sync_cursors", "sync_jobs", "download_tasks",
                 "notification_channels", "creators", "import_batches",
             )
         }

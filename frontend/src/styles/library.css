@@ -774,6 +774,34 @@
 .work-description { white-space: pre-wrap; overflow-wrap: anywhere; }
 .music-summary { color: var(--text-secondary); overflow-wrap: anywhere; }
 
+.work-interaction-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.work-interaction-btn {
+  flex: 1;
+  justify-content: center;
+}
+
+.work-interaction-btn.is-liked {
+  color: #fe2c55;
+  border-color: rgba(254, 44, 85, 0.36);
+  background: rgba(254, 44, 85, 0.10);
+}
+
+.work-interaction-btn.is-bookmarked {
+  color: #d99b00;
+  border-color: rgba(250, 206, 21, 0.42);
+  background: rgba(250, 206, 21, 0.14);
+}
+
+:root[data-theme="dark"] .work-interaction-btn.is-bookmarked,
+.feed-root .work-interaction-btn.is-bookmarked {
+  color: #face15;
+}
+
 .interactions.glass-pill {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

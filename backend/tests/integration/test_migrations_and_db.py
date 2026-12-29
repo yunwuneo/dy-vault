@@ -33,7 +33,7 @@ def test_migration_handles_url_delimiters_and_ignores_fts_shadow_tables(tmp_path
     upgrade_database(db_path)
     assert db_path.is_file()
     with closing(sqlite3.connect(db_path)) as connection:
-        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0006",)
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0007",)
 
     config = Config(Path(__file__).resolve().parents[2] / "alembic.ini")
     config.attributes["sqlalchemy_url"] = URL.create("sqlite", database=str(db_path))
@@ -69,7 +69,7 @@ async def test_migration_version_pragmas_and_schema(archive):
     db, _, _ = archive
     upgrade_database(db.db_path)
     async with db.read_session() as session:
-        assert await session.scalar(text("SELECT version_num FROM alembic_version")) == "0006"
+        assert await session.scalar(text("SELECT version_num FROM alembic_version")) == "0007"
         assert (await session.execute(text("PRAGMA foreign_key_check"))).all() == []
         for pragma, expected in (
             ("journal_mode", "wal"),
@@ -88,6 +88,7 @@ async def test_migration_version_pragmas_and_schema(archive):
             "works",
             "works_fts",
             "work_relations",
+            "work_interactions",
             "import_batches",
             "import_items",
             "import_staging_files",

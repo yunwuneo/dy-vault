@@ -44,6 +44,13 @@ export interface FeedSlideHandle {
 export function FeedSlide({
   work,
   detail,
+  liked,
+  bookmarked,
+  diggCount,
+  collectCount,
+  interactionPending,
+  onToggleLike,
+  onToggleBookmark,
   active,
   near,
   muted,
@@ -64,6 +71,13 @@ export function FeedSlide({
 }: {
   work: WorkSummary
   detail?: WorkDetail
+  liked: boolean
+  bookmarked: boolean
+  diggCount?: number | null
+  collectCount?: number | null
+  interactionPending?: boolean
+  onToggleLike: () => void
+  onToggleBookmark: () => void
   active: boolean
   near: boolean
   muted: boolean
@@ -791,6 +805,13 @@ export function FeedSlide({
       <FeedHUD
         work={work}
         detail={detail}
+        liked={liked}
+        bookmarked={bookmarked}
+        diggCount={diggCount}
+        collectCount={collectCount}
+        interactionPending={interactionPending}
+        onToggleLike={onToggleLike}
+        onToggleBookmark={onToggleBookmark}
         isVideo={isVideo}
         muted={muted}
         onToggleMute={onToggleMute}

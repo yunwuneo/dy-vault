@@ -1,4 +1,4 @@
-import { Archive, Download, ExternalLink, Music2, ShieldCheck } from 'lucide-react'
+import { Archive, Download, ExternalLink, Heart, Music2, RefreshCw, ShieldCheck, Star } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { CreatorChip } from '../creators/CreatorChip'
 import { Link } from 'react-router-dom'
@@ -8,6 +8,7 @@ import { formatBitrate, formatCompact, formatDuration, formatNumber, formatTime 
 import { archiveLabels, assetLabels, assetStatusLabels, formatCodecLabel, availabilityLabels, sourceLabels, workLabels } from '../../utils/labels'
 import { mediaUrl, trustedShareUrl } from '../../utils/safety'
 import { withAccountParam } from '../../utils/accounts'
+import { interactionSyncLabels, resolveInteractionState } from '../../utils/interactions'
 import { AccountBadge } from '../AccountBadge'
 import { Disclosure } from '../Disclosure'
 import { DownloadRetryMeta, getDownloadVisualState } from '../DownloadRetryMeta'
@@ -68,12 +69,37 @@ function Sources({ work }: { work: WorkDetail }) {
 
 type RetryProps = { retry: () => void; retryDisabled: boolean; retrySelector?: ReactNode }
 
-export function Overview({ work, retry, retryDisabled, retrySelector, error, openImportRaw }: RetryProps & {
-  work: WorkDetail; error: unknown; openImportRaw: () => void
+export function Overview({
+  work,
+  retry,
+  retryDisabled,
+  retrySelector,
+  error,
+  openImportRaw,
+  interactionPending = false,
+  onToggleLike,
+  onToggleBookmark,
+  onSyncInteraction,
+}: RetryProps & {
+  work: WorkDetail
+  error: unknown
+  openImportRaw: () => void
+  interactionPending?: boolean
+  onToggleLike?: () => void
+  onToggleBookmark?: () => void
+  onSyncInteraction?: () => void
 }) {
-  const { selectedAccountId } = useVault()
+  const { selectedAccountId, selectedAccount, activeAccounts, settings } = useVault()
   const [signatureExpanded, setSignatureExpanded] = useState(false)
   const [tagsExpanded, setTagsExpanded] = useState(false)
+  const interaction = resolveInteractionState(work, work, selectedAccountId)
+  const canSyncUpstream = !work.is_local_id && !selectedAccount?.is_archived && activeAccounts.length > 0
+  const upstreamInteractionSync = Boolean(settings.data?.interaction_upstream_sync_enabled)
+  const syncNote = interaction.likedSyncStatus && interaction.likedSyncStatus !== 'synced'
+    ? interactionSyncLabels[interaction.likedSyncStatus]
+    : interaction.bookmarkedSyncStatus && interaction.bookmarkedSyncStatus !== 'synced'
+      ? interactionSyncLabels[interaction.bookmarkedSyncStatus]
+      : (interaction.liked || interaction.bookmarked) ? interactionSyncLabels.synced : null
   const retained = work.availability !== 'active' && ['archived', 'partial'].includes(work.archive_status)
   const stub = work.is_stub || work.archive_status === 'metadata_only'
   const failed = work.media_assets.filter((asset) => asset.status === 'failed')
@@ -118,6 +144,41 @@ export function Overview({ work, retry, retryDisabled, retrySelector, error, ope
     })}{work.hashtags.length > 6 && <button type="button" className="text-button" aria-expanded={tagsExpanded}
       onClick={() => setTagsExpanded(!tagsExpanded)}>{tagsExpanded ? '收起' : `+ 展开其余 ${work.hashtags.length - 6} 个`}</button>}</div>}
     {work.music.title && <p className="music-summary"><Music2 size={15} />{work.music.title}{work.music.author && ` — ${work.music.author}`}</p>}
+    {(onToggleLike || onToggleBookmark) && <div className="work-interaction-section stack tight">
+      <div className="work-interaction-bar">
+        {onToggleLike && <button
+          type="button"
+          className={`button small work-interaction-btn${interaction.liked ? ' is-liked' : ''}`}
+          aria-pressed={interaction.liked}
+          disabled={interactionPending || Boolean(selectedAccount?.is_archived)}
+          onClick={onToggleLike}
+        >
+          <Heart size={15} fill={interaction.liked ? 'currentColor' : 'none'} />
+          <span>{interaction.liked ? '已点赞' : '点赞'}</span>
+        </button>}
+        {onToggleBookmark && <button
+          type="button"
+          className={`button small work-interaction-btn${interaction.bookmarked ? ' is-bookmarked' : ''}`}
+          aria-pressed={interaction.bookmarked}
+          disabled={interactionPending || Boolean(selectedAccount?.is_archived)}
+          onClick={onToggleBookmark}
+        >
+          <Star size={15} fill={interaction.bookmarked ? 'currentColor' : 'none'} />
+          <span>{interaction.bookmarked ? '已收藏' : '收藏'}</span>
+        </button>}
+        {onSyncInteraction && canSyncUpstream && <button
+          type="button"
+          className="button small subtle icon-button"
+          disabled={interactionPending}
+          onClick={onSyncInteraction}
+          title={upstreamInteractionSync ? '检测原视频并双向同步抖音点赞/收藏状态' : '从抖音拉取当前点赞/收藏状态（写回同步已在设置中关闭）'}
+          aria-label="同步抖音点赞与收藏状态"
+        >
+          <RefreshCw size={14} className={interactionPending ? 'spin' : undefined} />
+        </button>}
+      </div>
+      {syncNote && <small className="muted">{syncNote}</small>}
+    </div>}
     <div className="interactions glass-pill" title={`最近有效抓取 · ${formatTime(work.last_seen_at, 'full')}`}>{([['点赞', snapshot.digg], ['评论', snapshot.comment], ['收藏', snapshot.collect], ['分享', snapshot.share]] as const)
         .map(([name, value]) => <div key={name}><strong title={formatNumber(value)}>{formatCompact(value)}</strong><small>{name}</small></div>)}
     </div>

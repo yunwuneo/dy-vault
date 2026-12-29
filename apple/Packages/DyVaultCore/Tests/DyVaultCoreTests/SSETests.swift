@@ -29,6 +29,7 @@ import Testing
         ("import.progress", #"{"id":1,"batch_id":1,"status":"running","current_stage":"commit","items_processed":1,"items_imported":1,"items_merged":0,"items_skipped":0,"items_failed":0,"bytes_copied":123}"#),
         ("work.archived", #"{"id":20,"work_id":20,"aweme_id":"20","archive_status":"archived"}"#),
         ("work.archived", #"{"id":20,"work_id":20,"aweme_id":"20","archive_status":"archived","batch_id":2}"#),
+        ("work.interaction_updated", #"{"id":20,"work_id":20,"aweme_id":"20","account_id":1,"liked":true,"bookmarked":false,"liked_sync_status":"synced","bookmarked_sync_status":"local_only","availability":"active","digg_count":10,"collect_count":2}"#),
         ("account.status_changed", #"{"id":1,"account_id":1,"auth_status":"verification_required"}"#),
         ("account.deleted", #"{"id":1,"account_id":1}"#),
         ("event.created", """

@@ -50,6 +50,7 @@ public enum ErrorMessageCatalog {
         "IMPORT_SCAN_FAILED": "扫描失败，请检查来源后重试。",
         "IMPORT_UPLOAD_BUSY": "同时暂存的上传批次已达上限。",
         "IMPORT_UPLOAD_LIMIT": "文件数、文件体积或暂存空间已达到上传上限。",
+        "INTERACTION_UPSTREAM_SYNC_DISABLED": "「将点赞/收藏同步到抖音」已在设置中关闭，仅支持本地保存或从抖音拉取。",
         "INVALID_IMPORT_OVERRIDE": "修正值无效，请检查作品 ID、时间和话题格式。",
         "INVALID_MULTIPART": "上传请求无效，请检查文件名和目录路径后重试。",
         "INVALID_SIDECAR": "无法读取配对的元数据文件。",

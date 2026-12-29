@@ -217,6 +217,20 @@ def _flag(value: Any) -> bool:
     return value is True or (type(value) is int and value != 0)
 
 
+def _optional_bool_flag(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if type(value) is int and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        trimmed = value.strip().lower()
+        if trimmed in {"1", "true"}:
+            return True
+        if trimmed in {"0", "false"}:
+            return False
+    return None
+
+
 def _article_value(value: Any) -> bool:
     if isinstance(value, str):
         return value.strip().lower() not in {"", "{}", "null", "[]"}
@@ -427,6 +441,9 @@ def normalize_aweme_item(
         or _text(_obj(raw_item.get("share_info")).get("share_url")),
         upstream_reason=reason,
         media_candidates=media,
+        user_digged=_optional_bool_flag(raw_item.get("user_digged")),
+        user_collected=_optional_bool_flag(raw_item.get("collect_stat")),
+        aweme_type=_number(raw_item.get("aweme_type")),
     )
 
 

@@ -23,6 +23,9 @@ struct ImmersiveOverlayView: View {
     let openDetailSheet: () -> Void
     let openActionsSheet: () -> Void
     let openAuthorProfile: () -> Void
+    var interactionPending = false
+    var onToggleLike: (() -> Void)? = nil
+    var onToggleBookmark: (() -> Void)? = nil
     let step: (Int) -> Bool
     @Binding var clearScreen: Bool
     @Binding var captionBounds: CGRect?
@@ -269,9 +272,12 @@ struct ImmersiveOverlayView: View {
         .padding(.top, 6)
     }
 
-    // Strictly <= 4 actions on ALL platforms
+    private var interaction: ResolvedWorkInteraction {
+        work.resolvedInteraction(accountID: workspace.session.selectedAccountID, detail: detail)
+    }
+
     private var actionRail: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 14) {
             // 1. Author Avatar (44x44 + 1.5pt white border)
             Button(action: openAuthorProfile) {
                 WorkAvatarView(session: workspace.session, work: work, size: 44)
@@ -281,7 +287,35 @@ struct ImmersiveOverlayView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("作者 \(work.displayAuthor)")
 
-            // 2. Single dynamic audio / music slot (always visible across all slides of live & image albums)
+            // 2. Like
+            if let onToggleLike {
+                let liked = interaction.liked
+                let likeLabel = interaction.diggCount.map(VaultFormat.compactCount) ?? "赞"
+                interactionRailButton(
+                    icon: liked ? "heart.fill" : "heart",
+                    label: likeLabel,
+                    active: liked,
+                    activeColor: VaultColors.likeActive,
+                    accessibilityTitle: liked ? "取消点赞，当前 \(likeLabel)" : "点赞，当前 \(likeLabel)",
+                    action: onToggleLike
+                )
+            }
+
+            // 3. Bookmark
+            if let onToggleBookmark {
+                let bookmarked = interaction.bookmarked
+                let bookmarkLabel = interaction.collectCount.map(VaultFormat.compactCount) ?? "收藏"
+                interactionRailButton(
+                    icon: bookmarked ? "star.fill" : "star",
+                    label: bookmarkLabel,
+                    active: bookmarked,
+                    activeColor: VaultColors.bookmarkActive,
+                    accessibilityTitle: bookmarked ? "取消收藏，当前 \(bookmarkLabel)" : "收藏，当前 \(bookmarkLabel)",
+                    action: onToggleBookmark
+                )
+            }
+
+            // 4. Single dynamic audio / music slot (always visible across all slides of live & image albums)
             if isVideo {
                 railButton(
                     icon: controls.muted ? "speaker.slash" : "speaker.wave.2",
@@ -306,21 +340,15 @@ struct ImmersiveOverlayView: View {
                 )
             }
 
-            // 3. Info / Digg snapshot count
-            let diggLabel: String = {
-                if let digg = detail?.statistics.digg {
-                    return VaultFormat.compactCount(digg)
-                }
-                return "详情"
-            }()
+            // 5. Info
             railButton(
                 icon: "info.circle",
-                label: diggLabel,
-                accessibilityTitle: detail?.statistics.digg != nil ? "详情，点赞快照 \(diggLabel)" : "作品详情",
+                label: "详情",
+                accessibilityTitle: "作品详情",
                 action: openDetailSheet
             )
 
-            // 4. More (bottom sheet on compact, popover on iPad / macOS)
+            // 6. More (bottom sheet on compact, popover on iPad / macOS)
             if compact {
                 railButton(
                     icon: "ellipsis",
@@ -353,6 +381,39 @@ struct ImmersiveOverlayView: View {
             }
         }
         .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func interactionRailButton(
+        icon: String,
+        label: String,
+        active: Bool,
+        activeColor: Color,
+        accessibilityTitle: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 27, weight: .regular))
+                    .foregroundStyle(active ? activeColor : .white)
+                    .symbolEffect(.bounce, value: active)
+                    .frame(width: 44, height: 32)
+                Text(label)
+                    .vaultNumber(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(1)
+            }
+            .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+            .opacity(interactionPending ? 0.65 : 1)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(interactionPending)
+        .accessibilityLabel(accessibilityTitle)
+        .accessibilityAddTraits(active ? [.isSelected] : [])
+        #if os(iOS)
+        .sensoryFeedback(.impact(flexibility: .soft), trigger: active)
+        #endif
     }
 
     private func railButton(
