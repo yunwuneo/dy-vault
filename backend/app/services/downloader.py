@@ -41,7 +41,7 @@ from app.storage.atomic import (
     staged_file,
 )
 from app.storage.disk_space import DiskSpaceLowError, check_disk_space
-from app.storage.layout import LibraryLayout, asset_filename, media_extension
+from app.storage.layout import LibraryLayout, asset_filename, resolve_download_media
 from app.storage.manager import STORAGE_IO_ERRORS, StorageUnavailableError, StorageWriteFrozenError
 from app.storage.media_probe import generate_cover_thumbnail, probe_media
 
@@ -939,6 +939,7 @@ class MediaDownloader:
         if response.headers.get("content-encoding", "identity").lower() != "identity":
             total = None
         mime = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+        resolved_mime = mime
         directory = layout.work_dir(work.storage_rel_dir, aweme_id=work.aweme_id)
         digest, header, size = hashlib.sha256(), bytearray(), 0
         next_space_check = _SPACE_CHECK_BYTES
@@ -959,9 +960,10 @@ class MediaDownloader:
                     if destination is None:
                         header.extend(chunk[: 64 - len(header)])
                         if len(header) == 64:
-                            filename = asset_filename(
-                                asset.role, asset.sort_order, media_extension(mime, bytes(header))
+                            extension, resolved_mime = resolve_download_media(
+                                asset.role, mime, bytes(header)
                             )
+                            filename = asset_filename(asset.role, asset.sort_order, extension)
                             destination = directory / filename
                     await run_file_io(output.write, chunk)
                     digest.update(chunk)
@@ -979,9 +981,10 @@ class MediaDownloader:
                 if not size:
                     raise InvalidMedia
                 if destination is None:
-                    filename = asset_filename(
-                        asset.role, asset.sort_order, media_extension(mime, bytes(header))
+                    extension, resolved_mime = resolve_download_media(
+                        asset.role, mime, bytes(header)
                     )
+                    filename = asset_filename(asset.role, asset.sort_order, extension)
                     destination = directory / filename
                 await run_file_io(output.flush)
                 await run_file_io(os.fsync, output.fileno())
@@ -990,4 +993,4 @@ class MediaDownloader:
                     raise DownloadCanceled
             await self.storage.verify_writable_layout(layout)
             await run_file_io(publish_staged_file, layout, part, destination)
-        return destination, mime, AtomicWriteResult(digest.hexdigest(), size)
+        return destination, resolved_mime, AtomicWriteResult(digest.hexdigest(), size)

@@ -389,6 +389,25 @@ def test_upsert_filters_only_video_bgm_by_setting(douyin_fixture, name):
     assert ("audio_bgm" in default_roles) == (work.work_type != "video")
 
 
+def test_live_album_bgm_falls_back_to_uri_and_added_sound_music_info(douyin_fixture):
+    item = douyin_fixture("works")["live"]
+    item["music"] = {
+        "title": "海风",
+        "play_url": {"uri": "https://cdn-a.example.com/a/sea.mp3", "url_list": []},
+    }
+    work = normalize_aweme_item(item)
+    bgm = next(a for a in work.media_candidates if a.role == "audio_bgm")
+    assert bgm.url_list == ["https://cdn-a.example.com/a/sea.mp3"]
+
+    item["music"] = {"title": "海风", "play_url": {"uri": "not-a-url", "url_list": []}}
+    item["added_sound_music_info"] = {
+        "play_url": {"url_list": ["https://cdn-b.example.com/a/added.m4a"]}
+    }
+    work2 = normalize_aweme_item(item)
+    bgm2 = next(a for a in work2.media_candidates if a.role == "audio_bgm")
+    assert bgm2.url_list == ["https://cdn-b.example.com/a/added.m4a"]
+
+
 @pytest.mark.parametrize("name", ["h264", "album", "live"])
 @pytest.mark.parametrize("flag", ["private_status", "part_see"])
 def test_playable_private_work_is_active_in_both_list_and_detail(douyin_fixture, name, flag):

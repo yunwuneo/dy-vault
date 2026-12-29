@@ -15,7 +15,14 @@ from app.storage.atomic import (
     write_bytes,
     write_stream,
 )
-from app.storage.layout import LibraryLayout, asset_filename, media_extension, validate_aweme_id
+from app.storage.layout import (
+    LibraryLayout,
+    asset_filename,
+    canonical_mime_type,
+    media_extension,
+    resolve_download_media,
+    validate_aweme_id,
+)
 from app.storage.media_probe import generate_cover_thumbnail, probe_media
 
 
@@ -86,11 +93,43 @@ def test_media_mime_and_magic(mime, header, extension):
     assert media_extension(mime, header) == extension
 
 
-@pytest.mark.parametrize("brand", [b"iso2", b"iso5", b"iso6", b"dash"])
+@pytest.mark.parametrize("brand", [b"iso2", b"iso4", b"iso5", b"iso6", b"dash", b"cmfc"])
 def test_mp4_compatible_brands(brand):
     header = b"\x00\x00\x00\x18ftyp" + brand + b"\x00\x00\x00\x00"
     assert media_extension("video/mp4", header) == ".mp4"
     assert media_extension("audio/x-m4a", header) == ".m4a"
+    assert media_extension("audio/m4a", header) == ".m4a"
+
+
+@pytest.mark.parametrize(
+    ("mime", "header", "expected"),
+    [
+        ("video/mp4", b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00", (".m4a", "audio/mp4")),
+        ("audio/m4a", b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00", (".m4a", "audio/mp4")),
+        ("audio/x-m4a", b"\x00\x00\x00\x18ftypiso4\x00\x00\x00\x00", (".m4a", "audio/mp4")),
+        ("application/octet-stream", b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00", (".m4a", "audio/mp4")),
+        ("audio/mp3", b"ID3\x04\x00\x00", (".mp3", "audio/mpeg")),
+        ("application/octet-stream", b"\xff\xfb\x90\x64\x00\x00", (".mp3", "audio/mpeg")),
+        ("", b"ID3\x03\x00\x00", (".mp3", "audio/mpeg")),
+    ],
+)
+def test_resolve_download_media_normalizes_bgm_types(mime, header, expected):
+    assert resolve_download_media("audio_bgm", mime, header) == expected
+
+
+def test_resolve_download_media_rejects_invalid_bgm_and_canonicalizes_stream_mime():
+    for mime, header in (
+        ("text/html", b"<html>"),
+        ("application/octet-stream", b"<html>"),
+        ("image/png", b"\x89PNG\r\n\x1a\n"),
+    ):
+        with pytest.raises(ValueError):
+            resolve_download_media("audio_bgm", mime, header)
+    assert canonical_mime_type(".m4a", "audio/m4a") == "audio/mp4"
+    assert canonical_mime_type(".m4a", "audio/x-m4a") == "audio/mp4"
+    assert canonical_mime_type(".m4a", "application/octet-stream") == "audio/mp4"
+    assert canonical_mime_type(".mp3", "audio/mp3") == "audio/mpeg"
+    assert canonical_mime_type(".mp3", None) == "audio/mpeg"
 
 
 def test_dangerous_or_mismatched_media_and_stable_filenames():

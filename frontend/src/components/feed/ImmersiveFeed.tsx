@@ -87,7 +87,7 @@ export function ImmersiveFeed({
   const initialIdx = initialWorkId ? Math.max(0, works.findIndex((w) => w.id === initialWorkId)) : 0
   const [activeIndex, setActiveIndex] = useState(initialIdx)
   const [detailsMap, setDetailsMap] = useState<Map<number, WorkDetail>>(() => new Map())
-  const [activeSlideIdxMap, setActiveSlideIdxMap] = useState<Record<number, number>>({})
+  const [activeSlidePos, setActiveSlidePos] = useState<{ workId: number; index: number } | null>(null)
   const inflightRef = useRef<Set<number>>(new Set())
   const scrollerRef = useRef<HTMLDivElement>(null)
   const slideRefs = useRef<Map<number, FeedSlideHandle>>(new Map())
@@ -341,7 +341,9 @@ export function ImmersiveFeed({
 
   // Current slide download URL (fix: use active slide index for albums instead of always index 0)
   const currentSlides = orderedSlides(currentDetail)
-  const currentSlidePos = currentWork ? Math.min(activeSlideIdxMap[currentWork.id] ?? 0, Math.max(0, currentSlides.length - 1)) : 0
+  const currentSlidePos = currentWork && activeSlidePos?.workId === currentWork.id
+    ? Math.min(activeSlidePos.index, Math.max(0, currentSlides.length - 1))
+    : 0
   const primaryDownload = currentDetail?.media_assets.find((a) => a.role === 'video_primary' && a.status === 'ready')?.download_url
   const activeImageDownload = currentSlides[currentSlidePos]?.status === 'ready' ? currentSlides[currentSlidePos]?.download_url : undefined
   const downloadUrl = mediaUrl(primaryDownload ?? activeImageDownload)
@@ -426,7 +428,7 @@ export function ImmersiveFeed({
                 onOpenDetails={() => openSheet('detail')}
                 onOpenMore={() => openSheet('actions')}
                 onSlideIndexChange={(slideIdx) => {
-                  setActiveSlideIdxMap((prev) => ({ ...prev, [work.id]: slideIdx }))
+                  setActiveSlidePos({ workId: work.id, index: slideIdx })
                 }}
                 onVideoEnded={() => {
                   if (idx < works.length - 1) scrollToIndex(idx + 1)

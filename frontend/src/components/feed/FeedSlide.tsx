@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, Download, FileVideo, Play } from 'lucide-react'
-import { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, Ref } from 'react'
 import type { AssetView, WorkDetail, WorkSummary } from '../../api/types'
 import { formatBitrate, formatBytes } from '../../utils/format'
@@ -12,6 +12,7 @@ import { FeedSeekBar } from './FeedSeekBar'
 
 const vvcMime = ['vvc1.1.L93.CQA', 'vvc1', 'vvi1']
 const hevcMime = ['hvc1.1.6.L93.B0', 'hev1.1.6.L93.B0']
+const STATIC_SLIDE_DWELL_MS = 3000
 
 let cachedProbeVideo: HTMLVideoElement | null = null
 function getProbeVideo() {
@@ -82,16 +83,40 @@ export function FeedSlide({
   handleRef?: Ref<FeedSlideHandle>
 }) {
   const videoRef = useRef<HTMLVideoElement>(null)
+  const liveVideoRef = useRef<HTMLVideoElement>(null)
   const audioRef = useRef<HTMLAudioElement>(null)
+  const [prevActive, setPrevActive] = useState(active)
   const [paused, setPaused] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
   const [preflightOverride, setPreflightOverride] = useState(false)
   const [videoFailed, setVideoFailed] = useState(false)
   const [slideIndex, setSlideIndex] = useState(0)
-  const [livePlaying, setLivePlaying] = useState(false)
+  const [slideLocked, setSlideLocked] = useState(false)
+  const [liveDisabledSlideId, setLiveDisabledSlideId] = useState<number | null>(null)
+  const [liveReplayNonce, setLiveReplayNonce] = useState(0)
+  const [failedLiveIds, setFailedLiveIds] = useState<number[]>([])
+  const [slideProgress, setSlideProgress] = useState(0)
   const [bgmPlaying, setBgmPlaying] = useState(false)
+  const [bgmPausedByUser, setBgmPausedByUser] = useState(false)
+  const [bgmFailedId, setBgmFailedId] = useState<number | null>(null)
+  const [audioBlocked, setAudioBlocked] = useState(false)
   const [scrubbing, setScrubbing] = useState(false)
+
+  // Reset album & pause state cleanly when leaving this slide so revisiting starts fresh like Douyin.
+  if (active !== prevActive) {
+    setPrevActive(active)
+    if (!active) {
+      setPaused(false)
+      setSlideIndex(0)
+      setSlideLocked(false)
+      setLiveDisabledSlideId(null)
+      setSlideProgress(0)
+      setBgmPlaying(false)
+      setBgmPausedByUser(false)
+      setAudioBlocked(false)
+    }
+  }
 
   const swipeStart = useRef<{ x: number; y: number } | null>(null)
   const swipedRef = useRef(false)
@@ -105,11 +130,32 @@ export function FeedSlide({
     () => new Map((assets ?? []).filter((item) => item.role === 'live_photo_video').map((item) => [item.sort_order, item])),
     [assets]
   )
+  const hasAnyReadyLive = useMemo(
+    () => slides.some((slide) => {
+      const candidate = liveMap.get(slide.sort_order)
+      return Boolean(candidate && candidate.status === 'ready' && mediaUrl(candidate.stream_url))
+    }),
+    [slides, liveMap]
+  )
+  const isLiveAlbum = work.work_type === 'live_album' || hasAnyReadyLive
   const currentLive = currentSlide ? liveMap.get(currentSlide.sort_order) : undefined
+  const liveUrl = currentLive?.status === 'ready' ? mediaUrl(currentLive.stream_url) : undefined
+  const currentLivePreflight = useMemo(
+    () => (currentLive ? feedDecodePreflight(currentLive) : false),
+    [currentLive]
+  )
+  const currentLivePlayable = Boolean(
+    currentLive && liveUrl && !currentLivePreflight && !failedLiveIds.includes(currentLive.id)
+  )
+
   const bgm = useMemo(
     () => (assets ?? []).find((item) => item.role === 'audio_bgm' && item.status === 'ready'),
     [assets]
   )
+  const bgmUrl = bgm ? mediaUrl(bgm.stream_url) : undefined
+  const bgmId = bgm?.id
+  const hasPlayableBgm = Boolean(bgmUrl && bgmId !== bgmFailedId)
+
   const primary = useMemo(
     () => (assets ?? []).find((item) => item.role === 'video_primary'),
     [assets]
@@ -123,80 +169,311 @@ export function FeedSlide({
   )
   const needsPreflight = Boolean(primary && !preflightOverride && primaryPreflight)
 
+  const showLive = Boolean(
+    active && isAlbum && isLiveAlbum && currentLivePlayable && liveDisabledSlideId !== currentSlide?.id
+  )
+  const shouldPlayBgm = Boolean(active && isAlbum && hasPlayableBgm && !paused && !bgmPausedByUser)
+  const liveVideoMuted = muted || hasPlayableBgm
+
   const mutedRef = useRef(muted)
   const rateRef = useRef(playbackRate)
-  const bgmId = bgm?.id
+  const activeRef = useRef(active)
+  const pausedRef = useRef(paused)
+  const shouldPlayBgmRef = useRef(shouldPlayBgm)
+  const showLiveRef = useRef(showLive)
+  const isVideoRef = useRef(isVideo)
 
   useEffect(() => {
     mutedRef.current = muted
     rateRef.current = playbackRate
+    activeRef.current = active
+    pausedRef.current = paused
+    shouldPlayBgmRef.current = shouldPlayBgm
+    showLiveRef.current = showLive
+    isVideoRef.current = isVideo
+  }, [muted, playbackRate, active, paused, shouldPlayBgm, showLive, isVideo])
+
+  const startBgmPlayback = useCallback((audio: HTMLAudioElement) => {
+    audio.muted = mutedRef.current
+    const p = audio.play()
+    if (p) {
+      p.then(() => {
+        setBgmPlaying(true)
+        setAudioBlocked(false)
+      }).catch((err: unknown) => {
+        setBgmPlaying(false)
+        if (err instanceof DOMException && err.name === 'NotAllowedError') {
+          setAudioBlocked(true)
+        }
+      })
+    }
+  }, [])
+
+  // Sync mute & playback rate on main video, live video, and BGM audio
+  useEffect(() => {
     const video = videoRef.current
     if (video) {
       video.muted = muted
       video.playbackRate = playbackRate
     }
+    const liveVideo = liveVideoRef.current
+    if (liveVideo) {
+      liveVideo.muted = liveVideoMuted
+    }
     const audio = audioRef.current
     if (audio) {
       audio.muted = muted
     }
-  }, [muted, playbackRate, videoUrl, bgmId, active])
+  }, [muted, playbackRate, videoUrl, bgmUrl, liveVideoMuted, active, showLive, liveReplayNonce])
 
-  // Pause media when tab goes to background
+  // Pause media when tab goes to background and resume when returning
   useEffect(() => {
     if (!active) return
     const onVisibility = () => {
       if (document.hidden) {
         videoRef.current?.pause()
+        liveVideoRef.current?.pause()
         audioRef.current?.pause()
+      } else if (activeRef.current && !pausedRef.current) {
+        if (isVideoRef.current && videoRef.current) {
+          void videoRef.current.play().catch(() => undefined)
+        }
+        if (showLiveRef.current && liveVideoRef.current) {
+          void liveVideoRef.current.play().catch(() => undefined)
+        }
+        if (shouldPlayBgmRef.current && audioRef.current) {
+          startBgmPlayback(audioRef.current)
+        }
       }
     }
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
-  }, [active])
+  }, [active, startBgmPlayback])
 
+  // Control main video playback
   useEffect(() => {
     const video = videoRef.current
-    const audio = audioRef.current
-    if (!active) {
-      if (video && !video.paused) video.pause()
-      if (audio && !audio.paused) audio.pause()
+    if (!video) return
+    if (!active || paused || needsPreflight || videoFailed || !isVideo) {
+      if (!video.paused) video.pause()
       return
     }
-    if (isVideo && video && !needsPreflight && !videoFailed) {
-      video.muted = mutedRef.current
-      video.playbackRate = rateRef.current
-      const p = video.play()
-      if (p) {
-        p.then(() => setPaused(false)).catch(() => {
-          setPaused(true)
-        })
+    video.muted = mutedRef.current
+    video.playbackRate = rateRef.current
+    const p = video.play()
+    if (p) {
+      p.then(() => setPaused(false)).catch(() => {
+        setPaused(true)
+      })
+    }
+  }, [active, paused, isVideo, needsPreflight, videoFailed, videoUrl])
+
+  // Control continuous album BGM playback (never restarted on slide changes!)
+  useEffect(() => {
+    const audio = audioRef.current
+    if (!audio) return
+    if (!active) {
+      if (!audio.paused) audio.pause()
+      if (audio.currentTime > 0) {
+        try { audio.currentTime = 0 } catch { /* ignore seek before metadata */ }
+      }
+      return
+    }
+    if (!shouldPlayBgm) {
+      if (!audio.paused) audio.pause()
+      return
+    }
+    startBgmPlayback(audio)
+  }, [active, shouldPlayBgm, bgmUrl, muted, startBgmPlayback])
+
+  // Control live photo <video> playback (auto-play on slide entry, hold frame on pause)
+  useEffect(() => {
+    const liveVideo = liveVideoRef.current
+    if (!liveVideo) return
+    if (!active || !showLive || paused) {
+      if (!liveVideo.paused) liveVideo.pause()
+      return
+    }
+    liveVideo.muted = liveVideoMuted
+    const p = liveVideo.play()
+    if (p) {
+      p.catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === 'NotAllowedError' && !liveVideo.muted) {
+          liveVideo.muted = true
+          setAudioBlocked(true)
+          void liveVideo.play().catch(() => undefined)
+        }
+      })
+    }
+  }, [active, showLive, paused, liveUrl, liveReplayNonce, liveVideoMuted])
+
+  // One-shot gesture unlock if browser autoplay policy blocked audio on initial load
+  useEffect(() => {
+    if (!active || paused || muted || !audioBlocked) return
+    const unlock = () => {
+      if (shouldPlayBgmRef.current && audioRef.current) {
+        startBgmPlayback(audioRef.current)
+      } else if (showLiveRef.current && liveVideoRef.current && !hasPlayableBgm) {
+        liveVideoRef.current.muted = false
+        void liveVideoRef.current.play().then(() => setAudioBlocked(false)).catch(() => undefined)
       }
     }
-    if (isAlbum && bgmId && audio) {
-      audio.muted = mutedRef.current
-      const p = audio.play()
-      if (p) p.then(() => setBgmPlaying(true)).catch(() => setBgmPlaying(false))
+    window.addEventListener('pointerdown', unlock, { capture: true, once: true })
+    window.addEventListener('keydown', unlock, { capture: true, once: true })
+    return () => {
+      window.removeEventListener('pointerdown', unlock, { capture: true })
+      window.removeEventListener('keydown', unlock, { capture: true })
     }
-  }, [active, isVideo, isAlbum, needsPreflight, videoFailed, videoUrl, bgmId])
+  }, [active, paused, muted, audioBlocked, hasPlayableBgm, startBgmPlayback])
 
-  const selectSlideIndex = (next: number) => {
+  const advanceAutoSlide = useCallback(() => {
+    if (slides.length <= 1) {
+      if (autoAdvance) {
+        onVideoEnded?.()
+        return
+      }
+      setSlideProgress(0)
+      setLiveDisabledSlideId(null)
+      setLiveReplayNonce((n) => n + 1)
+      return
+    }
+    if (safeSlideIndex < slides.length - 1) {
+      const next = safeSlideIndex + 1
+      setSlideIndex(next)
+      setLiveDisabledSlideId(null)
+      setSlideProgress(0)
+      onSlideIndexChange?.(next)
+    } else if (autoAdvance) {
+      onVideoEnded?.()
+    } else {
+      setSlideIndex(0)
+      setLiveDisabledSlideId(null)
+      setSlideProgress(0)
+      onSlideIndexChange?.(0)
+    }
+  }, [slides.length, safeSlideIndex, autoAdvance, onVideoEnded, onSlideIndexChange])
+
+  // Dwell timer for static slides inside a live_album when auto-playing sequentially
+  const runStaticDwell = Boolean(
+    active && isAlbum && isLiveAlbum && !paused && !slideLocked && slides.length > 1 && !showLive
+  )
+  useEffect(() => {
+    if (!runStaticDwell) return
+    const start = performance.now()
+    let rafId = 0
+    const tick = (now: number) => {
+      const ratio = Math.min(1, (now - start) / STATIC_SLIDE_DWELL_MS)
+      setSlideProgress(ratio)
+      if (ratio >= 1) {
+        advanceAutoSlide()
+        return
+      }
+      rafId = requestAnimationFrame(tick)
+    }
+    rafId = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(rafId)
+  }, [runStaticDwell, safeSlideIndex, advanceAutoSlide])
+
+  const selectSlideIndex = (next: number, { manual = true } = {}) => {
+    if (!slides.length) return
     const clamped = Math.min(slides.length - 1, Math.max(0, next))
-    if (clamped !== slideIndex) {
+    if (manual) {
+      setSlideLocked(true)
+    }
+    if (clamped !== safeSlideIndex) {
+      setLiveDisabledSlideId(null)
+      setSlideProgress(0)
       setSlideIndex(clamped)
-      setLivePlaying(false)
       onSlideIndexChange?.(clamped)
+    } else if (manual && isLiveAlbum && currentLivePlayable && !paused && !showLive) {
+      setLiveDisabledSlideId(null)
+      setSlideProgress(0)
+      setLiveReplayNonce((n) => n + 1)
+    }
+  }
+
+  const handleLiveEnded = () => {
+    if (paused) return
+    if (slideLocked) {
+      // Manually stopped on this slide: stay cleanly on this slide without auto-jumping away
+      if (currentSlide) setLiveDisabledSlideId(currentSlide.id)
+      setSlideProgress(1)
+      return
+    }
+    if (slides.length <= 1) {
+      if (autoAdvance) {
+        onVideoEnded?.()
+        return
+      }
+      const lv = liveVideoRef.current
+      if (lv) {
+        lv.currentTime = 0
+        setSlideProgress(0)
+        void lv.play().catch(() => undefined)
+      }
+      return
+    }
+    advanceAutoSlide()
+  }
+
+  const toggleLive = () => {
+    if (!currentSlide || !currentLivePlayable) return
+    if (showLive && !paused) {
+      // Stop live animation & hold crisp still photo on current slide
+      setSlideLocked(true)
+      setLiveDisabledSlideId(currentSlide.id)
+      setSlideProgress(1)
+    } else {
+      // Replay current slide's live photo (preserving manual stop lock if already locked)
+      setPaused(false)
+      setLiveDisabledSlideId(null)
+      setSlideProgress(0)
+      setLiveReplayNonce((n) => n + 1)
+    }
+  }
+
+  const resumeAutoSlide = () => {
+    setSlideLocked(false)
+    setPaused(false)
+    setBgmPausedByUser(false)
+    if (currentSlide && liveDisabledSlideId === currentSlide.id) {
+      setLiveDisabledSlideId(null)
+      setSlideProgress(0)
+      setLiveReplayNonce((n) => n + 1)
+    }
+  }
+
+  const unlockAudio = () => {
+    if (muted) onToggleMute()
+    setBgmPausedByUser(false)
+    setAudioBlocked(false)
+    if (audioRef.current && hasPlayableBgm) {
+      audioRef.current.muted = false
+      startBgmPlayback(audioRef.current)
+    } else if (liveVideoRef.current && !hasPlayableBgm) {
+      liveVideoRef.current.muted = false
+      void liveVideoRef.current.play().catch(() => undefined)
     }
   }
 
   const toggleBgm = () => {
     const audio = audioRef.current
-    if (!audio) return
-    if (audio.paused) {
-      if (mutedRef.current) onToggleMute()
-      void audio.play().then(() => setBgmPlaying(true)).catch(() => undefined)
-    } else if (mutedRef.current) {
+    if (!audio || !hasPlayableBgm) return
+    if (mutedRef.current) {
       onToggleMute()
+      setBgmPausedByUser(false)
+      setAudioBlocked(false)
+      audio.muted = false
+      if (!paused) startBgmPlayback(audio)
+      return
+    }
+    if (audio.paused || bgmPausedByUser || audioBlocked) {
+      setBgmPausedByUser(false)
+      setAudioBlocked(false)
+      if (paused) setPaused(false)
+      startBgmPlayback(audio)
     } else {
+      setBgmPausedByUser(true)
       audio.pause()
       setBgmPlaying(false)
     }
@@ -213,19 +490,38 @@ export function FeedSlide({
     }
     if (isVideo && videoRef.current) {
       if (videoRef.current.paused) {
+        setPaused(false)
         void videoRef.current.play().then(() => setPaused(false)).catch(() => undefined)
       } else {
         videoRef.current.pause()
         setPaused(true)
       }
-    } else if (isAlbum && audioRef.current) {
-      toggleBgm()
+    } else if (isAlbum) {
+      if (paused) {
+        // Resume playback (and resume sequential live playback!)
+        setPaused(false)
+        setSlideLocked(false)
+        setBgmPausedByUser(false)
+        if (currentSlide && liveDisabledSlideId === currentSlide.id) {
+          setLiveDisabledSlideId(null)
+          setSlideProgress(0)
+          setLiveReplayNonce((n) => n + 1)
+        }
+        if (audioRef.current && hasPlayableBgm) {
+          startBgmPlayback(audioRef.current)
+        }
+      } else {
+        // Pause on current slide (freezes live photo, stops auto-advance, pauses BGM)
+        setPaused(true)
+        liveVideoRef.current?.pause()
+        audioRef.current?.pause()
+      }
     }
   }
 
   const stepSlide = (delta: number) => {
     if (!slides.length) return
-    selectSlideIndex(safeSlideIndex + delta)
+    selectSlideIndex(safeSlideIndex + delta, { manual: true })
   }
 
   useImperativeHandle(handleRef, () => ({
@@ -240,6 +536,7 @@ export function FeedSlide({
     },
     pauseMedia: () => {
       videoRef.current?.pause()
+      liveVideoRef.current?.pause()
       audioRef.current?.pause()
     },
   }))
@@ -288,8 +585,11 @@ export function FeedSlide({
 
   const vvc = primary ? vvcCodecs.has(primary.video_codec?.trim().toLowerCase() ?? '') : false
   const primaryDownload = primary ? mediaUrl(primary.download_url) : undefined
-  const liveUrl = currentLive?.status === 'ready' ? mediaUrl(currentLive.stream_url) : undefined
-  const showLive = Boolean(livePlaying && liveUrl && active)
+  const currentSlideImageUrl = currentSlide ? (mediaUrl(currentSlide.stream_url) ?? cover) : cover
+  const showPauseGlyph = !clearScreen && paused && (
+    (isVideo && !needsPreflight && !videoFailed)
+    || (isAlbum && (isLiveAlbum || hasPlayableBgm))
+  )
 
   return (
     <article
@@ -307,21 +607,39 @@ export function FeedSlide({
         cover && <img src={cover} alt="" className={`feed-media ${objectFit === 'cover' ? 'cover' : ''}`} referrerPolicy="no-referrer" loading="lazy" decoding="async" />
       ) : isAlbum && currentSlide ? (
         <div className="feed-album-stage">
-          {showLive ? (
+          {showLive && currentLive ? (
             <video
-              key={`live:${currentLive!.id}`}
+              ref={liveVideoRef}
+              key={`live:${currentLive.id}:${liveReplayNonce}`}
               src={liveUrl}
+              poster={currentSlideImageUrl}
               className={`feed-media ${objectFit === 'cover' ? 'cover' : ''}`}
-              autoPlay
-              loop
-              muted={muted || bgmPlaying}
+              autoPlay={!paused}
+              muted={liveVideoMuted}
               playsInline
-              onError={() => setLivePlaying(false)}
+              preload="auto"
+              onTimeUpdate={(e) => {
+                const dur = e.currentTarget.duration
+                if (Number.isFinite(dur) && dur > 0) {
+                  setSlideProgress(Math.min(1, Math.max(0, e.currentTarget.currentTime / dur)))
+                }
+              }}
+              onLoadedMetadata={(e) => {
+                if (e.currentTarget.videoWidth === 0 && (currentLive.width == null || currentLive.width > 0)) {
+                  setFailedLiveIds((prev) => (prev.includes(currentLive.id) ? prev : [...prev, currentLive.id]))
+                }
+              }}
+              onEnded={handleLiveEnded}
+              onError={(e) => {
+                if (e.currentTarget.error?.code !== 1) {
+                  setFailedLiveIds((prev) => (prev.includes(currentLive.id) ? prev : [...prev, currentLive.id]))
+                }
+              }}
             />
           ) : (
             <img
               key={`slide:${currentSlide.id}`}
-              src={mediaUrl(currentSlide.stream_url) ?? cover}
+              src={currentSlideImageUrl}
               alt={`图集第 ${safeSlideIndex + 1} 张`}
               className={`feed-media ${objectFit === 'cover' ? 'cover' : ''}`}
               referrerPolicy="no-referrer"
@@ -331,7 +649,6 @@ export function FeedSlide({
 
           {slides.length > 1 && (
             <>
-              <span className="feed-album-count">{safeSlideIndex + 1} / {slides.length}</span>
               <button
                 type="button"
                 className="feed-album-arrow prev"
@@ -350,30 +667,44 @@ export function FeedSlide({
               >
                 <ChevronRight size={22} />
               </button>
-              <div className="feed-album-dots" aria-label="图集页码">
-                {slides.slice(0, 12).map((s, idx) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    className="feed-album-dot"
-                    aria-current={idx === safeSlideIndex ? 'true' : undefined}
-                    aria-label={`第 ${idx + 1} 张`}
-                    onClick={(e) => { e.stopPropagation(); selectSlideIndex(idx) }}
-                  />
-                ))}
+              <div className="feed-album-segments" role="tablist" aria-label="图集进度">
+                {slides.map((s, idx) => {
+                  const isCurrent = idx === safeSlideIndex
+                  const fillPercent = idx < safeSlideIndex
+                    ? 100
+                    : isCurrent
+                      ? (isLiveAlbum && (!slideLocked || showLive) ? Math.round(slideProgress * 100) : 100)
+                      : 0
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isCurrent}
+                      aria-label={`第 ${idx + 1} 张${liveMap.has(s.sort_order) ? '（实况）' : ''}`}
+                      className={`feed-album-segment${isCurrent ? ' is-current' : ''}${idx < safeSlideIndex ? ' is-past' : ''}`}
+                      onClick={(e) => { e.stopPropagation(); selectSlideIndex(idx, { manual: true }) }}
+                    >
+                      <span className="feed-album-segment-track">
+                        <span className="feed-album-segment-fill" style={{ width: `${fillPercent}%` }} />
+                      </span>
+                    </button>
+                  )
+                })}
               </div>
             </>
           )}
 
-          {bgm && (
+          {bgmUrl && bgm && (
             <audio
               ref={audioRef}
-              src={mediaUrl(bgm.stream_url)}
+              src={bgmUrl}
               loop
               muted={muted}
               preload={active ? 'auto' : 'metadata'}
-              onPlay={() => setBgmPlaying(true)}
+              onPlay={() => { setBgmPlaying(true); setAudioBlocked(false) }}
               onPause={() => setBgmPlaying(false)}
+              onError={() => { setBgmPlaying(false); setBgmFailedId(bgm.id) }}
             />
           )}
         </div>
@@ -450,7 +781,7 @@ export function FeedSlide({
       />
 
       {/* Pause indicator glyph */}
-      {isVideo && paused && !needsPreflight && !videoFailed && !clearScreen && (
+      {showPauseGlyph && (
         <div className="feed-pause-glyph" aria-hidden="true">
           <Play size={56} fill="currentColor" strokeWidth={1} />
         </div>
@@ -463,12 +794,20 @@ export function FeedSlide({
         isVideo={isVideo}
         muted={muted}
         onToggleMute={onToggleMute}
-        hasLiveVideo={Boolean(liveUrl)}
+        hasLiveVideo={currentLivePlayable}
         livePlaying={showLive}
-        onToggleLive={() => setLivePlaying((prev) => !prev)}
-        hasBgm={Boolean(bgm)}
+        onToggleLive={toggleLive}
+        slideCount={isAlbum ? slides.length : 0}
+        slideIndex={safeSlideIndex}
+        slideLocked={slideLocked}
+        paused={paused}
+        isLiveAlbum={isLiveAlbum}
+        onResumeAutoSlide={resumeAutoSlide}
+        hasBgm={hasPlayableBgm}
         bgmPlaying={bgmPlaying}
+        audioBlocked={audioBlocked}
         onToggleBgm={toggleBgm}
+        onUnlockAudio={unlockAudio}
         onOpenAuthor={onOpenAuthor}
         onOpenDetails={onOpenDetails}
         onOpenMore={onOpenMore}

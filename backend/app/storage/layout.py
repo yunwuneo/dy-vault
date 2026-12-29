@@ -14,12 +14,35 @@ _EXTENSIONS = {
     "video/quicktime": ".mov",
     "audio/mp4": ".m4a",
     "audio/x-m4a": ".m4a",
+    "audio/m4a": ".m4a",
     "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
     "image/jpeg": ".jpeg",
     "image/png": ".png",
     "image/webp": ".webp",
 }
+_CANONICAL_MIME = {
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".m4a": "audio/mp4",
+    ".mp3": "audio/mpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
 _MP4_BRANDS = {b"isom", b"iso2", b"iso5", b"iso6", b"mp41", b"mp42", b"dash"}
+_MP4_EXTRA_BRANDS = {
+    b"iso4",
+    b"avc1",
+    b"hvc1",
+    b"hev1",
+    b"cmfc",
+    b"M4V ",
+    b"MSNV",
+}
+_M4A_BRANDS = _MP4_BRANDS | {b"M4A ", b"M4B ", b"iso4", b"avc1", b"cmfc"}
+_MP4_VIDEO_BRANDS = _MP4_BRANDS | _MP4_EXTRA_BRANDS
+_GENERIC_BINARY_MIMES = {"", "application/octet-stream", "binary/octet-stream"}
 _IMAGES = {".jpeg", ".png", ".webp"}
 _ASSET_FILENAMES = {
     "video_primary": ("video", {".mp4", ".mov"}),
@@ -28,6 +51,22 @@ _ASSET_FILENAMES = {
     "cover_thumb": ("cover_thumb", {".webp"}),
     "author_avatar": ("avatar", _IMAGES),
 }
+
+
+def _is_mp3_header(header: bytes) -> bool:
+    return header.startswith(b"ID3") or (
+        len(header) >= 4
+        and header[0] == 0xFF
+        and header[1] & 0xE6 == 0xE2
+        and header[2] >> 4 not in (0, 15)
+        and (header[2] >> 2) & 3 != 3
+    )
+
+
+def _ftyp_brand(header: bytes) -> bytes | None:
+    if len(header) >= 16 and header[4:8] == b"ftyp" and int.from_bytes(header[:4], "big") >= 16:
+        return header[8:12]
+    return None
 
 
 def validate_aweme_id(aweme_id: str) -> str:
@@ -59,34 +98,42 @@ def media_extension(content_type: str, header: bytes) -> str:
         return extension
     if extension == ".webp" and header[:4] == b"RIFF" and header[8:12] == b"WEBP":
         return extension
-    if extension == ".mp3" and (
-        header.startswith(b"ID3")
-        or len(header) >= 4
-        and header[0] == 0xFF
-        and header[1] & 0xE6 == 0xE2
-        and header[2] >> 4 not in (0, 15)
-        and (header[2] >> 2) & 3 != 3
-    ):
+    if extension == ".mp3" and _is_mp3_header(header):
         return extension
-    if extension in {".mp4", ".mov", ".m4a"} and header[4:8] == b"ftyp":
-        size = int.from_bytes(header[:4], "big")
-        if size >= 16 and len(header) >= 16:
-            major_brand = header[8:12]
-            if extension == ".mov" and major_brand == b"qt  ":
-                return extension
-            if extension == ".m4a" and major_brand in _MP4_BRANDS | {b"M4A ", b"M4B "}:
-                return extension
-            if extension == ".mp4" and major_brand in _MP4_BRANDS | {
-                b"iso4",
-                b"avc1",
-                b"hvc1",
-                b"hev1",
-                b"cmfc",
-                b"M4V ",
-                b"MSNV",
-            }:
-                return extension
+    major_brand = _ftyp_brand(header)
+    if extension in {".mp4", ".mov", ".m4a"} and major_brand is not None:
+        if extension == ".mov" and major_brand == b"qt  ":
+            return extension
+        if extension == ".m4a" and major_brand in _M4A_BRANDS:
+            return extension
+        if extension == ".mp4" and major_brand in _MP4_VIDEO_BRANDS:
+            return extension
     raise ValueError("Unsupported media MIME type or file signature")
+
+
+def canonical_mime_type(extension: str, mime_type: str | None = None) -> str | None:
+    ext = extension.lower()
+    if ext in {".m4a", ".mp3"}:
+        return _CANONICAL_MIME[ext]
+    mime = (mime_type or "").partition(";")[0].strip().lower()
+    if mime and _EXTENSIONS.get(mime) == ext:
+        return mime
+    return _CANONICAL_MIME.get(ext, mime or None)
+
+
+def resolve_download_media(role: str, content_type: str, header: bytes) -> tuple[str, str]:
+    mime = content_type.partition(";")[0].strip().lower()
+    if role == "audio_bgm":
+        major_brand = _ftyp_brand(header)
+        if major_brand is not None and major_brand in (_MP4_VIDEO_BRANDS | _M4A_BRANDS):
+            if mime in _GENERIC_BINARY_MIMES | {"audio/mp4", "audio/x-m4a", "audio/m4a", "video/mp4"}:
+                return ".m4a", "audio/mp4"
+        if _is_mp3_header(header) and mime in _GENERIC_BINARY_MIMES | {"audio/mpeg", "audio/mp3"}:
+            return ".mp3", "audio/mpeg"
+        raise ValueError("Unsupported audio MIME type or file signature")
+    extension = media_extension(mime, header)
+    resolved_mime = canonical_mime_type(extension, mime) or mime
+    return extension, resolved_mime
 
 
 def asset_filename(role: str, sort_order: int, extension: str) -> str:

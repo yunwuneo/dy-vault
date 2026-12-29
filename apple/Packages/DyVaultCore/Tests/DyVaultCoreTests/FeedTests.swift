@@ -109,15 +109,20 @@ private actor MockFeed: FeedDataSource {
 
 @MainActor private final class FakePlayerSlot: PlayerSlotManaging {
     var workID: RecordID?
+    var assetID: RecordID?
     var bindCount = 0
     var resetCount = 0
+    var restartCount = 0
     var position: PlayerSlotPosition?
     var playing = false
     var muted = true
+    var onItemEnded: (@MainActor () -> Bool)?
+    var onFailure: (@MainActor (RecordID, MediaPlaybackFailure) -> Void)?
 
     func bind(workID: RecordID, asset: AssetView, authEpoch: UInt64) {
         bindCount += 1
         self.workID = workID
+        self.assetID = asset.id
     }
 
     func configure(position: PlayerSlotPosition, muted: Bool, playing: Bool) {
@@ -126,10 +131,25 @@ private actor MockFeed: FeedDataSource {
         self.playing = playing
     }
 
+    func restartFromBeginning() {
+        restartCount += 1
+    }
+
     func reset() {
         resetCount += 1
         workID = nil
+        assetID = nil
         playing = false
+    }
+
+    @discardableResult
+    func simulateItemEnded() -> Bool {
+        onItemEnded?() ?? false
+    }
+
+    func simulateFailure(_ failure: MediaPlaybackFailure) {
+        guard let workID else { return }
+        onFailure?(workID, failure)
     }
 }
 
@@ -232,4 +252,118 @@ private actor MockFeed: FeedDataSource {
         #expect((1...2_147_483_647).contains(generated))
         #expect(generated != 123)
     }
+}
+
+@Test @MainActor func liveAlbumAutoPlaysSequentiallySupportsManualStopAndKeepsContinuousBGM() async throws {
+    let anchor: RecordID = 10
+    let liveDetail = try detailFixture(anchor, type: .liveAlbum, assets: [
+        assetFixture(101, role: .imageSlide, order: 1),
+        assetFixture(102, role: .livePhotoVideo, order: 1),
+        assetFixture(103, role: .imageSlide, order: 2),
+        assetFixture(104, role: .imageSlide, order: 3),
+        assetFixture(105, role: .livePhotoVideo, order: 3),
+        assetFixture(106, role: .audioBgm, order: 0),
+    ])
+    let seed = FeedSeed(filter: .init(), initialItems: [liveDetail.summary], anchorWorkID: anchor,
+                        nextCursor: nil, totalCount: 1, allAccountsCount: 1)
+    let source = MockFeed(pages: [], details: [anchor: liveDetail])
+    let slots = [FakePlayerSlot(), FakePlayerSlot(), FakePlayerSlot()]
+    let bgm = FakePlayerSlot()
+    var created = 0
+    let engine = try ImmersiveFeedEngine(
+        seed: seed,
+        source: source,
+        authEpoch: 0,
+        clock: .init(sleep: { _ in try Task.checkCancellation() }),
+        makeSlot: { defer { created += 1 }; return slots[created] },
+        makeBGM: { bgm },
+        codecCanPlay: { _, _ in true }
+    )
+    defer { engine.teardown() }
+
+    engine.start()
+
+    // Slide 0 auto-plays its live photo muted while BGM plays audibly from frame 0.
+    try #require(await eventual {
+        engine.isCurrentLiveAlbum
+            && bgm.playing && !bgm.muted
+            && (engine.playerSlot(for: anchor) as? FakePlayerSlot)?.assetID == 102
+    })
+    let initialBGMBindCount = bgm.bindCount
+    let slot0 = try #require(engine.playerSlot(for: anchor) as? FakePlayerSlot)
+    #expect(slot0.playing && slot0.muted)
+    #expect(!engine.isSlideLocked && engine.slideIndex == 0)
+
+    // Finishing slide 0 automatically advances to static slide 1, which dwells and advances to live slide 2.
+    #expect(slot0.simulateItemEnded() == true)
+    try #require(await eventual {
+        engine.slideIndex == 2
+            && (engine.playerSlot(for: anchor) as? FakePlayerSlot)?.assetID == 105
+    })
+    let slot2 = try #require(engine.playerSlot(for: anchor) as? FakePlayerSlot)
+    #expect(slot2.playing && slot2.muted)
+    #expect(!engine.isSlideLocked)
+    // BGM never rebinds or interrupts across slide transitions.
+    #expect(bgm.bindCount == initialBGMBindCount && bgm.playing && !bgm.muted)
+
+    // Finishing the last slide wraps around to slide 0 when onAlbumCycleEnd returns false/nil.
+    #expect(slot2.simulateItemEnded() == true)
+    #expect(engine.slideIndex == 0)
+    #expect((engine.playerSlot(for: anchor) as? FakePlayerSlot)?.assetID == 102)
+    #expect(bgm.bindCount == initialBGMBindCount && bgm.playing && !bgm.muted)
+
+    // Manually selecting slide 2 stops auto-carousel on slide 2, plays slide 2 once, and keeps BGM playing.
+    engine.selectSlide(2)
+    #expect(engine.isSlideLocked && engine.slideIndex == 2)
+    let lockedSlot = try #require(engine.playerSlot(for: anchor) as? FakePlayerSlot)
+    #expect(lockedSlot.assetID == 105 && lockedSlot.playing && lockedSlot.muted)
+    #expect(bgm.bindCount == initialBGMBindCount && bgm.playing && !bgm.muted)
+
+    // Once slide 2 finishes while manually stopped, it stays on slide 2 (still image) and does NOT jump away.
+    #expect(lockedSlot.simulateItemEnded() == true)
+    #expect(engine.slideIndex == 2 && engine.isSlideLocked)
+    #expect(engine.playerSlot(for: anchor) == nil)
+    #expect(bgm.playing && !bgm.muted)
+
+    // Pausing freezes everything including BGM; resuming re-enables sequential live playback and BGM.
+    engine.setUserPaused(true)
+    #expect(!bgm.playing)
+    engine.setUserPaused(false)
+    #expect(!engine.isSlideLocked && bgm.playing && !bgm.muted)
+    #expect((engine.playerSlot(for: anchor) as? FakePlayerSlot)?.assetID == 105)
+}
+
+@Test @MainActor func liveAlbumUnmutesLiveAudioWhenBGMFailsOrIsAbsent() async throws {
+    let anchor: RecordID = 11
+    let liveDetail = try detailFixture(anchor, type: .liveAlbum, assets: [
+        assetFixture(201, role: .imageSlide, order: 1),
+        assetFixture(202, role: .livePhotoVideo, order: 1),
+        assetFixture(203, role: .audioBgm, order: 0),
+    ])
+    let seed = FeedSeed(filter: .init(), initialItems: [liveDetail.summary], anchorWorkID: anchor,
+                        nextCursor: nil, totalCount: 1, allAccountsCount: 1)
+    let source = MockFeed(pages: [], details: [anchor: liveDetail])
+    let bgm = FakePlayerSlot()
+    let engine = try ImmersiveFeedEngine(
+        seed: seed,
+        source: source,
+        authEpoch: 0,
+        makeSlot: { FakePlayerSlot() },
+        makeBGM: { bgm },
+        codecCanPlay: { _, _ in true }
+    )
+    defer { engine.teardown() }
+
+    engine.start()
+    try #require(await eventual {
+        bgm.playing && !bgm.muted
+            && (engine.playerSlot(for: anchor) as? FakePlayerSlot)?.assetID == 202
+    })
+    let liveSlot = try #require(engine.playerSlot(for: anchor) as? FakePlayerSlot)
+    #expect(liveSlot.muted)
+
+    // If BGM fails to decode/stream, live video gracefully becomes audible without blocking playback.
+    bgm.simulateFailure(.decodeFailed)
+    #expect(engine.bgmSlot == nil)
+    #expect(liveSlot.playing && !liveSlot.muted)
 }

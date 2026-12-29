@@ -506,7 +506,76 @@
   pointer-events: auto;
 }
 
-/* ── Album Dots & Controls ── */
+/* ── Album Segmented Progress & Live Pills ── */
+.feed-status-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.feed-live-pill,
+.feed-slide-pill,
+.feed-resume-pill,
+.feed-audio-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(0, 0, 0, 0.48);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-shadow: none;
+  transition: background-color var(--duration-fast), border-color var(--duration-fast), color var(--duration-fast);
+}
+
+.feed-live-pill.is-active {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.feed-resume-pill,
+.feed-audio-pill {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.3);
+  color: #ffffff;
+}
+
+.feed-live-pill:hover,
+.feed-resume-pill:hover,
+.feed-audio-pill:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.feed-music-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
+  min-width: 0;
+}
+
+.feed-music-line.is-playing {
+  color: rgba(255, 255, 255, 0.94);
+}
+
+.feed-music-line svg {
+  flex: none;
+}
+
 .feed-album-stage {
   position: relative;
   width: 100%;
@@ -539,65 +608,65 @@
   .feed-album-arrow { display: grid; }
 }
 
-.feed-root[data-overlay="true"] .feed-album-count {
-  display: none;
-}
-
-.feed-album-dots {
+.feed-album-segments {
   position: absolute;
   z-index: 6;
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: calc(74px + env(safe-area-inset-bottom));
-  display: inline-flex;
+  inset: auto 0 calc(76px + env(safe-area-inset-bottom));
+  display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 8px;
+  gap: 4px;
+  padding: 8px 12px 2px;
   pointer-events: auto;
 }
 
-.feed-root[data-overlay="true"] .feed-album-dots {
-  bottom: calc(16px + env(safe-area-inset-bottom));
+.feed-root[data-overlay="true"] .feed-album-segments {
+  bottom: calc(14px + env(safe-area-inset-bottom));
 }
 
 @media (min-width: 768px) {
-  .feed-album-dots {
-    bottom: calc(18px + env(safe-area-inset-bottom));
+  .feed-album-segments {
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    padding-inline: 20px;
   }
 }
 
-.feed-album-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.38);
-  transition: width var(--duration-fast) var(--ease-spring), background-color var(--duration-fast);
+.feed-album-segment {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 18px;
+  display: flex;
+  align-items: flex-end;
+  padding-bottom: 2px;
+  cursor: pointer;
 }
 
-.feed-album-dot[aria-current="true"] {
-  width: 14px;
+.feed-album-segment-track {
+  position: relative;
+  width: 100%;
+  height: 2.5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.26);
+  overflow: hidden;
+  transition: height var(--duration-fast) var(--ease-spring);
+}
+
+.feed-album-segment:hover .feed-album-segment-track {
+  height: 4px;
+}
+
+.feed-album-segment-fill {
+  display: block;
+  height: 100%;
   border-radius: 999px;
   background: #ffffff;
 }
 
-.feed-album-count {
-  position: absolute;
-  z-index: 6;
-  top: calc(14px + env(safe-area-inset-top));
-  right: 14px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.5);
-  color: rgba(255, 255, 255, 0.9);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
+.feed-album-segment.is-past .feed-album-segment-fill {
+  background: rgba(255, 255, 255, 0.7);
 }
 
-.feed-root[data-clear-screen="true"] .feed-album-dots,
-.feed-root[data-clear-screen="true"] .feed-album-count {
-  opacity: 0;
-  pointer-events: none;
+.feed-root[data-clear-screen="true"] .feed-album-segments {
+  opacity: 0.7;
 }
 
 /* ── Fallback Card on Slide ── */

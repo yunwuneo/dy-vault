@@ -16,8 +16,11 @@ public enum PlayerSlotPosition: Sendable, Equatable {
 
 @MainActor
 public protocol PlayerSlotManaging: AnyObject {
+    var onItemEnded: (@MainActor () -> Bool)? { get set }
+    var onFailure: (@MainActor (RecordID, MediaPlaybackFailure) -> Void)? { get set }
     func bind(workID: RecordID, asset: AssetView, authEpoch: UInt64)
     func configure(position: PlayerSlotPosition, muted: Bool, playing: Bool)
+    func restartFromBeginning()
     func reset()
 }
 
@@ -27,6 +30,8 @@ public final class AVPlayerSlot: PlayerSlotManaging {
     public private(set) var failure: MediaPlaybackFailure?
     public private(set) var playbackRate: Float = 1
     @ObservationIgnored public var advanceAtEnd: (@MainActor () -> Bool)?
+    @ObservationIgnored public var onItemEnded: (@MainActor () -> Bool)?
+    @ObservationIgnored public var onFailure: (@MainActor (RecordID, MediaPlaybackFailure) -> Void)?
     private let builder: MediaStreamRequestBuilder
     private let didFail: @MainActor (RecordID, MediaPlaybackFailure) -> Void
     private var loader: GuardedMediaResourceLoader?
@@ -84,6 +89,15 @@ public final class AVPlayerSlot: PlayerSlotManaging {
         self.muted = muted
         self.playing = playing
         applyPlayback()
+    }
+
+    public func restartFromBeginning() {
+        let token = binding
+        Task { @MainActor [weak self] in
+            guard let self, self.binding == token else { return }
+            await self.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            if self.binding == token { self.applyPlayback() }
+        }
     }
 
     public func setPlaybackRate(_ rate: Float) {
@@ -144,18 +158,26 @@ public final class AVPlayerSlot: PlayerSlotManaging {
         failure = result
         player.pause()
         didFail(workID, result)
+        onFailure?(workID, result)
     }
 
     private func observe(_ item: AVPlayerItem, workID: RecordID, assetID: RecordID, epoch: UInt64, token: UUID) {
         statusObserver = item.observe(\.status, options: [.new]) { [weak self] _, change in
-            guard change.newValue == .failed else { return }
-            Task { @MainActor in await self?.diagnose(workID: workID, assetID: assetID, epoch: epoch, token: token) }
+            let status = change.newValue
+            Task { @MainActor in
+                guard let self, self.binding == token else { return }
+                if status == .failed {
+                    await self.diagnose(workID: workID, assetID: assetID, epoch: epoch, token: token)
+                } else if status == .readyToPlay, self.playing, self.failure == nil, self.player.timeControlStatus == .paused {
+                    self.applyPlayback()
+                }
+            }
         }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime,
                                                               object: item, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.binding == token, self.playing else { return }
-                if self.advanceAtEnd?() == true { return }
+                if self.onItemEnded?() == true || self.advanceAtEnd?() == true { return }
                 await self.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
                 if self.binding == token { self.applyPlayback() }
             }

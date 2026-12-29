@@ -1,3 +1,4 @@
+import AVFoundation
 import DyVaultCore
 import SwiftUI
 
@@ -46,7 +47,7 @@ struct ImmersiveOverlayView: View {
         guard let album, album.slides.indices.contains(engine.slideIndex) else { return nil }
         return album.slides[engine.slideIndex]
     }
-    private var live: AssetView? { work.workType == .liveAlbum ? slide?.liveVideo : nil }
+    private var live: AssetView? { slide?.liveVideo }
     private var isVideo: Bool { work.workType == .video }
     private var exportAsset: AssetView? {
         if isVideo {
@@ -57,8 +58,15 @@ struct ImmersiveOverlayView: View {
     private var hasCaptionText: Bool {
         !work.descText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+    private var musicLineText: String {
+        [detail?.music.title ?? work.musicTitle, detail?.music.author ?? detail?.musicAuthor]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
     private var showsPausedIndicator: Bool {
-        isVideo && engine.rawIndex == engine.settledIndex && engine.isUserPaused && controls.video?.failure == nil
+        engine.rawIndex == engine.settledIndex && engine.isUserPaused
+            && ((isVideo && controls.video?.failure == nil) || controls.isLiveAlbum || album?.bgm != nil)
     }
 
     var body: some View {
@@ -273,7 +281,7 @@ struct ImmersiveOverlayView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("作者 \(work.displayAuthor)")
 
-            // 2. Single dynamic audio / LIVE slot
+            // 2. Single dynamic audio / music slot (always visible across all slides of live & image albums)
             if isVideo {
                 railButton(
                     icon: controls.muted ? "speaker.slash" : "speaker.wave.2",
@@ -281,35 +289,20 @@ struct ImmersiveOverlayView: View {
                     accessibilityTitle: controls.muted ? "取消静音" : "静音",
                     action: controls.toggleMute
                 )
-            } else if let live, live.status == .ready {
-                if !CodecCompatibility.check(codec: live.videoCodec, isH265: live.isH265).canPlay || controls.video?.failure != nil {
-                    OriginalFileExporter(
-                        session: workspace.session,
-                        asset: live,
-                        awemeID: work.awemeID,
-                        title: "导出实况",
-                        iconOnly: true
-                    )
-                    .font(.system(size: 24, weight: .regular))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
-                    .buttonStyle(.plain)
-                } else {
-                    railButton(
-                        icon: "livephoto",
-                        label: controls.livePlaying ? "播放中" : "实况",
-                        accessibilityTitle: controls.livePlaying ? "停止锁播实况" : "锁播实况 LIVE",
-                        highlighted: controls.livePlaying
-                    ) {
-                        controls.setLive(controls.livePlaying ? nil : live)
-                    }
-                }
             } else if album?.bgm != nil {
+                let bgmAudible = controls.musicPlaying && !controls.muted
                 railButton(
-                    icon: controls.musicPlaying ? "music.note" : "music.note.slash",
-                    label: controls.musicPlaying ? "音乐" : "已停",
-                    accessibilityTitle: controls.musicPlaying ? "暂停背景音乐" : "播放背景音乐",
+                    icon: bgmAudible ? "music.note" : "music.note.slash",
+                    label: bgmAudible ? "配乐" : (controls.muted ? "静音" : "已停"),
+                    accessibilityTitle: bgmAudible ? "暂停背景音乐" : (controls.muted ? "取消静音并播放背景音乐" : "播放背景音乐"),
                     action: controls.toggleMusic
+                )
+            } else if controls.isLiveAlbum {
+                railButton(
+                    icon: controls.muted ? "speaker.slash" : "speaker.wave.2",
+                    label: controls.muted ? "静音" : "声音",
+                    accessibilityTitle: controls.muted ? "取消静音" : "静音",
+                    action: controls.toggleMute
                 )
             }
 
@@ -389,6 +382,10 @@ struct ImmersiveOverlayView: View {
 
     private func caption(maxHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 5) {
+            if let album, !album.slides.isEmpty, live != nil || album.slides.count > 1 {
+                albumStatusPills(album)
+            }
+
             Button(action: openAuthorProfile) {
                 Text("@\(work.displayAuthor)")
                     .font(.system(size: 15, weight: .semibold))
@@ -455,6 +452,18 @@ struct ImmersiveOverlayView: View {
                 }
             }
 
+            if album?.bgm != nil && !musicLineText.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(musicLineText)
+                        .font(.system(size: 12, weight: .regular))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white.opacity(controls.musicPlaying && !controls.muted ? 0.92 : 0.68))
+                .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
+            }
+
             if let error = engine.loadError {
                 Button("重试加载更多", systemImage: "arrow.clockwise") {
                     engine.loadNextPage()
@@ -474,11 +483,99 @@ struct ImmersiveOverlayView: View {
         .padding(.bottom, 4)
     }
 
+    @ViewBuilder
+    private func albumStatusPills(_ album: AlbumPresentation) -> some View {
+        HStack(spacing: 6) {
+            if let live, live.status == .ready {
+                if !CodecCompatibility.check(codec: live.videoCodec, isH265: live.isH265).canPlay || controls.video?.failure != nil {
+                    OriginalFileExporter(
+                        session: workspace.session,
+                        asset: live,
+                        awemeID: work.awemeID,
+                        title: "导出实况"
+                    )
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(Color.black.opacity(0.48), in: .capsule)
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                    .buttonStyle(.plain)
+                } else {
+                    let isPlayingLive = controls.livePlaying && controls.playing
+                    Button {
+                        controls.setLive(isPlayingLive ? nil : live)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "livephoto")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("实况 LIVE")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(isPlayingLive ? VaultColors.preservedDot : .white.opacity(0.9))
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                        .background(
+                            isPlayingLive ? VaultColors.preservedDot.opacity(0.22) : Color.black.opacity(0.48),
+                            in: .capsule
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(
+                                isPlayingLive ? VaultColors.preservedDot.opacity(0.55) : Color.white.opacity(0.18),
+                                lineWidth: 0.5
+                            )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isPlayingLive ? "停止实况动图并停在当前页" : "播放当前实况动图")
+                }
+            }
+
+            if album.slides.count > 1 {
+                Text("\(engine.slideIndex + 1) / \(album.slides.count)")
+                    .vaultNumber(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(Color.black.opacity(0.48), in: .capsule)
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+            }
+
+            if controls.isLiveAlbum && album.slides.count > 1 && controls.slideLocked && !engine.isUserPaused {
+                Button(action: controls.resumeAutoSlide) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text("继续连播")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(Color.white.opacity(0.2), in: .capsule)
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.32), lineWidth: 0.5))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("继续逐张自动播放实况图")
+            }
+        }
+    }
+
     @ViewBuilder private var progressStrip: some View {
         if let player = controls.video?.player, isVideo, controls.video?.failure == nil {
             PlayerSeekBar(player: player, immersive: true)
         } else if let album, album.slides.count > 1 {
-            albumSegments(album)
+            AlbumSegmentedProgressBar(
+                slideCount: album.slides.count,
+                currentIndex: engine.slideIndex,
+                isLiveAlbum: controls.isLiveAlbum,
+                slideLocked: controls.slideLocked,
+                livePlaying: controls.livePlaying && controls.playing,
+                dwellProgress: controls.slideProgress,
+                videoPlayer: controls.video?.player,
+                passive: false,
+                onSelect: { index in engine.selectSlide(index) }
+            )
         }
     }
 
@@ -486,21 +583,98 @@ struct ImmersiveOverlayView: View {
         if let player = controls.video?.player, isVideo, controls.video?.failure == nil {
             PlayerSeekBar(player: player, passive: true)
         } else if let album, album.slides.count > 1 {
-            albumSegments(album)
+            AlbumSegmentedProgressBar(
+                slideCount: album.slides.count,
+                currentIndex: engine.slideIndex,
+                isLiveAlbum: controls.isLiveAlbum,
+                slideLocked: controls.slideLocked,
+                livePlaying: controls.livePlaying && controls.playing,
+                dwellProgress: controls.slideProgress,
+                videoPlayer: controls.video?.player,
+                passive: true,
+                onSelect: { _ in }
+            )
+        }
+    }
+}
+
+struct AlbumSegmentedProgressBar: View {
+    let slideCount: Int
+    let currentIndex: Int
+    let isLiveAlbum: Bool
+    let slideLocked: Bool
+    let livePlaying: Bool
+    let dwellProgress: Double
+    let videoPlayer: AVPlayer?
+    let passive: Bool
+    let onSelect: (Int) -> Void
+
+    @State private var videoRatio: Double = 0
+
+    private var activeFill: Double {
+        if !isLiveAlbum { return 1 }
+        if livePlaying { return videoRatio }
+        if slideLocked { return 1 }
+        return min(1, max(0, dwellProgress))
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<slideCount, id: \.self) { index in
+                let fill: Double = index < currentIndex ? 1 : (index == currentIndex ? activeFill : 0)
+                let fillColor: Color = index < currentIndex ? .white.opacity(0.72) : .white
+                Group {
+                    if passive {
+                        segmentBar(fill: fill, fillColor: fillColor)
+                    } else {
+                        Button {
+                            onSelect(index)
+                        } label: {
+                            segmentBar(fill: fill, fillColor: fillColor)
+                                .frame(height: 18, alignment: .bottom)
+                                .padding(.bottom, 2)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("第 \(index + 1) 张，共 \(slideCount) 张")
+                        .accessibilityAddTraits(index == currentIndex ? [.isSelected] : [])
+                    }
+                }
+            }
+        }
+        .frame(height: passive ? 12 : 18)
+        .allowsHitTesting(!passive)
+        .task(id: ProgressKey(index: currentIndex, livePlaying: livePlaying, player: videoPlayer.map(ObjectIdentifier.init))) {
+            guard livePlaying, let player = videoPlayer else {
+                videoRatio = 0
+                return
+            }
+            while !Task.isCancelled {
+                let duration = player.currentItem?.duration.seconds ?? 0
+                let current = player.currentTime().seconds
+                if duration.isFinite, duration > 0, current.isFinite {
+                    videoRatio = min(1, max(0, current / duration))
+                }
+                do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            }
         }
     }
 
-    private func albumSegments(_ album: AlbumPresentation) -> some View {
-        HStack(spacing: 3) {
-            ForEach(album.slides.indices, id: \.self) { index in
+    private func segmentBar(fill: Double, fillColor: Color) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.26))
                 Capsule()
-                    .fill(index == engine.slideIndex ? Color.white : Color.white.opacity(0.28))
-                    .frame(height: 2)
+                    .fill(fillColor)
+                    .frame(width: max(0, geo.size.width * min(1, max(0, fill))))
             }
         }
-        .frame(height: 12)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("第 \(engine.slideIndex + 1) 张，共 \(album.slides.count) 张")
+        .frame(height: 2.5)
+    }
+
+    private struct ProgressKey: Equatable {
+        let index: Int
+        let livePlaying: Bool
+        let player: ObjectIdentifier?
     }
 }

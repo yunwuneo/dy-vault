@@ -70,6 +70,8 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
     inspector.current?.scrollTo({ top: 0 })
   }
   const [index, setIndex] = useState(0)
+  const [autoCarousel, setAutoCarousel] = useState(true)
+  const [albumPaused, setAlbumPaused] = useState(false)
   const [zoom, setZoom] = useState(false)
   const video = useRef<HTMLVideoElement>(null)
   const audio = useRef<HTMLAudioElement>(null)
@@ -78,6 +80,13 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
   const album = work?.work_type === 'image_album' || work?.work_type === 'live_album'
   const validIndex = Math.min(index, Math.max(0, slides.length - 1))
   function selectSlide(value: number) {
+    if (value >= 0 && value < slides.length) {
+      setAutoCarousel(false)
+      setIndex(value)
+      setZoom(false)
+    }
+  }
+  function advanceSlide(value: number) {
     if (value >= 0 && value < slides.length) {
       setIndex(value)
       setZoom(false)
@@ -94,7 +103,17 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
       return
     }
     if (event.key === ' ' && !control) {
-      const media = album ? audio.current : video.current
+      if (album) {
+        event.preventDefault()
+        if (albumPaused) {
+          setAlbumPaused(false)
+          setAutoCarousel(true)
+        } else {
+          setAlbumPaused(true)
+        }
+        return
+      }
+      const media = video.current
       if (media) {
         event.preventDefault()
         if (media.paused) void media.play().catch(() => undefined)
@@ -142,7 +161,9 @@ function DetailContent({ workId, summary, close, previous, next, position, modal
     setRawOpen(true)
   }
   const content = <div ref={frame} className="detail-frame">
-    <MediaStage summary={summary} work={work} index={validIndex} selectSlide={selectSlide} zoom={zoom} setZoom={setZoom}
+    <MediaStage summary={summary} work={work} index={validIndex} selectSlide={selectSlide} advanceSlide={advanceSlide}
+      autoCarousel={autoCarousel} setAutoCarousel={setAutoCarousel} albumPaused={albumPaused} setAlbumPaused={setAlbumPaused}
+      zoom={zoom} setZoom={setZoom}
       video={video} audio={audio} retry={retry} retryDisabled={retryDisabled} retrySelector={retrySelector} openRaw={() => openRaw('tombstone')} />
     <div className="inspector">
       <header className="inspector-header" id={heading}>
